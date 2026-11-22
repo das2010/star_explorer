@@ -8,6 +8,7 @@ import { filletPath, sweepMember, castNode, gusset } from './structure.ts';
 import type { SweepOpts } from './structure.ts';
 import { glassSmudgeTexture, paneReflector } from './glass.ts';
 import type { Reflector } from 'three/addons/objects/Reflector.js';
+import { mergeStatic } from '../merge.ts';
 
 type V = THREE.Vector3;
 const V3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
@@ -315,19 +316,23 @@ export function buildCockpit(): CockpitModel {
   for (const m of mirrors) g.add(m);
   // un espejo no debe verse dentro de otro (evita la recursión de reflejos enfrentados)
   // los laterales se renuevan cuadro por medio (conservan la imagen anterior): el parabrisas, en cada cuadro
-  for (const m of mirrors) {
+  // rendimiento: el parabrisas se renueva cada 2 cuadros y los laterales cada 4, intercalados (≈ 1 reflejo por cuadro);
+  // el tablero casi no cambia de un cuadro al siguiente y el espejo conserva la imagen anterior
+  mirrors.forEach((m, mi) => {
     const orig = m.onBeforeRender.bind(m);
-    let tick = m === mirrorL;
+    const period = m === mirrorFront ? 2 : 4, phase = m === mirrorFront ? 0 : mi === 1 ? 1 : 3;
+    let tick = 0;
     m.onBeforeRender = (...args: Parameters<typeof orig>) => {
-      if (m !== mirrorFront && (tick = !tick)) return;
+      if ((tick++ % period) !== phase % period) return;
       const was = mirrors.map(o => o.visible);
       for (const o of mirrors) if (o !== m) o.visible = false;
+      const wasNR = noReflect.map(o => o.visible);
       for (const o of noReflect) o.visible = false;
       orig(...args);
-      for (const o of noReflect) o.visible = true;
+      noReflect.forEach((o, i) => { o.visible = wasNR[i]; });
       mirrors.forEach((o, i) => { if (o !== m) o.visible = was[i]; });
     };
-  }
+  });
   // marcos: miembros continuos barridos (structure.ts) en lugar de vigas apoyadas
   const towardEye = (p: V) => p.clone().multiplyScalar(-1).normalize();
   const taper = (p: V, base: number, top: number) => top + (base - top) * THREE.MathUtils.clamp((0.33 - p.z) / 0.73, 0, 1);
@@ -819,7 +824,22 @@ export function buildCockpit(): CockpitModel {
       g.add(gm); screenGhosts.push(mat);
     }
   }
-  return { group: g, screens, controls, lamps, anchors, deployed, sciArm, interiorLights: { flood, warn, warp, screenGlow }, throttleLever, stick, visor, throttleLeds, thumbMat, mats: M, pickables, glassFx: { dust: dustMat, smudge: smudgeMat, mirrors, mirrorFront, screenGhosts }, films };
+  // rendimiento: las piezas de menos de 3 cm (bulones, remaches, tornillos) no se ven en el reflejo del vidrio
+  g.updateMatrixWorld(true);
+  g.traverse(o => { const mm = o as THREE.Mesh; if (!mm.isMesh || mirrors.includes(mm as unknown as Reflector)) return; mm.geometry.computeBoundingSphere(); const sc = mm.getWorldScale(new THREE.Vector3()); if (mm.geometry.boundingSphere!.radius * Math.max(sc.x, sc.y, sc.z) < 0.03) noReflect.push(mm); });
+  const model = { group: g, screens, controls, lamps, anchors, deployed, sciArm, interiorLights: { flood, warn, warp, screenGlow }, throttleLever, stick, visor, throttleLeds, thumbMat, mats: M, pickables, glassFx: { dust: dustMat, smudge: smudgeMat, mirrors, mirrorFront, screenGhosts }, films };
+  // rendimiento: lo que no se anima ni recibe clics se fusiona por material (todo lo referenciado por el modelo queda aparte)
+  const keep = new Set<THREE.Object3D>();
+  const visit = (v: unknown, depth: number): void => {
+    if (!v || depth > 4 || v instanceof THREE.Material || v instanceof THREE.Texture) return;
+    if (v instanceof THREE.Object3D) { keep.add(v); return; }
+    if (Array.isArray(v)) { v.forEach(x => visit(x, depth + 1)); return; }
+    if (v instanceof Map) { v.forEach(x => visit(x, depth + 1)); return; }
+    if (typeof v === 'object') for (const x of Object.values(v as object)) visit(x, depth + 1);
+  };
+  for (const [k, v] of Object.entries(model)) if (k !== 'group' && k !== 'mats') visit(v, 0);
+  mergeStatic(g, keep);
+  return model;
 }
 
 /** Polvo, marcas de limpieza y rayas finas en el cristal (canal de luz: se ve sólo a contraluz). */

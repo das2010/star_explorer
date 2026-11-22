@@ -8,6 +8,7 @@
 // ~0,3 g) → celosía con radiadores → articulación alfa → cuatro alas solares que siguen a la estrella → antenas.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { canvas, rng, tex, hullTextures, mliTextures, radiatorTextures, decalTexture, betaClothTextures } from './exterior.ts';
 
 /** Plano de acople (m sobre el eje del puerto, desde el centro de la estación). */
@@ -29,8 +30,9 @@ const Z = V3(0, 0, 1);
 class Parts {
   private map = new Map<THREE.Material, THREE.BufferGeometry[]>();
   add(geo: THREE.BufferGeometry, mat: THREE.Material, m?: THREE.Matrix4) {
-    const g = geo;   // todas las primitivas usadas son indexadas
-    if (m) g.applyMatrix4(m);
+    if (m) geo.applyMatrix4(m);
+    // todo sin índices: así se pueden fusionar primitivas indexadas y no indexadas (RoundedBox) del mismo material
+    const g = geo.index ? geo.toNonIndexed() : geo;
     if (!g.attributes.uv) g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
     (this.map.get(mat) ?? this.map.set(mat, []).get(mat)!).push(g);
   }
@@ -39,7 +41,8 @@ class Parts {
       const merged = mergeGeometries(list, false);
       if (!merged) continue;
       const mesh = new THREE.Mesh(merged, mat);
-      mesh.castShadow = shadow; mesh.receiveShadow = shadow;
+      // la estación recibe sombras pero no las proyecta: su geometría es enorme y entraría en el mapa de sombras en cada cuadro
+      mesh.castShadow = false; mesh.receiveShadow = shadow;
       parent.add(mesh);
     }
     this.map.clear();
@@ -151,6 +154,9 @@ export function buildStationModel(): StationModel {
     glass: new THREE.MeshPhysicalMaterial({ color: 0x0b1118, roughness: 0.05, metalness: 0.1, clearcoat: 1, emissive: 0xffd6a0, emissiveIntensity: 0.55 }),
     yellow: new THREE.MeshStandardMaterial({ color: 0xe8b41c, roughness: 0.55 }),
     black: new THREE.MeshStandardMaterial({ color: 0x15171a, roughness: 0.75 }),
+    radDark: new THREE.MeshStandardMaterial({ color: 0x8d9298, roughness: 0.45, metalness: 0.3 }),
+    // manta térmica dorada arrugada (kapton aluminizado) para instrumentos y equipos
+    mliGold: (() => { const t = mliTextures(29, 96); t.bump.repeat.set(2, 2); t.rough.repeat.set(2, 2); return new THREE.MeshStandardMaterial({ color: 0xd9a441, bumpMap: t.bump, bumpScale: 2.4, roughnessMap: t.rough, roughness: 0.45, metalness: 0.6 }); })(),
     beta: (() => { const t = betaClothTextures(); t.map.repeat.set(4, 2); t.bump.repeat.set(4, 2); return new THREE.MeshStandardMaterial({ map: t.map, bumpMap: t.bump, bumpScale: 1.4, roughness: 0.9, metalness: 0 }); })(),
   };
   const winT = windowStripTextures(10), winRingT = windowStripTextures(12);
@@ -237,18 +243,40 @@ export function buildStationModel(): StationModel {
       S.add(tubeGeo(V3(cx * (r + 0.18), sy * (r + 0.18), z0 + 1.2), V3(cx * (r + 0.18), sy * (r + 0.18), z1 - 1.2), 0.022, 8), M.gold);
       for (let z = z0 + 1.2; z <= z1 - 1.1; z += 1.6) S.add(tubeGeo(V3(cx * (r + 0.18), sy * (r + 0.18), z), V3(cx * (r - 0.02), sy * (r - 0.02), z), 0.018, 6), M.gold);
     }
-    // palé de experimentos externo con cajas y MLI dorada
-    const a = z0 * 0.37;
-    const pc = V3(Math.cos(a) * (r + 0.45), Math.sin(a) * (r + 0.45), (z0 + z1) / 2);
-    S.add(boxGeo(1.6, 0.25, 3.2, pc, qZ(a + Math.PI / 2)), M.dark);
-    S.add(boxGeo(0.9, 0.7, 1.1, pc.clone().add(V3(Math.cos(a) * 0.45, Math.sin(a) * 0.45, -0.7)), qZ(a + Math.PI / 2)), M.gold);
-    S.add(boxGeo(0.7, 0.5, 0.8, pc.clone().add(V3(Math.cos(a) * 0.37, Math.sin(a) * 0.37, 0.8)), qZ(a + Math.PI / 2)), M.mli);
+    // palé de experimentos externo: estructura abierta sobre patas, placa de montaje, un instrumento con manta dorada
+    // (radiador y sensor arriba), un contenedor cilíndrico con manta plateada y su caja de conexiones con cable
+    {
+      const a = z0 * 0.37, nOut = V3(Math.cos(a), Math.sin(a), 0), tU = V3(-Math.sin(a), Math.cos(a), 0);
+      const qB = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(tU, nOut, Z));
+      const o = nOut.clone().multiplyScalar(r + 0.32).add(V3(0, 0, (z0 + z1) / 2));
+      const L = (u: number, v: number, w: number) => o.clone().addScaledVector(tU, u).addScaledVector(nOut, v).addScaledVector(Z, w);
+      const at = (g: THREE.BufferGeometry, u: number, v: number, w: number) => g.applyMatrix4(M4(L(u, v, w), qB));
+      for (const u of [-0.72, 0.72]) S.add(tubeGeo(L(u, 0, -1.55), L(u, 0, 1.55), 0.035, 10), M.truss);           // largueros
+      for (let w = -1.5; w <= 1.51; w += 0.75) S.add(tubeGeo(L(-0.72, 0, w), L(0.72, 0, w), 0.028, 8), M.truss);   // travesaños
+      for (const [u, w] of [[-0.6, -1.3], [0.6, -1.3], [-0.6, 1.3], [0.6, 1.3]]) S.add(tubeGeo(L(u, 0, w), L(u * 0.85, -0.36, w), 0.03, 8), M.truss);   // patas al casco
+      S.add(at(new RoundedBoxGeometry(1.5, 0.04, 3.1, 2, 0.015), 0, 0.045, 0), M.dark);                              // placa de montaje
+      // instrumento: caja con aristas redondeadas y manta dorada, radiador blanco y sensor
+      S.add(at(new RoundedBoxGeometry(0.9, 0.6, 1.1, 4, 0.07), 0, 0.37, -0.7), M.mliGold);
+      S.add(at(new RoundedBoxGeometry(0.82, 0.03, 0.95, 2, 0.01), 0, 0.685, -0.7), M.rad);
+      S.add(at(new THREE.CylinderGeometry(0.11, 0.13, 0.22, 24), 0.22, 0.8, -0.95), M.dark);
+      S.add(at(new THREE.CylinderGeometry(0.085, 0.085, 0.02, 24), 0.22, 0.915, -0.95), M.glass);
+      S.add(at(new THREE.CylinderGeometry(0.05, 0.06, 0.12, 12), -0.3, 0.74, -0.35), M.alu);                      // perno de agarre
+      // contenedor cilíndrico con manta plateada, tapas y zunchos
+      const can = new THREE.CylinderGeometry(0.3, 0.3, 0.95, 32); can.rotateX(Math.PI / 2); S.add(at(can, 0, 0.36, 0.85), M.mli);
+      for (const w of [0.375, 1.325]) { const cap = new THREE.CylinderGeometry(0.31, 0.31, 0.03, 32); cap.rotateX(Math.PI / 2); S.add(at(cap, 0, 0.36, w), M.dark); }
+      for (const w of [0.6, 1.1]) S.add(at(new THREE.TorusGeometry(0.305, 0.018, 6, 32), 0, 0.36, w), M.alu);
+      // caja de conexiones con el cable que entra al módulo
+      S.add(at(new RoundedBoxGeometry(0.3, 0.16, 0.34, 2, 0.03), -0.5, 0.14, 0.15), M.dark);
+      S.add(tubeGeo(L(-0.5, 0.06, 0.15), L(-0.62, -0.34, 0.6), 0.02, 6), M.black);
+    }
   }
 
   // ── 4 · cubo no giratorio y cojinete del anillo ──
   S.add(latheZ([[0, 8.0], [3.0, 8.0], [4.6, 9.2], [5.6, 10.6], [5.8, 12.0], [5.8, 18.0], [5.6, 19.4], [4.6, 20.8], [3.0, 21.6], [2.1, 22.25], [0, 22.25]], 64), M.mmod);
   S.add(new THREE.TorusGeometry(5.95, 0.22, 12, 96).translate(0, 0, RING_Z - 1.6), M.dark);
   S.add(new THREE.TorusGeometry(5.95, 0.22, 12, 96).translate(0, 0, RING_Z + 1.6), M.dark);
+  // hilera de ventanas del cubo (sala de control del puerto)
+  S.add(cylZ(5.812, 5.812, 18.6, 19.2, 64, true), winMat);
   // rótulo
   {
     const name = decalTexture([{ text: 'UMBRAL', size: 150, color: '#1b2c4a', weight: 800 }, { text: 'ESTACIÓN ORBITAL · CENIZA · HR 7703', size: 40, color: '#1b2c4a', weight: 600 }], 2048, 320);
@@ -311,30 +339,6 @@ export function buildStationModel(): StationModel {
     const lm = new THREE.MeshStandardMaterial({ map: lbl, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, roughness: 0.6 });
     const lg = new THREE.CylinderGeometry(1.53, 1.83, 1.4, 32, 1, true, 1.0, 1.1); lg.rotateX(Math.PI / 2); lg.translate(0, 0, 2.2); S.add(at(lg), lm);
   }
-  // ── astronauta en EVA junto a la esclusa, amarrado a un asidero (escala humana: 1,8 m) ──
-  const evaLights: V[] = [];
-  {
-    const suit = new THREE.MeshStandardMaterial({ color: 0xf2f1ec, roughness: 0.85 });
-    const visor = new THREE.MeshStandardMaterial({ color: 0xc89a32, roughness: 0.08, metalness: 1.0 });
-    const base = V3(-5.2, 1.08, 53.9);                                         // de pie sobre la esclusa, mirando al puerto
-    const q = qFrom(V3(0, 1, 0), V3(0.25, 0.97, 0));
-    const P = (x: number, y: number, z: number) => base.clone().add(V3(x, y, z).applyQuaternion(q));
-    const cap = (a: V, b: V, r: number, m: THREE.Material) => { const d = b.clone().sub(a); const g = new THREE.CapsuleGeometry(r, Math.max(0.01, d.length() - 2 * r), 6, 14); g.applyMatrix4(M4(a.clone().addScaledVector(d, 0.5), qFrom(V3(0, 1, 0), d))); S.add(g, m); };
-    cap(P(0, 0.85, 0), P(0, 1.35, 0), 0.24, suit);                             // torso
-    S.add(boxGeo(0.62, 0.26, 0.36, P(0, 1.36, 0.0), q), suit);                // torso rígido (hombros)
-    const glove = new THREE.MeshStandardMaterial({ color: 0x9a9da3, roughness: 0.7 });
-    S.add(new THREE.SphereGeometry(0.07, 12, 8).translate(...P(0.43, 0.97, 0.35).toArray() as [number, number, number]), glove);
-    S.add(new THREE.SphereGeometry(0.07, 12, 8).translate(...P(-0.35, 1.75, 0.33).toArray() as [number, number, number]), glove);
-    for (const sx of [0.17, -0.2]) S.add(boxGeo(0.16, 0.12, 0.28, P(sx, 0.04, sx > 0 ? 0.12 : -0.02), q), glove);   // botas
-    S.add(boxGeo(0.3, 0.1, 0.08, P(0, 1.18, 0.25), q), M.dark);               // módulo de control en el pecho
-    S.add(boxGeo(0.5, 0.62, 0.24, P(0, 1.15, -0.27), q), suit);                // mochila de soporte vital
-    S.add(new THREE.SphereGeometry(0.2, 24, 16).translate(...P(0, 1.62, 0.02).toArray() as [number, number, number]), suit);
-    S.add(new THREE.SphereGeometry(0.17, 24, 16, -0.9, 1.8, 0.9, 1.0).applyMatrix4(M4(P(0, 1.62, 0.07), q)), visor);   // visor dorado
-    cap(P(0.14, 0.82, 0), P(0.17, 0.05, 0.08), 0.1, suit); cap(P(-0.14, 0.82, 0), P(-0.2, 0.06, -0.06), 0.1, suit);  // piernas
-    cap(P(0.3, 1.38, 0), P(0.42, 1.0, 0.32), 0.085, suit); cap(P(-0.3, 1.38, 0), P(-0.34, 1.72, 0.3), 0.085, suit);  // brazos (uno al asidero)
-    evaLights.push(P(0.12, 1.72, 0.12), P(-0.12, 1.72, 0.12));
-    S.add(tubeGeo(P(0.05, 0.95, -0.2), V3(-4.6, 1.15, 53.4), 0.008, 4), M.yellow);   // cable de seguridad al asidero
-  }
   // ── cámaras de seguimiento en postes, antena de banda S y focos de los módulos ──
   {
     const cam = (base: V, dir: V, len: number) => {
@@ -358,9 +362,14 @@ export function buildStationModel(): StationModel {
     for (let z = -10.5; z < 7; z += 2.4) for (const [x, y] of [[2.0, 0], [-2.0, 0], [0, 2.0], [0, -2.0]] as [number, number][]) {
       if (r() < 0.45) continue;
       const big = r() < 0.4;
-      S.add(boxGeo(x ? 0.5 : (big ? 1.4 : 0.9), y ? 0.5 : (big ? 1.4 : 0.9), big ? 1.8 : 1.1, V3(x * 1.13, y * 1.13, z)), r() < 0.3 ? M.gold : M.dark);
+      const sx = x ? 0.5 : (big ? 1.4 : 0.9), sy = y ? 0.5 : (big ? 1.4 : 0.9), sz = big ? 1.8 : 1.1, c = V3(x * 1.13, y * 1.13, z);
+      const kind = r();
+      S.add(new RoundedBoxGeometry(sx, sy, sz, 3, 0.05).translate(c.x, c.y, c.z), kind < 0.3 ? M.mliGold : kind < 0.6 ? M.mli : M.dark);
+      // manija de extracción en la cara exterior (las unidades se cambian en EVA o con el brazo)
+      const out = V3(Math.sign(x), Math.sign(y), 0), hc = c.clone().addScaledVector(out, (x ? sx : sy) / 2 + 0.06);
+      S.add(tubeGeo(hc.clone().add(V3(0, 0, -0.25)), hc.clone().add(V3(0, 0, 0.25)), 0.02, 6), M.gold);
     }
-    S.add(boxGeo(0.25, 0.12, 19.5, V3(1.95, 1.4, -2)), M.gold);
+    S.add(new RoundedBoxGeometry(0.25, 0.12, 19.5, 2, 0.03).translate(1.95, 1.4, -2), M.mliGold);   // bandeja de cables con manta
   }
 
   S.build(group);
@@ -383,6 +392,9 @@ export function buildStationModel(): StationModel {
       win.applyMatrix4(M4(a.clone().addScaledVector(d, 0.5), q)); R.add(win, winRingMat);
     }
     for (const z of [-L / 2 + 4.2, L / 2 - 4.2]) { const t = new THREE.TorusGeometry(3.23, 0.07, 8, 48); t.applyMatrix4(M4(a.clone().addScaledVector(d, 0.5 + z / L), q)); R.add(t, M.alu); }
+    // panel radiador apoyado en la cara exterior del módulo (lejos del eje), en el plano largo × eje del anillo
+    { const out = a.clone().add(b).multiplyScalar(0.5).normalize(); const pc = a.clone().addScaledVector(d, 0.5).addScaledVector(out, 3.23);
+      const g = new THREE.BoxGeometry(L - 10, 1.5, 0.06); g.applyMatrix4(M4(pc, new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(d.clone().normalize(), Z, out)))); R.add(g, M.radDark); }
     // nodo esférico en cada vértice del polígono, con su anillo de unión
     R.add(new THREE.SphereGeometry(3.7, 32, 20).translate(a.x, a.y, a.z), M.beta);
     const nr = new THREE.TorusGeometry(3.4, 0.12, 8, 48); nr.applyMatrix4(M4(a, qFrom(Z, a.clone().normalize()))); R.add(nr, M.dark);
@@ -434,6 +446,10 @@ export function buildStationModel(): StationModel {
       const blanket = new THREE.PlaneGeometry(wingL, wingW / 2 - 0.3);
       blanket.applyMatrix4(M4(V3(sgn * (1.5 + wingL / 2), 0, sz * (wingW / 4 + 0.15)), new THREE.Quaternion().setFromAxisAngle(V3(1, 0, 0), -Math.PI / 2)));
       P.add(blanket, M.solar);
+      // marco y cables tensores de la manta
+      const zc0 = sz * (wingW / 4 + 0.15), half = wingW / 4 - 0.15;
+      for (const dz of [-half, half]) P.add(boxGeo(wingL, 0.06, 0.06, V3(sgn * (1.5 + wingL / 2), 0, zc0 + dz)), M.truss);
+      for (let k = 1; k < 8; k++) P.add(boxGeo(0.04, 0.04, half * 2, V3(sgn * (1.5 + wingL * k / 8), 0.02, zc0)), M.truss);
       // caja de estiba en la punta y en la raíz
       P.add(boxGeo(0.4, 0.3, wingW / 2 - 0.2, V3(sgn * (wingL + 1.6), 0, sz * (wingW / 4 + 0.15))), M.solarBack);
       P.add(boxGeo(0.4, 0.3, wingW / 2 - 0.2, V3(sgn * 1.4, 0, sz * (wingW / 4 + 0.15))), M.solarBack);
@@ -443,8 +459,8 @@ export function buildStationModel(): StationModel {
 
   // ── 9 · luces: acople (inundación y alineación), navegación, estroboscópicas ──
   const glowTex = (() => { const { c, x } = canvas(64, 64); const gr = x.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.25, 'rgba(255,255,255,0.55)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = gr; x.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })();
-  const lights: { s: THREE.Sprite; kind: 'steady' | 'strobe' | 'pulse'; phase: number; size: number; parent: THREE.Object3D }[] = [];
-  const lamp = (p: V, color: number, kind: 'steady' | 'strobe' | 'pulse', size: number, parent: THREE.Object3D = group, phase = 0) => {
+  const lights: { s: THREE.Sprite; kind: 'steady' | 'strobe' | 'pulse' | 'chase'; phase: number; size: number; parent: THREE.Object3D }[] = [];
+  const lamp = (p: V, color: number, kind: 'steady' | 'strobe' | 'pulse' | 'chase', size: number, parent: THREE.Object3D = group, phase = 0) => {
     const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false }));
     s.position.copy(p); s.scale.setScalar(size); parent.add(s);
     const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 6), new THREE.MeshBasicMaterial({ color, toneMapped: false })); bulb.position.copy(p); parent.add(bulb);
@@ -452,6 +468,8 @@ export function buildStationModel(): StationModel {
   };
   // luces de alineación del puerto: verdes fijas a los lados, blancas pulsantes arriba y abajo
   for (const [x, y, c, k] of [[1.3, 0, 0x5cff8a, 'steady'], [-1.3, 0, 0x5cff8a, 'steady'], [0, 1.3, 0xffffff, 'pulse'], [0, -1.3, 0xffffff, 'pulse']] as [number, number, number, 'steady' | 'pulse'][]) lamp(V3(x, y, PORT_Z - 0.5), c, k, 0.32);
+  // luces de corredor: ocho alrededor del adaptador que se encienden en secuencia (guía visual de aproximación)
+  for (let i = 0; i < 8; i++) { const a = (i / 8) * Math.PI * 2; lamp(V3(Math.cos(a) * 1.22, Math.sin(a) * 1.22, PORT_Z - 0.72), 0x9fd8ff, 'chase', 0.22, group, i); }
   // focos que iluminan el puerto y el blanco (luz real sobre la geometría)
   for (const sgn of [1, -1]) {
     const spot = new THREE.SpotLight(0xfff0dd, 60, 40, 0.5, 0.6, 1.6);
@@ -464,10 +482,9 @@ export function buildStationModel(): StationModel {
   for (let i = 0; i < 3; i++) { const a = (i / 3) * Math.PI * 2; lamp(V3(Math.cos(a) * (RING_R + 3.75), Math.sin(a) * (RING_R + 3.75), 0), 0xffffff, 'strobe', 2.0, ring, i * 0.13); }
   wings.forEach((w, i) => lamp(V3((i % 2 ? -1 : 1) * (wingL + 2.0), 0, 0), 0xffffff, 'strobe', 2.4, w, 0.5 + i * 0.07));
   lamp(V3(0, 0, -50.5), 0xff3020, 'pulse', 1.6, alpha, 0.3);
-  for (const p of evaLights) lamp(p, 0xfff4e0, 'steady', 0.035);
 
   // ── materiales que reflejan el entorno ──
-  const ENV_K = new Map<THREE.Material, number>([[M.alu, 1.0], [M.dark, 0.8], [M.truss, 0.9], [M.gold, 1.0], [M.mli, 1.0], [M.glass, 1.6], [M.solar, 1.4], [M.mmod, 0.4], [M.hull, 0.35], [M.rad, 0.4]]);
+  const ENV_K = new Map<THREE.Material, number>([[M.alu, 1.0], [M.dark, 0.8], [M.truss, 0.9], [M.gold, 1.0], [M.mli, 1.0], [M.mliGold, 1.1], [M.glass, 1.6], [M.solar, 1.4], [M.mmod, 0.4], [M.hull, 0.35], [M.rad, 0.4]]);
   const allMats = new Set<THREE.Material>();
   group.traverse(o => { const m = (o as THREE.Mesh).material as THREE.Material | undefined; if (m && (o as THREE.Mesh).isMesh) allMats.add(m); });
 
@@ -489,7 +506,7 @@ export function buildStationModel(): StationModel {
       alpha.rotation.z = alphaA;
       for (const w of wings) w.rotation.x = betaA;
       for (const l of lights) {
-        const on = l.kind === 'steady' ? 1 : l.kind === 'pulse' ? 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(now * 3 + l.phase * 10)) : (((now + l.phase) % 1.5) < 0.09 ? 1 : 0);
+        const on = l.kind === 'chase' ? (Math.floor(now * 10) % 8 === l.phase ? 1 : 0.12) : l.kind === 'steady' ? 1 : l.kind === 'pulse' ? 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(now * 3 + l.phase * 10)) : (((now + l.phase) % 1.5) < 0.09 ? 1 : 0);
         l.s.material.opacity = on;
       }
     },

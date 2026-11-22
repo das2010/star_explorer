@@ -6,6 +6,8 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { DecalGeometry } from 'three/addons/geometries/DecalGeometry.js';
+import { mergeStatic } from './merge.ts';
+import { mergeGeometries as mergeGeoms } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Simulation } from '../sim/simulation.ts';
 import { SHIP } from '../ship/config.ts';
 
@@ -587,6 +589,12 @@ export function buildShipExterior(): ShipExterior {
   const bell = new THREE.Mesh(new THREE.LatheGeometry(bellPts, 64), M.nozzle);
   bell.rotation.z = -Math.PI / 2; bell.position.x = -15.25; add(bell);   // -Y del torno → -X: la campana se abre hacia popa
   const throat = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.42, 0.5, 32), M.darkAlu); throat.rotation.z = Math.PI / 2; throat.position.x = -15.25; add(throat);
+  // labio de salida de la campana y dos actuadores del cardán (cilindro + vástago) del reactor a la garganta
+  { const lip = new THREE.Mesh(new THREE.TorusGeometry(1.47, 0.045, 10, 64), M.darkAlu); lip.rotation.y = Math.PI / 2; lip.position.x = -18.24; add(lip); }
+  for (const a of [Math.PI / 4, Math.PI * 3 / 4]) {
+    const from = V3(-14.6, Math.cos(a) * 0.95, Math.sin(a) * 0.95), to = V3(-15.7, Math.cos(a) * 0.62, Math.sin(a) * 0.62), mid = from.clone().lerp(to, 0.55);
+    add(strut(from, mid, 0.07, M.alu, 14)); add(strut(mid, to, 0.035, M.alu, 10));
+  }
   // pluma de hidrógeno (casi invisible: resplandor azulado tenue y diamantes de choque)
   const plumeMat = new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
@@ -632,6 +640,17 @@ export function buildShipExterior(): ShipExterior {
     const p1 = new THREE.Mesh(new THREE.BoxGeometry(panelL, panelW, 0.05), M.rad); p1.position.y = s * panelW / 2; add(p1, seg1);
     const seg2 = new THREE.Group(); seg2.position.y = s * panelW; seg1.add(seg2);
     const p2 = new THREE.Mesh(new THREE.BoxGeometry(panelL, panelW, 0.05), M.rad); p2.position.y = s * panelW / 2; add(p2, seg2);
+    // marco perimetral de cada panel y colector de refrigerante a lo largo de la raíz (una malla por panel)
+    for (const [seg, root0] of [[seg1, true], [seg2, false]] as [THREE.Group, boolean][]) {
+      const parts: THREE.BufferGeometry[] = [];
+      const fb = (w: number, h: number, d: number, x: number, y: number) => parts.push(new THREE.BoxGeometry(w, h, d).translate(x, y, 0));
+      fb(panelL + 0.08, 0.06, 0.09, 0, s * 0.03); fb(panelL + 0.08, 0.06, 0.09, 0, s * (panelW - 0.03));
+      fb(0.06, panelW, 0.09, -panelL / 2, s * panelW / 2); fb(0.06, panelW, 0.09, panelL / 2, s * panelW / 2);
+      for (let k = 1; k < 4; k++) fb(panelL, 0.04, 0.07, 0, s * panelW * k / 4);   // costillas
+      if (root0) { const pipe = new THREE.CylinderGeometry(0.06, 0.06, panelL + 0.3, 12); pipe.rotateZ(Math.PI / 2); pipe.translate(0, s * 0.12, 0.08); parts.push(pipe); }
+      const merged = mergeGeoms(parts);
+      if (merged) add(new THREE.Mesh(merged, M.darkAlu), seg);
+    }
     // bisagras y brazo de despliegue
     for (const x of [-panelL / 2 + 0.3, panelL / 2 - 0.3]) {
       add(strut(V3(x, 0, -0.06), V3(x, 0, 0.06), 0.08, M.darkAlu), seg1);
@@ -758,13 +777,34 @@ export function buildShipExterior(): ShipExterior {
   const mag = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.22, 0.22), M.mliGold); mag.position.set(6.0, -8.25, 0.9); add(mag);
   // detector de partículas
   {
-    const ph = Math.atan2(1.7, 1.6), nrm = V3(0, Math.cos(ph), Math.sin(ph));
+    const ph = 1.18, nrm = V3(0, Math.cos(ph), Math.sin(ph));   // arriba a babor, entre los asideros y el mástil
     const det = new THREE.Mesh(new RoundedBoxGeometry(0.5, 0.4, 0.3, 2, 0.04), M.mliGold);
-    det.position.set(5.6, 0, 0).addScaledVector(nrm, 2.24 + 0.05 + 0.15); det.rotation.x = ph - Math.PI / 2; add(det);
+    det.position.set(8.25, 0, 0).addScaledVector(nrm, 2.24 + 0.05 + 0.15); det.rotation.x = ph - Math.PI / 2; add(det);
     const base = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.46, 0.1), M.darkAlu);
-    base.position.set(5.6, 0, 0).addScaledVector(nrm, 2.24 + 0.02); base.rotation.x = ph - Math.PI / 2; add(base);
+    base.position.set(8.25, 0, 0).addScaledVector(nrm, 2.24 + 0.02); base.rotation.x = ph - Math.PI / 2; add(base);
   }
   // escotilla y asideros del módulo habitable
+  // punto de agarre para el brazo robótico de la estación (disco con perno central y levas de guía), arriba a estribor
+  {
+    const ph = 1.25, nrm = V3(0, -Math.cos(ph), Math.sin(ph)), base = V3(5.25, 0, 0).addScaledVector(nrm, 2.25), q = new THREE.Quaternion().setFromUnitVectors(V3(0, 1, 0), nrm);
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.34, 0.06, 32), M.alu); disc.position.copy(base); disc.quaternion.copy(q); add(disc);
+    const pin = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.05, 0.3, 12), M.darkAlu); pin.position.copy(base).addScaledVector(nrm, 0.15); pin.quaternion.copy(q); add(pin);
+    for (let k = 0; k < 3; k++) { const a = k / 3 * Math.PI * 2; const cam = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.12, 0.05), M.darkAlu); cam.position.copy(base).add(V3(Math.cos(a) * 0.24, 0, Math.sin(a) * 0.24).applyQuaternion(q)).addScaledVector(nrm, 0.06); cam.quaternion.copy(q); add(cam); }
+    const tgt = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.02, 20), M.stripe); tgt.position.copy(base).addScaledVector(nrm, 0.31); tgt.quaternion.copy(q); add(tgt);
+  }
+  // ojos de buey del módulo habitable (camarotes), iluminados desde adentro
+  {
+    const winMat = new THREE.MeshStandardMaterial({ color: 0x0c1218, roughness: 0.1, metalness: 0.2, emissive: 0xffc890, emissiveIntensity: 0.5 });
+    for (const sgn of [1, -1]) for (const x of [5.6, 6.6, 7.6, 8.4]) {
+      const ph = sgn > 0 ? 0.05 : -0.1, nrm = V3(0, sgn * Math.cos(ph), Math.sin(ph));
+      const q = new THREE.Quaternion().setFromUnitVectors(V3(0, 1, 0), nrm);
+      const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.18, 0.05, 24), M.darkAlu); ring.position.set(x, 0, 0).addScaledVector(nrm, 2.25); ring.quaternion.copy(q); add(ring);
+      const gl = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.115, 0.02, 24), winMat); gl.position.set(x, 0, 0).addScaledVector(nrm, 2.27); gl.quaternion.copy(q); add(gl);
+    }
+  }
+  // cámara de acople junto al adaptador (mira hacia adelante, al blanco de la estación)
+  { const cam = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.14, 0.14), M.darkAlu); cam.position.set(15.15, 0.62, 0.52); add(cam);
+    const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.05, 16), M.glass); lens.rotation.z = Math.PI / 2; lens.position.set(15.28, 0.62, 0.52); add(lens); }
   // escotilla de EVA (baja, en el flanco de babor) con marco y manija
   {
     const ph = -0.55, hp = V3(6.2, 2.26 * Math.cos(ph), 2.26 * Math.sin(ph));
@@ -864,6 +904,8 @@ export function buildShipExterior(): ShipExterior {
   for (const m of all) { m.castShadow = true; m.receiveShadow = true; }
   // la piel de la cabina sólo recibe sombra (doble cara + proyectar sombra = acné de sombra moteado)
   for (const m of canopySkin) m.castShadow = false;
+  // rendimiento: todo lo que no se mueve se fusiona por material (radiadores, antena, pluma y luces quedan aparte)
+  mergeStatic(g, new Set<THREE.Object3D>([hga, plume, plumeCore, ...wings.map(w => w.root)]));
   plume.castShadow = plumeCore.castShadow = false;
 
   // estado de la tobera (calor residual tras un encendido)

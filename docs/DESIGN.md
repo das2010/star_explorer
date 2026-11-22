@@ -335,9 +335,24 @@ La estación se construye en su propio marco: +Z es el eje del puerto, hacia el 
   * **Anillo habitable giratorio:** 12 módulos poligonales con nodos de tela beta, hileras de ojos de buey iluminados (algunos a oscuras) y tres rayos con ascensor. Gira a 0,25 rad/s (≈ 0,3 g en el piso).
   * **Celosía:** con equipos y radiadores de canto.
   * **Articulación alfa y alas solares:** cuatro alas que siguen a la estrella en dos ejes (alfa y beta) y antena en el extremo.
-* **Escala humana:** un astronauta en EVA, amarrado a un asidero junto a la esclusa.
 * **Rendimiento:** la geometría estática se fusiona por material, así que toda la estación cuesta ≈ 47 llamadas de dibujo.
 * **Reflejos y sombras:** usa el mismo mapa de entorno que la nave. Proyecta sombra sobre la nave acoplada, y la sombra del sol cubre hasta ±70 m cuando la cámara se aleja.
+
+### 10.2c Rendimiento del render
+
+* **Fusión de geometría estática por material** (`merge.ts`): exterior de la nave (406 → 51 mallas), cabina (231 → 117: quedan aparte todos los controles, pantallas, lámparas y partes animadas que referencia el modelo) y estación (≈ 47 llamadas).
+* **Llamadas de dibujo por cuadro** (medidas con `renderer.info`):
+
+  | Escena | Antes | Después |
+  |---|---|---|
+  | Cabina | 566 | 135 |
+  | Exterior cercano | 313 | 127 |
+  | Acoplada, cabina | 417 | 224 |
+  | Acoplada, exterior | 316 | 174 |
+
+* **Espejos de reflejo de la cabina:** el parabrisas se renueva cada 2 cuadros y los laterales cada 4, intercalados (≈ 1 reflejo por cuadro), y las piezas de menos de 3 cm no se reflejan.
+* **Sombras:** se recalculan cada 2 cuadros si la nave no gira, y siempre que cambia el encuadre de la sombra. La estación recibe sombras pero no las proyecta.
+* **Interior visto desde afuera:** omite las piezas de menos de 10 cm, que detrás del vidrio tintado no se distinguen.
 
 ### 10.3 Objetivo y piloto IA (`sim/aipilot.ts`)
 

@@ -80,6 +80,10 @@ export class CockpitScene {
   private interiorHide: THREE.Object3D[] | null = null;
   private interiorMats: THREE.Material[] | null = null;
   private glassMask: THREE.MeshBasicMaterial | null = null;
+  private frameNo = 0;
+  private shadowDirty = true;
+  /** Velocidad angular de la nave (rad/s): si gira, las sombras se recalculan en cada cuadro. */
+  private shipSpin = 0;
 
   constructor(canvas: HTMLCanvasElement, cockpit: Cockpit, opts: { antialias?: boolean } = {}) {
     // en desarrollo se conserva el búfer para poder capturar la imagen aunque la pestaña esté oculta
@@ -274,6 +278,7 @@ export class CockpitScene {
     // cámara: cabina (mirando +X de la nave) o externa
     const up = qRotate(s.q, v3(0, 0, 1));
     const shipQ = new THREE.Quaternion(s.q.x, s.q.y, s.q.z, s.q.w);
+    this.shipSpin = Math.hypot(s.w.x, s.w.y, s.w.z);
     this.shipMesh.quaternion.copy(shipQ);
     this.shipMesh.visible = this.external;
     this.exterior.jets.quaternion.copy(shipQ);
@@ -348,6 +353,7 @@ export class CockpitScene {
       sc.layers.set(ext ? 0 : COCKPIT_LAYER);
       this.sunLight.shadow.bias = ext ? -0.0006 : -0.0004; this.sunLight.shadow.normalBias = ext ? 0.04 : 0.01;
       sc.updateProjectionMatrix();
+      this.shadowDirty = true;   // encuadre nuevo: el mapa anterior ya no sirve
     }
     const focus = ext ? (() => { const f = qRotate(s.q, { x: this.extS.target.x, y: this.extS.target.y, z: this.extS.target.z }); return new THREE.Vector3(f.x, f.y, f.z); })() : rig.position;
     this.sunLight.target.position.copy(focus);
@@ -524,7 +530,11 @@ export class CockpitScene {
     const r = this.renderer;
     r.clear();
     this.camera.layers.set(0);
-    if (this.external) r.shadowMap.needsUpdate = true;
+    // sombras: se recalculan cada 2 cuadros si la nave casi no gira (el mapa anterior sigue siendo coherente con su matriz)
+    this.frameNo++;
+    const shadowNow = this.frameNo % 2 === 0 || this.shipSpin > 0.004 || this.shadowDirty;
+    this.shadowDirty = false;
+    if (this.external && shadowNow) r.shadowMap.needsUpdate = true;
     r.render(this.scene, this.camera);
     if (this.external) {
       // de cerca, el interior de la cabina se ve a través de los vidrios (misma geometría que ve el piloto): se dibuja
@@ -533,7 +543,13 @@ export class CockpitScene {
         if (!this.interiorHide) {
           const fx = this.cockpit.model.glassFx, hideMats = new Set<THREE.Material>([fx.dust, fx.smudge, ...fx.screenGhosts]);
           const list: THREE.Object3D[] = [this.cockpit.hud.group, this.cockpit.dust.points, ...fx.mirrors, fx.mirrorFront];
-          this.cockpit.model.group.traverse(o => { const m = (o as THREE.Mesh).material as THREE.Material | undefined; if (m && hideMats.has(m)) list.push(o); });
+          // desde afuera, detrás del vidrio tintado, las piezas de menos de 10 cm no se distinguen: no se dibujan
+          this.cockpit.model.group.updateMatrixWorld(true);
+          this.cockpit.model.group.traverse(o => {
+            const mesh = o as THREE.Mesh, m = mesh.material as THREE.Material | undefined;
+            if (m && hideMats.has(m)) { list.push(o); return; }
+            if (mesh.isMesh) { mesh.geometry.computeBoundingSphere(); const sc = mesh.getWorldScale(new THREE.Vector3()); if (mesh.geometry.boundingSphere!.radius * Math.max(sc.x, sc.y, sc.z) < 0.1) list.push(o); }
+          });
           this.interiorHide = list;
         }
         // máscara: sólo donde hay vidrio visible (esténcil = 1); fuera de ella el interior no se dibuja aunque sobresalga del casco
@@ -559,7 +575,7 @@ export class CockpitScene {
       return;
     }
     r.clearDepth();
-    r.shadowMap.needsUpdate = true;
+    if (shadowNow) r.shadowMap.needsUpdate = true;
     this.camera.layers.set(COCKPIT_LAYER);
     r.render(this.scene, this.camera);
     this.camera.layers.set(0);
