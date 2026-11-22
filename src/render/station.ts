@@ -92,45 +92,110 @@ function solarTextures() {
   return { map: tex(col.c), rough: tex(rough.c, 1, 1, false) };
 }
 
-/** Ventanas: franja de ojos de buey iluminados desde adentro (mapa emisivo + color). */
-function windowStripTextures(n: number, warm = true) {
-  const W = 1024, H = 128, col = canvas(W, H), em = canvas(W, H), r = rng(71 + n);
-  col.x.fillStyle = '#d6d9dc'; col.x.fillRect(0, 0, W, H);
-  em.x.fillStyle = '#000'; em.x.fillRect(0, 0, W, H);
-  for (let i = 0; i < n; i++) {
-    const cx = (i + 0.5) * W / n, cy = H / 2, rr = H * 0.28;
-    col.x.fillStyle = '#3a3f46'; col.x.beginPath(); col.x.arc(cx, cy, rr + 6, 0, 7); col.x.fill();
-    col.x.fillStyle = '#0c1118'; col.x.beginPath(); col.x.arc(cx, cy, rr, 0, 7); col.x.fill();
-    const on = r() > 0.18;                                   // algunas cabinas a oscuras (turno de descanso)
-    if (on) {
-      const k = 0.55 + r() * 0.45;
-      em.x.fillStyle = warm ? `rgba(255,${190 + Math.floor(r() * 40)},${120 + Math.floor(r() * 50)},${k})` : `rgba(200,225,255,${k})`;
-      em.x.beginPath(); em.x.arc(cx, cy, rr, 0, 7); em.x.fill();
-    }
-  }
-  const c = new THREE.CanvasTexture(col.c); c.colorSpace = THREE.SRGBColorSpace; c.anisotropy = 16;
-  const e = new THREE.CanvasTexture(em.c); e.colorSpace = THREE.SRGBColorSpace;
-  return { map: c, emissive: e };
+/** Interior visto a través de un vidrio: luz que cae desde el techo, bordes en penumbra y siluetas de equipos. */
+function interiorGlowTexture() {
+  const S = 128, { c, x } = canvas(S, S), r = rng(913);
+  x.fillStyle = '#000'; x.fillRect(0, 0, S, S);
+  const g = x.createRadialGradient(S * 0.5, S * 0.3, 2, S * 0.5, S * 0.45, S * 0.62);
+  g.addColorStop(0, 'rgba(255,255,255,0.95)'); g.addColorStop(0.45, 'rgba(255,255,255,0.45)'); g.addColorStop(1, 'rgba(255,255,255,0.04)');
+  x.fillStyle = g; x.fillRect(0, 0, S, S);
+  for (let k = 0; k < 5; k++) { x.fillStyle = `rgba(0,0,0,${0.35 + r() * 0.35})`; x.fillRect(r() * S, S * (0.45 + r() * 0.3), 8 + r() * 30, S); }   // racks y muebles a contraluz
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/** Contorno centrado: círculo si w = h y el radio de esquina es la mitad; si no, rectángulo redondeado. */
+function outline<T extends THREE.Path>(p: T, w: number, h: number, rc: number): T {
+  if (Math.abs(w - h) < 1e-6 && rc >= w / 2 - 1e-6) { p.absarc(0, 0, w / 2, 0, Math.PI * 2, false); return p; }
+  rc = Math.min(rc, w / 2 - 1e-3, h / 2 - 1e-3);
+  const x = w / 2 - rc, y = h / 2 - rc;
+  p.absarc(x, -y, rc, -Math.PI / 2, 0, false); p.absarc(x, y, rc, 0, Math.PI / 2, false);
+  p.absarc(-x, y, rc, Math.PI / 2, Math.PI, false); p.absarc(-x, -y, rc, Math.PI, Math.PI * 1.5, false);
+  return p;
 }
 
 /** Blindaje antimicrometeoritos: paneles de aluminio con juntas, remaches y rótulos de servicio. */
 function mmodTextures() {
-  const W = 1024, H = 512, col = canvas(W, H), bump = canvas(W, H), r = rng(222);
-  col.x.fillStyle = '#e4e6e8'; col.x.fillRect(0, 0, W, H); bump.x.fillStyle = '#808080'; bump.x.fillRect(0, 0, W, H);
-  const cols = 6, rows = 3;
+  // Cada panel es una chapa curva atornillada sobre separadores: tono propio (lotes de pintura distintos, años de
+  // radiación UV que amarillean unos más que otros), leve abombado, juntas finas con luz y sombra, filas de pernos,
+  // alguna mancha de escape de propulsor y rótulos pequeños de servicio. Nada de blanco plástico uniforme.
+  const W = 2048, H = 1024, col = canvas(W, H), bump = canvas(W, H), rough = canvas(W, H), r = rng(222);
+  col.x.fillStyle = '#cfcfcc'; col.x.fillRect(0, 0, W, H);
+  bump.x.fillStyle = '#808080'; bump.x.fillRect(0, 0, W, H);
+  rough.x.fillStyle = '#8c8c8c'; rough.x.fillRect(0, 0, W, H);
+  const cols = 8, rows = 4, pw = W / cols, ph = H / rows;
   for (let i = 0; i < cols; i++) for (let j = 0; j < rows; j++) {
-    const v = 218 + Math.floor(r() * 18); col.x.fillStyle = `rgb(${v},${v + 1},${v + 3})`; col.x.fillRect(i * W / cols + 3, j * H / rows + 3, W / cols - 6, H / rows - 6);
-    // abolladuras de impactos muy pequeños
-    for (let k = 0; k < 6; k++) { const x = i * W / cols + r() * W / cols, y = j * H / rows + r() * H / rows; bump.x.fillStyle = 'rgba(40,40,40,0.4)'; bump.x.beginPath(); bump.x.arc(x, y, 1 + r() * 2, 0, 7); bump.x.fill(); }
+    const x0 = i * pw, y0 = j * ph;
+    // tono del panel: blanco roto, algunos más grises o más amarillentos
+    const age = r(), base = 206 + Math.floor(r() * 22) - (age > 0.85 ? 18 : 0);
+    const warm = Math.floor(age * 5);
+    const g = col.x.createLinearGradient(x0, y0, x0 + pw * (0.3 + r() * 0.7), y0 + ph);
+    g.addColorStop(0, `rgb(${base + 3},${base + 1},${base - 3 - warm})`);
+    g.addColorStop(1, `rgb(${base - 8},${base - 9},${base - 12 - warm})`);
+    col.x.fillStyle = g; col.x.fillRect(x0, y0, pw, ph);
+    // abombado del panel (más claro al centro en el relieve)
+    const bg = bump.x.createRadialGradient(x0 + pw / 2, y0 + ph / 2, 4, x0 + pw / 2, y0 + ph / 2, Math.max(pw, ph) * 0.7);
+    bg.addColorStop(0, '#949494'); bg.addColorStop(1, '#787878'); bump.x.fillStyle = bg; bump.x.fillRect(x0, y0, pw, ph);
+    const rv = 110 + Math.floor(r() * 70); rough.x.fillStyle = `rgb(${rv},${rv},${rv})`; rough.x.fillRect(x0, y0, pw, ph);
+    // micrometeoritos: cráteres diminutos con halo
+    for (let k = 0; k < 5; k++) {
+      const x = x0 + r() * pw, y = y0 + r() * ph, s = 0.8 + r() * 1.8;
+      bump.x.fillStyle = 'rgba(30,30,30,0.6)'; bump.x.beginPath(); bump.x.arc(x, y, s, 0, 7); bump.x.fill();
+      col.x.fillStyle = 'rgba(120,115,105,0.14)'; col.x.beginPath(); col.x.arc(x, y, s * 1.4, 0, 7); col.x.fill();
+    }
+    // tapa de acceso con cuatro pernos en algunos paneles
+    if (r() < 0.3) {
+      const w = 60 + r() * 70, h = 40 + r() * 50, x = x0 + 20 + r() * (pw - w - 40), y = y0 + 20 + r() * (ph - h - 40);
+      col.x.strokeStyle = 'rgba(70,72,76,0.55)'; col.x.lineWidth = 1.5; col.x.strokeRect(x, y, w, h);
+      bump.x.strokeStyle = '#555'; bump.x.lineWidth = 2; bump.x.strokeRect(x, y, w, h);
+      for (const [bx, by] of [[x + 5, y + 5], [x + w - 5, y + 5], [x + 5, y + h - 5], [x + w - 5, y + h - 5]]) { col.x.fillStyle = 'rgba(90,92,96,0.8)'; col.x.beginPath(); col.x.arc(bx, by, 2, 0, 7); col.x.fill(); }
+    }
   }
-  for (const ctx of [col.x, bump.x]) {
-    ctx.strokeStyle = ctx === col.x ? 'rgba(80,84,92,0.6)' : '#303030'; ctx.lineWidth = 4;
-    for (let i = 0; i <= cols; i++) { ctx.beginPath(); ctx.moveTo(i * W / cols, 0); ctx.lineTo(i * W / cols, H); ctx.stroke(); }
-    for (let j = 0; j <= rows; j++) { ctx.beginPath(); ctx.moveTo(0, j * H / rows); ctx.lineTo(W, j * H / rows); ctx.stroke(); }
+  // manchas de escape (residuos de propulsor) y suciedad suave, muy tenues
+  for (let k = 0; k < 7; k++) {
+    const x = r() * W, y = r() * H, rr = 60 + r() * 160;
+    const g = col.x.createRadialGradient(x, y, 0, x, y, rr);
+    g.addColorStop(0, `rgba(${110 + Math.floor(r() * 30)},${96 + Math.floor(r() * 20)},70,${0.06 + r() * 0.08})`); g.addColorStop(1, 'rgba(110,96,70,0)');
+    col.x.fillStyle = g; col.x.fillRect(x - rr, y - rr, rr * 2, rr * 2);
   }
-  for (let i = 0; i < cols; i++) for (let y = 10; y < H; y += 22) { col.x.fillStyle = 'rgba(120,124,132,0.8)'; col.x.beginPath(); col.x.arc(i * W / cols + 10, y, 2, 0, 7); col.x.fill(); }
-  for (let k = 0; k < 10; k++) { col.x.fillStyle = 'rgba(40,60,110,0.75)'; col.x.font = '600 14px sans-serif'; col.x.fillText(['GF-' + Math.floor(r() * 90 + 10), 'NO PISAR', 'PUNTO DE ANCLAJE', 'HANDHOLD'][k % 4], r() * (W - 120), 20 + r() * (H - 30)); }
-  return { map: tex(col.c, 3, 1), bump: tex(bump.c, 3, 1, false) };
+  // juntas: ranura oscura fina con un filo claro al lado (bisel) y la ranura hundida en el relieve
+  for (let i = 0; i <= cols; i++) {
+    const x = i * pw;
+    col.x.fillStyle = 'rgba(60,62,66,0.7)'; col.x.fillRect(x - 1.5, 0, 3, H);
+    col.x.fillStyle = 'rgba(255,255,255,0.35)'; col.x.fillRect(x + 1.5, 0, 1.5, H);
+    bump.x.fillStyle = '#202020'; bump.x.fillRect(x - 2, 0, 4, H);
+  }
+  for (let j = 0; j <= rows; j++) {
+    const y = j * ph;
+    col.x.fillStyle = 'rgba(60,62,66,0.7)'; col.x.fillRect(0, y - 1.5, W, 3);
+    col.x.fillStyle = 'rgba(255,255,255,0.35)'; col.x.fillRect(0, y + 1.5, W, 1.5);
+    bump.x.fillStyle = '#202020'; bump.x.fillRect(0, y - 2, W, 4);
+  }
+  // pernos a lo largo de las juntas (cabeza con brillo en el color, botón en el relieve)
+  for (let i = 0; i < cols; i++) for (let j = 0; j < rows; j++) {
+    for (let s = 14; s < pw - 8; s += 28) for (const y of [j * ph + 9, (j + 1) * ph - 9]) {
+      col.x.fillStyle = 'rgba(105,108,112,0.85)'; col.x.beginPath(); col.x.arc(i * pw + s, y, 2.2, 0, 7); col.x.fill();
+      bump.x.fillStyle = '#b8b8b8'; bump.x.beginPath(); bump.x.arc(i * pw + s, y, 2.4, 0, 7); bump.x.fill();
+    }
+    for (let s = 14; s < ph - 8; s += 28) for (const x of [i * pw + 9, (i + 1) * pw - 9]) {
+      col.x.fillStyle = 'rgba(105,108,112,0.85)'; col.x.beginPath(); col.x.arc(x, j * ph + s, 2.2, 0, 7); col.x.fill();
+      bump.x.fillStyle = '#b8b8b8'; bump.x.beginPath(); bump.x.arc(x, j * ph + s, 2.4, 0, 7); bump.x.fill();
+    }
+  }
+  // rótulos de servicio: pequeños y nítidos, con su recuadro; marcas amarillas de punto de anclaje
+  const labels = ['GF-12', 'NO PISAR', 'PUNTO DE ANCLAJE', 'P/N 683-17A', 'MMOD 4B', 'NO PERFORAR', 'GF-31', 'TIERRA'];
+  for (let k = 0; k < 14; k++) {
+    const t = labels[k % labels.length], x = 30 + r() * (W - 200), y = 30 + r() * (H - 60);
+    col.x.font = '700 15px sans-serif'; const tw = col.x.measureText(t).width;
+    col.x.strokeStyle = 'rgba(30,40,70,0.65)'; col.x.lineWidth = 1.2; col.x.strokeRect(x - 4, y - 14, tw + 8, 19);
+    col.x.fillStyle = 'rgba(25,35,65,0.85)'; col.x.fillText(t, x, y);
+  }
+  for (let k = 0; k < 6; k++) {
+    const x = r() * (W - 30), y = r() * (H - 30);
+    col.x.fillStyle = 'rgba(214,170,40,0.9)'; col.x.fillRect(x, y, 22, 22);
+    col.x.fillStyle = 'rgba(30,30,30,0.9)'; col.x.beginPath(); col.x.arc(x + 11, y + 11, 5, 0, 7); col.x.fill();
+  }
+  return { map: tex(col.c, 3, 1), bump: tex(bump.c, 3, 1, false), rough: tex(rough.c, 3, 1, false) };
 }
 
 // ═════════════════════════════════ CONSTRUCCIÓN ═════════════════════════════════
@@ -141,7 +206,7 @@ export function buildStationModel(): StationModel {
   const hullT = hullTextures(), mmodT = mmodTextures(), mliT = mliTextures(5), radT = radiatorTextures(), solT = solarTextures();
   mliT.bump.repeat.set(6, 3); mliT.rough.repeat.set(6, 3);
   const M = {
-    mmod: new THREE.MeshStandardMaterial({ map: mmodT.map, bumpMap: mmodT.bump, bumpScale: 1.0, roughness: 0.5, metalness: 0.25 }),
+    mmod: new THREE.MeshStandardMaterial({ map: mmodT.map, bumpMap: mmodT.bump, bumpScale: 1.6, roughnessMap: mmodT.rough, roughness: 0.95, metalness: 0.2 }),
     hull: new THREE.MeshStandardMaterial({ map: hullT.map, bumpMap: hullT.bump, roughnessMap: hullT.rough, roughness: 1, metalness: 0.1 }),
     mli: new THREE.MeshStandardMaterial({ color: 0xd2d5d9, bumpMap: mliT.bump, bumpScale: 2.2, roughnessMap: mliT.rough, roughness: 0.55, metalness: 0.4 }),
     alu: new THREE.MeshStandardMaterial({ color: 0xbfc4ca, roughness: 0.36, metalness: 0.85 }),
@@ -151,7 +216,7 @@ export function buildStationModel(): StationModel {
     rad: new THREE.MeshStandardMaterial({ map: radT.map, bumpMap: radT.bump, roughness: 0.4, metalness: 0.05, side: THREE.DoubleSide }),
     solar: new THREE.MeshStandardMaterial({ map: solT.map, roughness: 0.25, metalness: 0.55, side: THREE.DoubleSide }),
     solarBack: new THREE.MeshStandardMaterial({ color: 0xc8ccd2, roughness: 0.6, metalness: 0.2 }),
-    glass: new THREE.MeshPhysicalMaterial({ color: 0x0b1118, roughness: 0.05, metalness: 0.1, clearcoat: 1, emissive: 0xffd6a0, emissiveIntensity: 0.55 }),
+    glass: new THREE.MeshPhysicalMaterial({ color: 0x070b10, roughness: 0.04, metalness: 0, clearcoat: 1, emissive: 0xffe2c4, emissiveIntensity: 0.3 }),
     yellow: new THREE.MeshStandardMaterial({ color: 0xe8b41c, roughness: 0.55 }),
     black: new THREE.MeshStandardMaterial({ color: 0x15171a, roughness: 0.75 }),
     radDark: new THREE.MeshStandardMaterial({ color: 0x8d9298, roughness: 0.45, metalness: 0.3 }),
@@ -159,13 +224,70 @@ export function buildStationModel(): StationModel {
     mliGold: (() => { const t = mliTextures(29, 96); t.bump.repeat.set(2, 2); t.rough.repeat.set(2, 2); return new THREE.MeshStandardMaterial({ color: 0xd9a441, bumpMap: t.bump, bumpScale: 2.4, roughnessMap: t.rough, roughness: 0.45, metalness: 0.6 }); })(),
     beta: (() => { const t = betaClothTextures(); t.map.repeat.set(4, 2); t.bump.repeat.set(4, 2); return new THREE.MeshStandardMaterial({ map: t.map, bumpMap: t.bump, bumpScale: 1.4, roughness: 0.9, metalness: 0 }); })(),
   };
-  const winT = windowStripTextures(10), winRingT = windowStripTextures(12);
-  winT.map.wrapS = winT.emissive.wrapS = THREE.RepeatWrapping; winT.map.repeat.x = winT.emissive.repeat.x = 2.4;   // ≈ 24 ventanas alrededor
-  // en la franja del anillo la textura corre a lo largo del módulo (v): se gira 90°
-  for (const t of [winRingT.map, winRingT.emissive]) { t.center.set(0.5, 0.5); t.rotation = Math.PI / 2; }
-  const winMat = new THREE.MeshStandardMaterial({ map: winT.map, emissiveMap: winT.emissive, emissive: 0xffffff, emissiveIntensity: 1.6, roughness: 0.45, metalness: 0.15 });
-  const winRingMat = new THREE.MeshStandardMaterial({ map: winRingT.map, emissiveMap: winRingT.emissive, emissive: 0xffffff, emissiveIntensity: 1.1, roughness: 0.45, metalness: 0.15 });
-  winRingT.map.wrapS = winRingT.emissive.wrapS = THREE.RepeatWrapping;
+  // ── ventanas de verdad: marco de aluminio en relieve, vidrio grueso hundido 6 cm que refleja el entorno y deja ver
+  // un interior tenue (cálido en zonas de vida, frío en laboratorios, apagado en camarotes), y tapas antimicrometeoritos
+  // con bisagra (cerradas o abiertas hacia afuera) como las de las estaciones reales ──
+  const glowT = interiorGlowTexture();
+  const glassOf = (emissive: number, k: number) => new THREE.MeshPhysicalMaterial({ color: 0x06090d, roughness: 0.03, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.02, emissive, emissiveMap: glowT, emissiveIntensity: k });
+  const winGlass = [glassOf(0x000000, 0), glassOf(0xffd9b4, 0.7), glassOf(0xd2e4ff, 0.55)];
+  const frameMat = new THREE.MeshStandardMaterial({ color: 0x8a8f96, roughness: 0.42, metalness: 0.75 });
+  const coverMat = new THREE.MeshStandardMaterial({ color: 0xc9ccd0, roughness: 0.5, metalness: 0.5 });
+  /** Ventana en c con normal exterior n; `up` orienta el lado de la bisagra. light: 0 apagada, 1 cálida, 2 fría · cover: 0 sin tapa, 1 abierta, 2 cerrada. */
+  const windowAt = (P: Parts, c: V, n: V, up: V, w: number, h: number, rc: number, light: 0 | 1 | 2, cover: 0 | 1 | 2) => {
+    const t1 = up.clone().cross(n).normalize(), t2 = n.clone().cross(t1).normalize();
+    const B = new THREE.Matrix4().makeBasis(t1, t2, n).setPosition(c);
+    const bw = 0.07, fw = w + 2 * bw, fh = h + 2 * bw;
+    const fs = outline(new THREE.Shape(), fw, fh, rc + bw); fs.holes.push(outline(new THREE.Path(), w, h, rc));
+    const frame = new THREE.ExtrudeGeometry(fs, { depth: 0.08, bevelEnabled: true, bevelThickness: 0.012, bevelSize: 0.012, bevelSegments: 1, curveSegments: 6 });
+    P.add(frame.translate(0, 0, -0.035), frameMat, B);                                // embutido en el casco, sobresale ≈ 6 cm
+    const gl = new THREE.ShapeGeometry(outline(new THREE.Shape(), w, h, rc), 8);
+    const p = gl.attributes.position, uv = gl.attributes.uv;
+    for (let i = 0; i < p.count; i++) uv.setXY(i, p.getX(i) / w + 0.5, p.getY(i) / h + 0.5);
+    P.add(gl.translate(0, 0, 0.004), winGlass[light], B);
+    if (cover) {
+      const cw = fw + 0.04, ch = fh + 0.04;
+      const lid = new THREE.ExtrudeGeometry(outline(new THREE.Shape(), cw, ch, rc + bw + 0.02), { depth: 0.022, bevelEnabled: true, bevelThickness: 0.006, bevelSize: 0.006, bevelSegments: 1, curveSegments: 6 });
+      lid.translate(0, -ch / 2, 0);                                                    // bisagra en el borde superior
+      if (cover === 1) lid.rotateX(-2.0);                                              // abierta ≈ 115°, hacia afuera y arriba
+      P.add(lid.translate(0, ch / 2, 0.06), coverMat, B);
+      const pin = new THREE.CylinderGeometry(0.018, 0.018, Math.min(cw * 0.5, 0.3), 8); pin.rotateZ(Math.PI / 2);
+      P.add(pin.translate(0, ch / 2, 0.065), frameMat, B);
+    }
+  };
+  /** Haz de líneas paralelas (refrigerante, potencia, datos) de a a b a 'lift' sobre el casco (normal n), separadas
+   *  'gap' en la dirección 'side', con abrazaderas y patas al casco cada 'every' metros. */
+  const pipeRun = (P: Parts, a0: V, b0: V, n: V, side: V, radii: number[], gap: number, lift: number, every = 1.2) => {
+    const d = b0.clone().sub(a0), L = d.length(), dn = d.clone().normalize(), w = gap * (radii.length - 1) + 0.12;
+    radii.forEach((rr, k) => { const o = side.clone().multiplyScalar((k - (radii.length - 1) / 2) * gap).addScaledVector(n, lift);
+      P.add(tubeGeo(a0.clone().add(o), b0.clone().add(o), rr, 8), k % 3 === 2 ? M.black : k % 2 ? M.alu : M.radDark); });
+    const qB = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(n.clone().cross(dn).normalize(), n, dn));   // base directa (la caja es simétrica)
+    for (let t = every / 2; t < L; t += every) {
+      const c = a0.clone().addScaledVector(dn, t);
+      P.add(boxGeo(w, 0.05, 0.07, c.clone().addScaledVector(n, lift), qB), M.dark);           // abrazadera
+      if (lift > 0.02) P.add(boxGeo(0.05, lift, 0.05, c.clone().addScaledVector(n, lift / 2), qB), M.dark);     // pata
+    }
+  };
+  /** Fijación de agarre (para el brazo robótico): base cuadrada, poste con aletas guía y conector. */
+  const grapple = (P: Parts, c: V, n: V) => {
+    const q = qFrom(V3(0, 1, 0), n);
+    P.add(new RoundedBoxGeometry(0.42, 0.06, 0.42, 2, 0.015).applyMatrix4(M4(c.clone().addScaledVector(n, 0.03), q)), M.dark);
+    P.add(new THREE.CylinderGeometry(0.035, 0.05, 0.26, 10).applyMatrix4(M4(c.clone().addScaledVector(n, 0.19), q)), M.alu);
+    P.add(new THREE.CylinderGeometry(0.07, 0.07, 0.03, 12).applyMatrix4(M4(c.clone().addScaledVector(n, 0.33), q)), M.alu);
+    for (const k of [0, 1, 2]) { const qa = q.clone().multiply(new THREE.Quaternion().setFromAxisAngle(V3(0, 1, 0), k * Math.PI * 2 / 3));
+      P.add(boxGeo(0.02, 0.16, 0.14, c.clone().addScaledVector(n, 0.12).add(V3(0, 0, 0.09).applyQuaternion(qa)), qa), M.alu); }
+    P.add(boxGeo(0.12, 0.08, 0.1, c.clone().addScaledVector(n, 0.06).add(V3(0.17, 0, 0).applyQuaternion(q)), q), M.black);   // conector eléctrico
+  };
+  const winRng = rng(5151);
+  const pickLight = (pWarm: number, pCool: number): 0 | 1 | 2 => { const u = winRng(); return u < pWarm ? 1 : u < pWarm + pCool ? 2 : 0; };
+  const pickCover = (pOpen: number, pClosed: number): 0 | 1 | 2 => { const u = winRng(); return u < pOpen ? 1 : u < pOpen + pClosed ? 2 : 0; };
+
+  // el mismo blindaje con otra repetición según la forma (paneles de proporción real en piezas largas: sin estirar)
+  const mmodRep = (rx: number, ry: number) => {
+    const m = M.mmod.clone(); m.map = mmodT.map.clone(); m.bumpMap = mmodT.bump.clone(); m.roughnessMap = mmodT.rough.clone();
+    for (const t of [m.map, m.bumpMap, m.roughnessMap]) { t!.repeat.set(rx, ry); t!.needsUpdate = true; }
+    return m;
+  };
+  const mmodLong = mmodRep(1, 8), mmodCore = mmodRep(3, 3), mmodRing = mmodRep(3, 6), mmodHub = mmodRep(4, 2);
 
   const S = new Parts();   // estructura fija (no giratoria)
 
@@ -233,10 +355,18 @@ export function buildStationModel(): StationModel {
   // ── 3 · módulos presurizados (blindaje MMOD, anillos de unión, palés de experimentos, asideros) ──
   const modules: [number, number, number][] = [[40.6, 49.4, 2.25], [31.4, 40.4, 2.25], [22.2, 31.2, 2.1]];
   for (const [z0, z1, r] of modules) {
-    S.add(latheZ([[0, z0], [r * 0.6, z0 + 0.05], [r * 0.93, z0 + 0.35], [r, z0 + 0.8], [r, z1 - 0.8], [r * 0.93, z1 - 0.35], [r * 0.6, z1 - 0.05], [0, z1]], 48), M.mmod);
+    S.add(latheZ([[0, z0], [r * 0.6, z0 + 0.05], [r * 0.93, z0 + 0.35], [r, z0 + 0.8], [r, z1 - 0.8], [r * 0.93, z1 - 0.35], [r * 0.6, z1 - 0.05], [0, z1]], 48), mmodCore);
     for (const z of [z0 + 0.8, z1 - 0.8]) S.add(new THREE.TorusGeometry(r + 0.03, 0.06, 8, 64).translate(0, 0, z), M.alu);
     // franja de ventanas (módulo de vida: el del medio)
-    if (z0 === 31.4) for (const zc of [33.6, 37.6]) S.add(cylZ(r + 0.012, r + 0.012, zc - 0.32, zc + 0.32, 64, true), winMat);   // dos hileras de ojos de buey de ≈ 45 cm
+    if (z0 === 31.4) for (const zc of [33.6, 37.6]) for (let k = 0; k < 4; k++) {    // ocho ventanas de 40 cm entre los asideros
+      const a = (k / 4) * Math.PI * 2 + (zc > 35 ? 0 : 0.12), nO = V3(Math.cos(a), Math.sin(a), 0);
+      windowAt(S, nO.clone().multiplyScalar(r).setZ(zc), nO, Z, 0.4, 0.4, 0.2, pickLight(0.55, 0.25), pickCover(0.3, 0.2));
+    }
+    // líneas de servicio a lo largo del módulo (entre asideros y ventanas) y fijación de agarre para el brazo
+    { const a = 3.49, nO = V3(Math.cos(a), Math.sin(a), 0), sd = V3(-Math.sin(a), Math.cos(a), 0);
+      pipeRun(S, nO.clone().multiplyScalar(r).setZ(z0 + 0.95), nO.clone().multiplyScalar(r).setZ(z1 - 0.95), nO, sd, [0.03, 0.022, 0.03, 0.018], 0.075, 0.09, 1.1);
+      const ag = 2.6 + z0 * 0.11, nG = V3(Math.cos(ag), Math.sin(ag), 0);
+      grapple(S, nG.clone().multiplyScalar(r).setZ(z0 + 2.1), nG); }
     // asideros longitudinales (4 líneas) con patas
     for (let k = 0; k < 4; k++) {
       const a = (k / 4) * Math.PI * 2 + Math.PI / 4, cx = Math.cos(a), sy = Math.sin(a);
@@ -272,11 +402,14 @@ export function buildStationModel(): StationModel {
   }
 
   // ── 4 · cubo no giratorio y cojinete del anillo ──
-  S.add(latheZ([[0, 8.0], [3.0, 8.0], [4.6, 9.2], [5.6, 10.6], [5.8, 12.0], [5.8, 18.0], [5.6, 19.4], [4.6, 20.8], [3.0, 21.6], [2.1, 22.25], [0, 22.25]], 64), M.mmod);
+  S.add(latheZ([[0, 8.0], [3.0, 8.0], [4.6, 9.2], [5.6, 10.6], [5.8, 12.0], [5.8, 18.0], [5.6, 19.4], [4.6, 20.8], [3.0, 21.6], [2.1, 22.25], [0, 22.25]], 64), mmodHub);
   S.add(new THREE.TorusGeometry(5.95, 0.22, 12, 96).translate(0, 0, RING_Z - 1.6), M.dark);
   S.add(new THREE.TorusGeometry(5.95, 0.22, 12, 96).translate(0, 0, RING_Z + 1.6), M.dark);
-  // hilera de ventanas del cubo (sala de control del puerto)
-  S.add(cylZ(5.812, 5.812, 18.6, 19.2, 64, true), winMat);
+  // ventanas de la sala de control del cubo: diez rectangulares de esquinas redondeadas, entre el cojinete y el domo
+  for (let k = 0; k < 10; k++) {
+    const a = (k / 10) * Math.PI * 2 + 0.31, nO = V3(Math.cos(a), Math.sin(a), 0);
+    windowAt(S, nO.clone().multiplyScalar(5.8).setZ(17.38), nO, Z, 0.72, 0.4, 0.09, pickLight(0.5, 0.35), pickCover(0.2, 0.1));
+  }
   // rótulo
   {
     const name = decalTexture([{ text: 'UMBRAL', size: 150, color: '#1b2c4a', weight: 800 }, { text: 'ESTACIÓN ORBITAL · CENIZA · HR 7703', size: 40, color: '#1b2c4a', weight: 600 }], 2048, 320);
@@ -295,6 +428,8 @@ export function buildStationModel(): StationModel {
     }
   };
   trussLine(-12, 8, 1.8, S);
+  pipeRun(S, V3(1.1, -1.25, -11.6), V3(1.1, -1.25, 7.6), V3(0, 1, 0), V3(1, 0, 0), [0.06, 0.06, 0.035, 0.035, 0.025], 0.14, 0, 1.8);
+  pipeRun(S, V3(-1.25, 0.9, -11.6), V3(-1.25, 0.9, 7.6), V3(1, 0, 0), V3(0, 1, 0), [0.05, 0.03, 0.03], 0.12, 0, 1.8);
   // radiadores: dos alas blancas de lado al sol (±Y), con colector y tubos de calor
   for (const sgn of [1, -1]) {
     for (let k = 0; k < 3; k++) {
@@ -354,7 +489,10 @@ export function buildStationModel(): StationModel {
     S.add(tubeGeo(V3(1.8, -1.8, 54.4), V3(3.0, -3.0, 55.4), 0.05, 8), M.alu);
     S.add(new THREE.SphereGeometry(0.6, 24, 10, 0, Math.PI * 2, 0, 0.6).applyMatrix4(M4(V3(3.15, -3.15, 55.5), qFrom(V3(0, 1, 0), V3(1, -1, 0.6)))), M.alu);
     // focos de EVA a lo largo de los módulos
-    for (const z of [26, 35, 44]) for (const a of [0.8, 3.9]) S.add(boxGeo(0.28, 0.2, 0.2, V3(Math.cos(a) * 2.42, Math.sin(a) * 2.42, z), qZ(a)), M.dark);
+    for (const z of [26, 35, 44]) for (const a of [0.8, 3.9]) {
+      S.add(new RoundedBoxGeometry(0.2, 0.28, 0.2, 2, 0.03).applyMatrix4(M4(V3(Math.cos(a) * 2.36, Math.sin(a) * 2.36, z), qZ(a))), M.dark);
+      S.add(tubeGeo(V3(Math.cos(a) * 2.2, Math.sin(a) * 2.2, z - 0.1), V3(Math.cos(a) * 2.3, Math.sin(a) * 2.3, z - 0.1), 0.03, 6), M.alu);
+    }
   }
   // ── equipos reemplazables en la celosía: cajas grises y doradas, bandejas de cable ──
   {
@@ -384,31 +522,65 @@ export function buildStationModel(): StationModel {
     const q = qFrom(Z, d);
     // módulo: cilindro con extremos redondeados
     const mod = latheZ([[0, -L / 2 + 2.6], [2.2, -L / 2 + 2.7], [3.1, -L / 2 + 3.4], [3.2, -L / 2 + 4.2], [3.2, L / 2 - 4.2], [3.1, L / 2 - 3.4], [2.2, L / 2 - 2.7], [0, L / 2 - 2.6]], 40);
-    mod.applyMatrix4(M4(a.clone().addScaledVector(d, 0.5), q)); R.add(mod, M.mmod);
-    // hileras de ojos de buey a lo largo de los dos costados del módulo (caras ±Z del anillo: hacia el puerto y hacia Ceniza)
-    for (const th of [Math.PI / 2, -Math.PI / 2]) {
-      const win = new THREE.CylinderGeometry(3.214, 3.214, L - 9.4, 8, 1, true, th - 0.17, 0.34);   // franja de 1,1 m de alto
-      win.rotateX(Math.PI / 2);
-      win.applyMatrix4(M4(a.clone().addScaledVector(d, 0.5), q)); R.add(win, winRingMat);
-    }
+    mod.applyMatrix4(M4(a.clone().addScaledVector(d, 0.5), q)); R.add(mod, mmodRing);
+    // ventanas de los camarotes a lo largo de los dos costados del módulo (caras ±Z del anillo: hacia el puerto y hacia
+    // Ceniza): cuatro por lado, de 50 cm, algunas con la tapa cerrada; el rótulo UMBRAL deja libre el centro de dos módulos
+    { const dn = d.clone().normalize(), mid = a.clone().addScaledVector(d, 0.5);
+      for (const sz of [1, -1]) for (const s of [-5.8, -2.0, 2.0, 5.8]) {
+        if (sz > 0 && (i === 1 || i === 7) && Math.abs(s) < 4.8) continue;
+        const nO = V3(0, 0, sz);
+        windowAt(R, mid.clone().addScaledVector(dn, s).addScaledVector(nO, 3.2), nO, dn, 0.5, 0.5, 0.25, pickLight(0.6, 0.12), pickCover(0.25, 0.2));
+      } }
     for (const z of [-L / 2 + 4.2, L / 2 - 4.2]) { const t = new THREE.TorusGeometry(3.23, 0.07, 8, 48); t.applyMatrix4(M4(a.clone().addScaledVector(d, 0.5 + z / L), q)); R.add(t, M.alu); }
     // panel radiador apoyado en la cara exterior del módulo (lejos del eje), en el plano largo × eje del anillo
     { const out = a.clone().add(b).multiplyScalar(0.5).normalize(); const pc = a.clone().addScaledVector(d, 0.5).addScaledVector(out, 3.23);
       const g = new THREE.BoxGeometry(L - 10, 1.5, 0.06); g.applyMatrix4(M4(pc, new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(d.clone().normalize(), Z, out)))); R.add(g, M.radDark); }
-    // nodo esférico en cada vértice del polígono, con su anillo de unión
-    R.add(new THREE.SphereGeometry(3.7, 32, 20).translate(a.x, a.y, a.z), M.beta);
-    const nr = new THREE.TorusGeometry(3.4, 0.12, 8, 48); nr.applyMatrix4(M4(a, qFrom(Z, a.clone().normalize()))); R.add(nr, M.dark);
+    // nodo en cada vértice: cilindro corto con fondos abombados, tangente al anillo (los módulos entran a ±15°), con
+    // collares de atraque atornillados donde llega cada módulo y una escotilla de servicio hacia afuera
+    { const out = a.clone().normalize(), tN = Z.clone().cross(out);
+      const node = latheZ([[0, -3.1], [1.6, -3.05], [2.7, -2.6], [3.25, -1.7], [3.35, -0.9], [3.35, 0.9], [3.25, 1.7], [2.7, 2.6], [1.6, 3.05], [0, 3.1]], 48);
+      node.applyMatrix4(M4(a, qFrom(Z, tN))); R.add(node, M.mmod);
+      for (const z of [-0.9, 0.9]) { const t = new THREE.TorusGeometry(3.37, 0.05, 6, 64); t.applyMatrix4(M4(a.clone().addScaledVector(tN, z), qFrom(Z, tN))); R.add(t, frameMat); }
+      const pc = a.clone().addScaledVector(out, 3.2);
+      R.add(cylZ(1.05, 1.0, 0, 0.42, 40).applyMatrix4(M4(pc, qFrom(Z, out))), M.alu);
+      R.add(cylZ(0.92, 0.92, 0.42, 0.47, 40).applyMatrix4(M4(pc, qFrom(Z, out))), coverMat);
+      for (let k = 0; k < 16; k++) { const ang = (k / 16) * Math.PI * 2; const off = tN.clone().multiplyScalar(Math.cos(ang) * 0.99).addScaledVector(Z, Math.sin(ang) * 0.99);
+        R.add(boxGeo(0.06, 0.06, 0.08, pc.clone().add(off).addScaledVector(out, 0.44)), M.dark); }
+      for (const sg of [1, -1]) R.add(tubeGeo(pc.clone().addScaledVector(Z, sg * 1.25).addScaledVector(tN, -0.7).addScaledVector(out, 0.0), pc.clone().addScaledVector(Z, sg * 1.25).addScaledVector(tN, 0.7), 0.022, 6), M.gold);
+    }
+    // equipamiento exterior del módulo del anillo
+    { const dn = d.clone().normalize(), mid = a.clone().addScaledVector(d, 0.5), out = mid.clone().setZ(0).normalize(), inn = out.clone().negate();
+      // lazo de refrigerante y cables por la cara interior (hacia el cubo)
+      pipeRun(R, mid.clone().addScaledVector(dn, -7.2).addScaledVector(inn, 3.2), mid.clone().addScaledVector(dn, 7.2).addScaledVector(inn, 3.2), inn, Z, [0.045, 0.045, 0.025, 0.03], 0.12, 0.1, 1.4);
+      // asideros a lo largo de las caras ±Z, hacia afuera de las ventanas, con patas cada 1,5 m
+      for (const sz of [1, -1]) {
+        const nH = Z.clone().multiplyScalar(sz * Math.cos(0.5)).addScaledVector(out, Math.sin(0.5));
+        const h0 = mid.clone().addScaledVector(dn, -6.8), h1 = mid.clone().addScaledVector(dn, 6.8);
+        R.add(tubeGeo(h0.clone().addScaledVector(nH, 3.36), h1.clone().addScaledVector(nH, 3.36), 0.022, 6), M.gold);
+        for (let t = -6.8; t <= 6.81; t += 1.7) { const p = mid.clone().addScaledVector(dn, t); R.add(tubeGeo(p.clone().addScaledVector(nH, 3.36), p.clone().addScaledVector(nH, 3.18), 0.018, 6), M.gold); }
+      }
+      if (i % 3 === 1) grapple(R, mid.clone().addScaledVector(dn, 0.0).addScaledVector(out, 3.2).addScaledVector(Z, 1.15), out.clone().multiplyScalar(0.94).addScaledVector(Z, 0.34).normalize());
+    }
+    // collares de atraque (CBM) en los dos extremos del módulo, donde su fondo se une al nodo
+    { const dn = d.clone().normalize();
+      for (const [p, sgn] of [[a, 1], [b, -1]] as [V, number][]) {
+        const c = p.clone().addScaledVector(dn, sgn * 2.95);
+        R.add(cylZ(2.5, 2.5, -0.18, 0.18, 48, true).applyMatrix4(M4(c, qFrom(Z, dn))), frameMat);
+        for (let k = 0; k < 24; k++) { const ang = (k / 24) * Math.PI * 2, rad = V3(Math.cos(ang), Math.sin(ang), 0).applyQuaternion(qFrom(Z, dn));
+          R.add(boxGeo(0.07, 0.07, 0.07, c.clone().addScaledVector(rad, 2.53)), M.dark); }
+      } }
   }
   // rayos presurizados (3) con carcasa del ascensor y rieles
   for (let k = 0; k < 3; k++) {
     const ang = (k / 3) * Math.PI * 2 + Math.PI / N, dir = V3(Math.cos(ang), Math.sin(ang), 0);
     const p0 = dir.clone().multiplyScalar(5.6), p1 = dir.clone().multiplyScalar(RING_R - 3.4);
-    R.add(tubeGeo(p0, p1, 1.25, 32), M.mli);
+    R.add(tubeGeo(p0, p1, 1.25, 40), mmodLong);
     for (let s = 0.15; s < 0.95; s += 0.14) { const p = p0.clone().lerp(p1, s); const t = new THREE.TorusGeometry(1.3, 0.06, 6, 32); t.applyMatrix4(M4(p, qFrom(Z, dir))); R.add(t, M.alu); }
     const side = V3(-dir.y, dir.x, 0);
     for (const sg of [1, -1]) R.add(tubeGeo(p0.clone().addScaledVector(side, sg * 1.45), p1.clone().addScaledVector(side, sg * 1.45), 0.08, 8), M.truss);
     // collar en el cubo giratorio
-    R.add(cylZ(6.0, 6.0, -1.3, 1.3, 64, true), M.dark);
+    R.add(cylZ(6.0, 6.0, -1.3, 1.3, 96, true), frameMat);
+    for (const z of [-1.0, 1.0]) R.add(new THREE.TorusGeometry(6.03, 0.06, 6, 96).translate(0, 0, z), M.dark);
   }
   R.build(ring);
   // rótulo en el anillo (en dos módulos opuestos)
@@ -470,6 +642,11 @@ export function buildStationModel(): StationModel {
   for (const [x, y, c, k] of [[1.3, 0, 0x5cff8a, 'steady'], [-1.3, 0, 0x5cff8a, 'steady'], [0, 1.3, 0xffffff, 'pulse'], [0, -1.3, 0xffffff, 'pulse']] as [number, number, number, 'steady' | 'pulse'][]) lamp(V3(x, y, PORT_Z - 0.5), c, k, 0.32);
   // luces de corredor: ocho alrededor del adaptador que se encienden en secuencia (guía visual de aproximación)
   for (let i = 0; i < 8; i++) { const a = (i / 8) * Math.PI * 2; lamp(V3(Math.cos(a) * 1.22, Math.sin(a) * 1.22, PORT_Z - 0.72), 0x9fd8ff, 'chase', 0.22, group, i); }
+  // focos de EVA de los módulos: lámpara encendida con halo pequeño sobre la cara de la carcasa
+  for (const z of [26, 35, 44]) for (const a of [0.8, 3.9]) {
+    const n = V3(Math.cos(a), Math.sin(a), 0);
+    lamp(n.clone().multiplyScalar(2.47).setZ(z), 0xfff0d8, 'steady', 0.55);
+  }
   // focos que iluminan el puerto y el blanco (luz real sobre la geometría)
   for (const sgn of [1, -1]) {
     const spot = new THREE.SpotLight(0xfff0dd, 60, 40, 0.5, 0.6, 1.6);
@@ -478,13 +655,13 @@ export function buildStationModel(): StationModel {
   }
   S.build(group);
   // navegación en el anillo (gira con él) y estroboscópicas en las puntas de las alas
-  lamp(V3(RING_R + 3.75, 0, 0), 0xff2a1a, 'steady', 1.3, ring); lamp(V3(-RING_R - 3.75, 0, 0), 0x2aff5a, 'steady', 1.3, ring);
-  for (let i = 0; i < 3; i++) { const a = (i / 3) * Math.PI * 2; lamp(V3(Math.cos(a) * (RING_R + 3.75), Math.sin(a) * (RING_R + 3.75), 0), 0xffffff, 'strobe', 2.0, ring, i * 0.13); }
+  lamp(V3(RING_R + 3.72, 0, 0), 0xff2a1a, 'steady', 1.3, ring); lamp(V3(-RING_R - 3.75, 0, 0), 0x2aff5a, 'steady', 1.3, ring);
+  for (let i = 0; i < 3; i++) { const a = (i / 3) * Math.PI * 2; lamp(V3(Math.cos(a) * (RING_R + 3.72), Math.sin(a) * (RING_R + 3.72), 0), 0xffffff, 'strobe', 2.0, ring, i * 0.13); }
   wings.forEach((w, i) => lamp(V3((i % 2 ? -1 : 1) * (wingL + 2.0), 0, 0), 0xffffff, 'strobe', 2.4, w, 0.5 + i * 0.07));
   lamp(V3(0, 0, -50.5), 0xff3020, 'pulse', 1.6, alpha, 0.3);
 
   // ── materiales que reflejan el entorno ──
-  const ENV_K = new Map<THREE.Material, number>([[M.alu, 1.0], [M.dark, 0.8], [M.truss, 0.9], [M.gold, 1.0], [M.mli, 1.0], [M.mliGold, 1.1], [M.glass, 1.6], [M.solar, 1.4], [M.mmod, 0.4], [M.hull, 0.35], [M.rad, 0.4]]);
+  const ENV_K = new Map<THREE.Material, number>([[M.alu, 1.0], [M.dark, 0.8], [M.truss, 0.9], [M.gold, 1.0], [M.mli, 1.0], [M.mliGold, 1.1], [M.glass, 1.6], [M.solar, 1.4], [M.mmod, 0.4], [mmodLong, 0.4], [M.hull, 0.35], [M.rad, 0.4], [frameMat, 0.9], [coverMat, 0.6], ...winGlass.map(m => [m, 1.8] as [THREE.Material, number])]);
   const allMats = new Set<THREE.Material>();
   group.traverse(o => { const m = (o as THREE.Mesh).material as THREE.Material | undefined; if (m && (o as THREE.Mesh).isMesh) allMats.add(m); });
 

@@ -329,13 +329,15 @@ La estación se construye en su propio marco: +Z es el eje del puerto, hacia el 
 * **Escala de acople exacta:** la simulación acopla la nariz de la nave a 60 m del centro. El anillo de captura del puerto está en z = 59,42 m, donde apoya el anillo del adaptador de la Golondrina; los tres pétalos de la estación (30°, 150° y 270°) se intercalan con los de la nave. El modelo anterior dejaba el puerto a 40 m y la nave acoplada flotaba a 20 m. El balanceo de la estación usa el mismo «arriba» que la nave acoplada.
 * **Arquitectura, de cenit a nadir:**
   * **Adaptador de acople:** túnel con escotilla cerrada, pestillos, franja de peligro, blanco con separador y luces de alineación (verdes fijas y blancas pulsantes), más dos focos reales que iluminan el puerto.
-  * **Nodo:** cúpula de seis ventanas iluminadas por dentro, esclusa de EVA con asideros, nave de carga *Albatros* acoplada en un puerto lateral y brazo robótico plegado.
-  * **Tres módulos presurizados:** blindaje antimicrometeoritos con rótulos de servicio, asideros con patas, palés de experimentos, cámaras en postes y focos.
-  * **Cubo no giratorio:** con su cojinete y el rótulo UMBRAL.
-  * **Anillo habitable giratorio:** 12 módulos poligonales con nodos de tela beta, hileras de ojos de buey iluminados (algunos a oscuras) y tres rayos con ascensor. Gira a 0,25 rad/s (≈ 0,3 g en el piso).
-  * **Celosía:** con equipos y radiadores de canto.
+  * **Nodo:** cúpula de seis ventanas con un brillo interior tenue, esclusa de EVA con asideros, nave de carga *Albatros* acoplada en un puerto lateral y brazo robótico plegado.
+  * **Tres módulos presurizados:** blindaje antimicrometeoritos, asideros con patas, palés de experimentos, haz de líneas de servicio con abrazaderas, fijación de agarre para el brazo, cámaras en postes y focos de EVA encendidos. El módulo del medio tiene ocho ventanas.
+  * **Cubo no giratorio:** con su cojinete metálico, el rótulo UMBRAL y diez ventanas rectangulares de la sala de control.
+  * **Anillo habitable giratorio:** 12 módulos poligonales unidos por nodos cilíndricos (con collares de atraque atornillados y una escotilla de servicio hacia afuera), cuatro ventanas por cara hacia el puerto y hacia Ceniza, asideros, lazo de refrigerante por la cara interior y tres rayos blindados con ascensor. Gira a 0,25 rad/s (≈ 0,3 g en el piso).
+  * **Celosía:** con equipos, líneas de amoníaco por dentro y radiadores de canto.
   * **Articulación alfa y alas solares:** cuatro alas que siguen a la estrella en dos ejes (alfa y beta) y antena en el extremo.
-* **Rendimiento:** la geometría estática se fusiona por material, así que toda la estación cuesta ≈ 47 llamadas de dibujo.
+* **Ventanas reales, no pintadas:** cada ventana es geometría: un marco de aluminio en relieve, un vidrio grueso hundido 6 cm que refleja el entorno y, detrás, un interior tenue (luz que cae del techo, bordes en penumbra, siluetas de equipos). Las hay cálidas (zonas de vida), frías (laboratorios) y apagadas, y algunas tienen la tapa antimicrometeoritos cerrada o abierta sobre su bisagra. Reemplazan las franjas de óvalos de colores, que parecían etiquetas.
+* **Blindaje con desgaste:** cada panel tiene su tono (lotes de pintura y años de radiación UV), un leve abombado, juntas con bisel, filas de pernos, tapas de acceso, cráteres diminutos, alguna mancha de escape y rótulos pequeños. La repetición se ajusta a cada pieza para que los paneles tengan su proporción real y no se estiren.
+* **Rendimiento:** la geometría estática se fusiona por material, así que toda la estación cuesta ≈ 60 llamadas de dibujo más las luces.
 * **Reflejos y sombras:** usa el mismo mapa de entorno que la nave. Proyecta sombra sobre la nave acoplada, y la sombra del sol cubre hasta ±70 m cuando la cámara se aleja.
 
 ### 10.2d Planetas y lunas (`planets.ts`)
