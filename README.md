@@ -42,9 +42,9 @@ Se juega sentado en la cabina, a pantalla completa: parabrisas panorámico, cons
 
 | Acción | Teclas y ratón |
 |---|---|
-| Rotar | W/S cabeceo · A/D guiñada · Q/E rolido |
+| Rotar | W/S cabeceo · A/D guiñada · Q/E rolido · arrastrar el controlador del apoyabrazos derecho: arriba/abajo cabeceo, lados guiñada, Alt + lados rolido (vuelve al centro al soltar) |
 | Trasladar (RCS) | H/N adelante/atrás · J/L izquierda/derecha · I/K arriba/abajo |
-| Motor principal | Shift/Ctrl acelerador · Z máximo · X corte · arrastrar la palanca de empuje |
+| Motor principal | Shift/Ctrl acelerador · Z máximo · X corte · arrastrar el mando de empuje del apoyabrazos izquierdo |
 | Asistentes | T mantener · R anular rotación · B prógrado · G retrógrado · botonera bajo las pantallas |
 | Tiempo | , más lento · . más rápido · / ×1 |
 | Mirar | arrastrar con el ratón (o botón derecho): la cabeza gira sobre el cuello, con paralaje · rueda: inclinarse hacia donde mirás · C vista libre (Esc la suelta) · doble clic o Esc: al frente |

@@ -648,7 +648,7 @@ export class Panels {
       <h3>Opcional</h3><div class="hyp ${m.optional.petrel !== undefined ? 'apoyada' : ''}">Rescatar la Petrel y su registrador ${m.optional.petrel !== undefined ? '<span class="ok">✓</span>' : ''}<div class="note">Su RTG debería seguir tibio: el infrarrojo puede encontrarla aunque no transmita.</div></div>
       <h3>Registro de a bordo</h3><div class="logbox">${log}</div>
       <h3>Controles</h3>
-      <div class="kv"><span class="k">Rotación</span><span>W/S cabeceo · A/D guiñada · Q/E rolido</span>
+      <div class="kv"><span class="k">Rotación</span><span>W/S cabeceo · A/D guiñada · Q/E rolido · o arrastrar el controlador del apoyabrazos derecho (arriba/abajo cabeceo, lados guiñada, Alt + lados rolido)</span>
       <span class="k">Traslación RCS</span><span>H/N adelante/atrás · J/L izq./der. · I/K arriba/abajo</span>
       <span class="k">Motor principal</span><span>Shift/Ctrl acelerador · Z máximo · X corte (o arrastrar la palanca)</span>
       <span class="k">Asistentes</span><span>T mantener · R anular rotación · B prógrado · G retrógrado · botonera bajo las pantallas</span>

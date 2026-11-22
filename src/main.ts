@@ -126,11 +126,16 @@ window.addEventListener('keydown', e => {
 window.addEventListener('keyup', e => keys.delete(e.code));
 window.addEventListener('blur', () => keys.clear());
 
+/** Deflexión del controlador de rotación (−1…1 por eje: rolido, cabeceo, guiñada); vuelve a 0 al soltarlo. */
+const stickDefl = { x: 0, y: 0, z: 0 };
+let stickDrag: { x: number; y: number } | null = null;
 function readPilot(dt: number) {
   const p = sim.pilot;
-  if (flightLocked()) { p.rot = v3(); p.trans = v3(); keys.clear(); return; }
+  if (flightLocked()) { p.rot = v3(); p.trans = v3(); keys.clear(); stickDrag = null; stickDefl.x = stickDefl.y = stickDefl.z = 0; return; }
   const k = (c: string) => (keys.has(c) ? 1 : 0);
-  p.rot = v3(k('KeyE') - k('KeyQ'), k('KeyS') - k('KeyW'), k('KeyA') - k('KeyD'));
+  // teclado + deflexión del controlador de rotación agarrado con el ratón
+  const cl = (x: number) => Math.max(-1, Math.min(1, x));
+  p.rot = v3(cl(k('KeyE') - k('KeyQ') + stickDefl.x), cl(k('KeyS') - k('KeyW') + stickDefl.y), cl(k('KeyA') - k('KeyD') + stickDefl.z));
   p.trans = v3(k('KeyH') - k('KeyN'), k('KeyJ') - k('KeyL'), k('KeyI') - k('KeyK'));
   if (keys.has('ShiftLeft') || keys.has('ShiftRight')) p.throttle = Math.min(1, p.throttle + dt * 0.5);
   if (keys.has('ControlLeft') || keys.has('ControlRight')) p.throttle = Math.max(0, p.throttle - dt * 0.5);
@@ -203,6 +208,7 @@ glCanvas.addEventListener('pointerdown', e => {
   if (e.button !== 0) return;
   const ud = controlOf(pick(e.clientX, e.clientY));
   if (ud?.control === 'throttle') { leverDrag = { y: e.clientY, thr: sim.pilot.throttle }; glCanvas.setPointerCapture(e.pointerId); return; }
+  if (ud?.control === 'stick' && !flightLocked()) { stickDrag = { x: e.clientX, y: e.clientY }; glCanvas.setPointerCapture(e.pointerId); view.classList.add('looking'); return; }
   beginPress(e, clickAction(e.clientX, e.clientY));
 });
 // consola en reposo: un clic la abre; un arrastre que empieza sobre ella mueve la cabeza
@@ -210,9 +216,18 @@ consoles.onPress = (id, e) => beginPress(e, () => focusConsole(id));
 window.addEventListener('pointerup', () => {
   if (press && !press.dragged && press.act) press.act();
   press = null; looking = false; leverDrag = null;
+  stickDrag = null; stickDefl.x = stickDefl.y = stickDefl.z = 0; // el controlador vuelve al centro (resorte)
   view.classList.remove('looking');
 });
 window.addEventListener('pointermove', e => {
+  if (stickDrag) {
+    // deflexión proporcional: plena a ~90 px, con zona muerta; arriba = empujar (nariz abajo), abajo = tirar
+    const dz = (d: number) => Math.abs(d) < 6 ? 0 : Math.max(-1, Math.min(1, (d - Math.sign(d) * 6) / 84));
+    const dx = dz(e.clientX - stickDrag.x), dy = dz(e.clientY - stickDrag.y);
+    stickDefl.y = dy;
+    if (e.altKey) { stickDefl.x = dx; stickDefl.z = 0; } else { stickDefl.z = -dx; stickDefl.x = 0; }
+    return;
+  }
   if (leverDrag) { sim.pilot.throttle = Math.max(0, Math.min(1, leverDrag.thr + (leverDrag.y - e.clientY) / 160)); return; }
   if (document.pointerLockElement === glCanvas) { cockpit.view.look(e.movementX, e.movementY, panels.prefs.sensitivity); return; }
   if (press && !press.dragged && Math.hypot(e.clientX - press.x, e.clientY - press.y) > DRAG_PX) {

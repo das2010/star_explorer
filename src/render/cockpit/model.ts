@@ -544,6 +544,9 @@ export function buildCockpit(): CockpitModel {
     grip.position.z = 0.057; grip.scale.y = -1;
     stick.add(boot, sh, collar, grip);
     add(stick);
+    // se agarra con el ratón: arrastrar = deflectar (cabeceo, guiñada; con Alt, rolido)
+    stick.traverse(c => { c.userData.control = 'stick'; if ((c as THREE.Mesh).isMesh) pickables.push(c); });
+    controls.push({ id: 'stick', act: 'stick', v: '', label: 'ROTACIÓN', mesh: stick, cap: null, capMat: null, kind: 'stick', lit: false, color: new THREE.Color(0xffffff), pos: stick.position.clone() });
   }
   // Asiento: apoyabrazos, almohadones laterales y cabezal (periferia inferior y trasera)
   for (const s of [1, -1]) {
