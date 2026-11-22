@@ -7,11 +7,11 @@ const N = 420;
 
 /** Toberas visibles desde el asiento (marco de la nave, origen en su centro): posición y dirección del escape. */
 const NOZZLES = [
-  { id: 'L', p: new THREE.Vector3(13.7, 1.27, 0.96), d: new THREE.Vector3(0.05, 1, -0.1) },    // escape a babor (cuádruple bajo la ventana lateral)
-  { id: 'R', p: new THREE.Vector3(13.7, -1.27, 0.96), d: new THREE.Vector3(0.05, -1, -0.1) },  // escape a estribor
+  { id: 'L', p: new THREE.Vector3(13.75, 1.83, 0.63), d: new THREE.Vector3(0.05, 1, -0.15) },    // escape a babor (cuádruple bajo la ventana lateral)
+  { id: 'R', p: new THREE.Vector3(13.75, -1.83, 0.63), d: new THREE.Vector3(0.05, -1, -0.15) },  // escape a estribor
   { id: 'T', p: new THREE.Vector3(12.9, 0, 2.55), d: new THREE.Vector3(0.1, 0, 1) },            // escape hacia arriba (sobre la cabina)
-  { id: 'FL', p: new THREE.Vector3(13.9, 1.1, 1.0), d: new THREE.Vector3(1, 0.12, 0) },         // escape hacia adelante
-  { id: 'FR', p: new THREE.Vector3(13.9, -1.1, 1.0), d: new THREE.Vector3(1, -0.12, 0) },
+  { id: 'FL', p: new THREE.Vector3(14.0, 1.62, 0.66), d: new THREE.Vector3(1, 0.12, 0) },         // escape hacia adelante
+  { id: 'FR', p: new THREE.Vector3(14.0, -1.62, 0.66), d: new THREE.Vector3(1, -0.12, 0) },
 ];
 
 export class ShipEffects {

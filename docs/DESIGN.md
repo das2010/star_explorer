@@ -290,7 +290,7 @@ La presentación se organiza alrededor de una cabina tridimensional (`render/coc
 El exterior de la *Golondrina* sigue la especificación de `config.ts` y coincide con el interior:
 
 * **Arquitectura (proa → popa):**
-  * Módulo de tripulación: casco "lofteado" de secciones elípticas que se afina hacia la proa. La cabina vidriada usa las mismas esquinas de ventanas que la cabina interior, y los carenados bajan hasta el casco.
+  * Módulo de tripulación: casco "lofteado" que se afina hacia la proa. En la zona de la cabina las secciones son superelipses de techo plano, así que el casco llega justo debajo del borde de las ventanas, como una nariz de cabina real. La cabina vidriada usa las mismas esquinas de ventanas que la cabina interior, con el vidrio embutido y marcos planos. Un faldón con perfil de filete cóncavo une el borde inferior de las ventanas con el casco, y un carenado detrás del techo se afina y se redondea hasta fundirse con el lomo del módulo. Ninguna pieza montada flota: una pasada final busca la superficie real con un rayo y agrega placa, collar o pedestal (brazos del anillo, bloques RCS, instrumentos, asideros, mástiles).
   * Adaptador de acople en el punto lógico de la proa (x = L/2), con pétalos guía, blanco de acople, franjas y luces.
   * Módulo habitable con tela beta acolchada, rótulo «ECV-7 GOLONDRINA» con el emblema, escotilla de EVA y asideros.
   * Anillo de pliegue (toroide de 5,6 m con 24 bobinas y 6 brazos dobles).
