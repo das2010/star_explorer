@@ -230,8 +230,8 @@ src/
   science/    hipótesis y evidencia
   sim/        bucle maestro, aceleración temporal, eventos, guardado
   mission/    guion de la expedición
-  render/     Three.js (lo que la luz muestra por la ventana)
-  ui/         cabina, paneles, HUD (sólo lee MODELO y telemetría)
+  render/     Three.js: la ventana (lo que la luz muestra) y la cabina 3D (cockpit/: modelo, instrumentos, cabeza, HUD)
+  ui/         consolas de la cabina y sus paneles (sólo leen MODELO y telemetría)
   audio/      sonido sintetizado y sonificaciones
 ```
 
@@ -255,11 +255,23 @@ src/
 | Aceleración temporal | Mismo resultado a ×1 y ×1000 en crucero; corte en eventos |
 | Guardado | Guardar → cargar → avanzar = avanzar sin guardar |
 
+### 10.1 La cabina
+
+La presentación se organiza alrededor de una cabina tridimensional (`render/cockpit/`), montada en la nave con origen en los ojos del piloto y en el mismo marco que ella (x adelante, y izquierda, z arriba, metros).
+
+* **Geometría procedural:** parabrisas panorámico con secciones superiores y laterales, parantes biselados con tornillos, visera antirreflejo, consola frontal envolvente, pedestal, consolas laterales inclinadas, apoyabrazos, asiento, mamparo con escotilla, conductos y rejillas. La consola ocupa ≈ el cuarto inferior de la imagen con la mirada neutra (−8°); el centro del parabrisas queda libre.
+* **Dos pasadas de render:** el exterior (capa 0) y la cabina con la simbología (capa 1) sobre un búfer de profundidad limpio. Así los marcos ocultan los símbolos del HUD y la precisión de profundidad sirve tanto a 30 cm como a 10⁹ m. El sol proyecta sombras de los marcos sobre la cabina (mapa de sombras de ±1,6 m que sigue a la cabina); los planetas cercanos aportan luz reflejada (albedo × ángulo sólido × fase).
+* **Instrumentos:** texturas dinámicas emisivas, sin mapeo tonal, legibles frente a una estrella o en la oscuridad. Leen sólo el modelo y la telemetría propia. Ámbar es el color principal, blanco lo esencial, cian la navegación, rojo las emergencias y violeta el pliegue (ficción).
+* **Consolas HTML en 3D:** las antiguas pestañas se proyectan sobre los marcos de las consolas con una homografía de sus cuatro esquinas (`matrix3d` sobre un elemento plano). Se ven con perspectiva y paralaje, y el navegador detecta los clics, cosa que no ocurre dentro de un contexto CSS 3D anidado. En reposo están atenuadas y un clic sólo las abre: no hay operaciones accidentales.
+* **Cabeza separada de la nave:** se mira con el ratón (botón derecho o vista libre con bloqueo del puntero), se consulta una consola inclinándose hacia ella (≤ 45 cm) y se vuelve al frente con Esc. Los efectos (hundirse en el asiento con el empuje, vibración del motor, el RCS, la formación del campo y los anclajes) son moderados y configurables; en vuelo inercial la cámara queda quieta.
+* **Respuesta a los sistemas:** las pantallas arrancan con autoprueba y se apagan sin aviónica, y la consola de ciencia se apaga si se desconecta el laboratorio. Los botones se iluminan según el estado real y las tapas protegidas se abren cuando la operación está disponible. Las lámparas (ACOPLADA, LIBRE, MAREA, TÉRMICO, ENERGÍA, FUGA, AVERÍA…) identifican el sistema afectado. La palanca y el controlador siguen los mandos, y la formación del campo tiene luz, sonido y vibración propios.
+* **Audio espacial interior (HRTF):** reactor detrás, ventilación según la carga térmica de la cabina, motor, RCS, CMG bajo el piso, relés en la posición de cada control, anclajes en el puerto y alarmas en la lámpara maestra. El oyente sigue la cabeza.
+
 ## 12. Accesibilidad y niveles
 
 * **Asistido** y **Experto** comparten la misma física. Asistido agrega explicaciones contextuales, previsiones, maniobras automatizables y diagnóstico guiado. Experto muestra datos crudos y deja la ejecución en manos del piloto.
 * Toda señal sonora tiene equivalente visual. Las sonificaciones se rotulan como tales.
-* Teclado completo; reasignable en versiones futuras.
+* Teclado completo; reasignable en versiones futuras. Todas las operaciones están en las consolas además de en los controles físicos; el movimiento de cámara puede apagarse y el modo técnico (M) muestra la telemetría extensa.
 
 ## 13. Límites y dependencias reales de esta versión
 

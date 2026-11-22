@@ -1,77 +1,176 @@
-// Sonido interno sintetizado y sonificaciones de instrumentos (rotuladas como tales en la interfaz).
+// Sonido interior sintetizado y espacializado (HRTF) en el marco de la cabina, más sonificaciones rotuladas.
+// Cada sonido corresponde a una operación o un estado: reactor y bombas, ventilación (carga térmica de la cabina),
+// motor principal, RCS, ruedas/CMG, relés de los controles, anclajes, formación del campo y tránsito.
 import type { Simulation } from '../sim/simulation.ts';
+import { WARP } from '../ship/config.ts';
+
+type P3 = { x: number; y: number; z: number };
 
 export class ShipAudio {
   ctx: AudioContext | null = null;
-  private hum!: OscillatorNode; private humGain!: GainNode;
-  private hum2!: OscillatorNode;
-  private rumbleGain!: GainNode; private rcsGain!: GainNode;
-  private whine!: OscillatorNode; private whineGain!: GainNode;
-  private master!: GainNode;
   enabled = true;
   sonifyParticles = true;
-  private lastAlarm = 0;
+  private master!: GainNode;
+  private noiseBuf!: AudioBuffer;
+  private humGain!: GainNode; private hum!: OscillatorNode;
+  private ventGain!: GainNode; private ventFilter!: BiquadFilterNode;
+  private rumbleGain!: GainNode; private rcsGain!: GainNode;
+  private whine!: OscillatorNode; private whineGain!: GainNode;
+  private warpOsc!: OscillatorNode; private warpOsc2!: OscillatorNode; private warpGain!: GainNode;
+  private lastAlarm = -1;
   private clickAcc = 0;
+  private prev = { docked: null as string | null, phase: 'idle', started: false };
 
   start() {
-    if (this.ctx) return;
+    if (this.ctx) { if (this.ctx.state === 'suspended') void this.ctx.resume(); return; }
     const C = new AudioContext();
     this.ctx = C;
-    this.master = C.createGain(); this.master.gain.value = 0.35; this.master.connect(C.destination);
-    const noiseBuf = C.createBuffer(1, C.sampleRate * 2, C.sampleRate);
-    const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
-    const noise = () => { const n = C.createBufferSource(); n.buffer = noiseBuf; n.loop = true; n.start(); return n; };
-    // zumbido del reactor y bombas
-    this.hum = C.createOscillator(); this.hum.frequency.value = 48; this.hum2 = C.createOscillator(); this.hum2.frequency.value = 96; this.hum2.type = 'triangle';
+    this.master = C.createGain(); this.master.gain.value = 0.4; this.master.connect(C.destination);
+    this.noiseBuf = C.createBuffer(1, C.sampleRate * 2, C.sampleRate);
+    const d = this.noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    const L = C.listener;
+    if (L.positionX) { L.positionX.value = 0; L.positionY.value = 0; L.positionZ.value = 0; }
+    // reactor y bombas: detrás y abajo
+    this.hum = C.createOscillator(); this.hum.frequency.value = 48;
+    const hum2 = C.createOscillator(); hum2.frequency.value = 96; hum2.type = 'triangle';
     this.humGain = C.createGain(); this.humGain.gain.value = 0;
-    this.hum.connect(this.humGain); this.hum2.connect(this.humGain); this.humGain.connect(this.master); this.hum.start(); this.hum2.start();
-    // motor principal: ruido grave filtrado
-    const rn = noise(); const lp = C.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 160;
-    this.rumbleGain = C.createGain(); this.rumbleGain.gain.value = 0; rn.connect(lp); lp.connect(this.rumbleGain); this.rumbleGain.connect(this.master);
-    // RCS: soplidos de ruido agudo
-    const hn = noise(); const bp = C.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 2400; bp.Q.value = 0.8;
-    this.rcsGain = C.createGain(); this.rcsGain.gain.value = 0; hn.connect(bp); bp.connect(this.rcsGain); this.rcsGain.connect(this.master);
-    // ruedas de reacción
+    this.hum.connect(this.humGain); hum2.connect(this.humGain); this.humGain.connect(this.panner({ x: -6, y: 0, z: -0.5 }));
+    this.hum.start(); hum2.start();
+    // ventilación: rejillas del techo trasero
+    const vn = this.noise(); this.ventFilter = C.createBiquadFilter(); this.ventFilter.type = 'bandpass'; this.ventFilter.frequency.value = 700; this.ventFilter.Q.value = 0.5;
+    this.ventGain = C.createGain(); this.ventGain.gain.value = 0;
+    vn.connect(this.ventFilter); this.ventFilter.connect(this.ventGain); this.ventGain.connect(this.panner({ x: -0.5, y: 0, z: 0.6 }));
+    // motor principal: grave, detrás
+    const rn = this.noise(); const lp = C.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 140;
+    this.rumbleGain = C.createGain(); this.rumbleGain.gain.value = 0; rn.connect(lp); lp.connect(this.rumbleGain); this.rumbleGain.connect(this.panner({ x: -12, y: 0, z: 0 }));
+    // RCS: soplidos, adelante
+    const hn = this.noise(); const bp = C.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 2400; bp.Q.value = 0.8;
+    this.rcsGain = C.createGain(); this.rcsGain.gain.value = 0; hn.connect(bp); bp.connect(this.rcsGain); this.rcsGain.connect(this.panner({ x: 2, y: 0.8, z: 0.3 }));
+    // ruedas de reacción / CMG: bajo el piso
     this.whine = C.createOscillator(); this.whine.type = 'sine'; this.whineGain = C.createGain(); this.whineGain.gain.value = 0;
-    this.whine.connect(this.whineGain); this.whineGain.connect(this.master); this.whine.start();
+    this.whine.connect(this.whineGain); this.whineGain.connect(this.panner({ x: -0.6, y: 0, z: -1 })); this.whine.start();
+    // anillo de pliegue: detrás (ficción del motor: el sonido es del intercambiador y las bobinas)
+    this.warpOsc = C.createOscillator(); this.warpOsc.type = 'sawtooth'; this.warpOsc.frequency.value = 40;
+    this.warpOsc2 = C.createOscillator(); this.warpOsc2.type = 'sine'; this.warpOsc2.frequency.value = 80;
+    const wlp = C.createBiquadFilter(); wlp.type = 'lowpass'; wlp.frequency.value = 600;
+    this.warpGain = C.createGain(); this.warpGain.gain.value = 0;
+    this.warpOsc.connect(wlp); this.warpOsc2.connect(wlp); wlp.connect(this.warpGain); this.warpGain.connect(this.panner({ x: -4, y: 0, z: 0 }));
+    this.warpOsc.start(); this.warpOsc2.start();
   }
 
-  update(sim: Simulation, dt: number) {
-    if (!this.ctx || !this.enabled) { if (this.ctx) this.master.gain.value = 0; return; }
-    this.master.gain.value = 0.35;
+  private noise() { const n = this.ctx!.createBufferSource(); n.buffer = this.noiseBuf; n.loop = true; n.start(); return n; }
+  private panner(p: P3): AudioNode {
+    const C = this.ctx!;
+    const pn = C.createPanner(); pn.panningModel = 'HRTF'; pn.distanceModel = 'inverse'; pn.refDistance = 1; pn.rolloffFactor = 0.6;
+    // marco de la nave: x adelante, y izquierda, z arriba
+    if (pn.positionX) { pn.positionX.value = p.x; pn.positionY.value = p.y; pn.positionZ.value = p.z; } else pn.setPosition(p.x, p.y, p.z);
+    pn.connect(this.master);
+    return pn;
+  }
+
+  /** Oyente: la cabeza del piloto (dirección de la mirada en el marco de la nave). */
+  setHead(fwd: P3, up: P3) {
+    const L = this.ctx?.listener;
+    if (!L) return;
+    if (L.forwardX) { L.forwardX.value = fwd.x; L.forwardY.value = fwd.y; L.forwardZ.value = fwd.z; L.upX.value = up.x; L.upY.value = up.y; L.upZ.value = up.z; }
+    else L.setOrientation(fwd.x, fwd.y, fwd.z, up.x, up.y, up.z);
+  }
+
+  /** Relé de un control de la cabina (en su posición). */
+  relay(p: P3) {
+    if (!this.ctx || !this.enabled) return;
+    const C = this.ctx, t = C.currentTime;
+    const out = this.panner(p);
+    const o = C.createOscillator(); o.type = 'square'; o.frequency.value = 1400;
+    const g = C.createGain(); g.gain.setValueAtTime(0.09, t); g.gain.exponentialRampToValueAtTime(0.0005, t + 0.035);
+    o.connect(g); g.connect(out); o.start(t); o.stop(t + 0.05);
+    const n = this.noise(); const f = C.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = 3000;
+    const g2 = C.createGain(); g2.gain.setValueAtTime(0.06, t + 0.01); g2.gain.exponentialRampToValueAtTime(0.0005, t + 0.05);
+    n.connect(f); f.connect(g2); g2.connect(out); n.stop(t + 0.08);
+  }
+
+  /** Liberación de anclajes: golpe metálico grave y escape de presión de los sellos. */
+  private clamps(release: boolean) {
+    const C = this.ctx!, t = C.currentTime;
+    const out = this.panner({ x: 1.6, y: 0, z: 0.4 });
+    for (let i = 0; i < (release ? 2 : 1); i++) {
+      const o = C.createOscillator(); o.type = 'triangle'; o.frequency.setValueAtTime(release ? 120 : 90, t + i * 0.18); o.frequency.exponentialRampToValueAtTime(40, t + i * 0.18 + 0.35);
+      const g = C.createGain(); g.gain.setValueAtTime(0.5, t + i * 0.18); g.gain.exponentialRampToValueAtTime(0.001, t + i * 0.18 + 0.5);
+      o.connect(g); g.connect(out); o.start(t + i * 0.18); o.stop(t + i * 0.18 + 0.6);
+    }
+    if (release) {
+      const n = this.noise(); const f = C.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 3500; f.Q.value = 0.7;
+      const g = C.createGain(); g.gain.setValueAtTime(0.0001, t + 0.3); g.gain.linearRampToValueAtTime(0.12, t + 0.4); g.gain.exponentialRampToValueAtTime(0.001, t + 1.6);
+      n.connect(f); f.connect(g); g.connect(out); n.stop(t + 1.8);
+    }
+  }
+
+  private whoomp(up: boolean) {
+    const C = this.ctx!, t = C.currentTime;
+    const out = this.panner({ x: -2, y: 0, z: 0 });
+    const o = C.createOscillator(); o.type = 'sine';
+    o.frequency.setValueAtTime(up ? 30 : 160, t); o.frequency.exponentialRampToValueAtTime(up ? 160 : 30, t + 1.2);
+    const g = C.createGain(); g.gain.setValueAtTime(0.001, t); g.gain.linearRampToValueAtTime(0.4, t + 0.25); g.gain.exponentialRampToValueAtTime(0.001, t + 1.5);
+    o.connect(g); g.connect(out); o.start(t); o.stop(t + 1.6);
+  }
+
+  update(sim: Simulation, dt: number, started: boolean) {
+    if (!this.ctx) return;
+    this.master.gain.setTargetAtTime(this.enabled ? 0.4 : 0, this.ctx.currentTime, 0.05);
+    if (!this.enabled) return;
     const s = sim.ship, now = this.ctx.currentTime;
+    const powered = started && (!!s.docked || s.tel.powerGen > 0 || s.battery > 0);
     const p = s.tel.powerGen / 600_000;
-    this.humGain.gain.setTargetAtTime(0.04 + 0.08 * p, now, 0.3);
+    this.humGain.gain.setTargetAtTime(powered ? 0.03 + 0.07 * p : 0, now, 0.4);
     this.hum.frequency.setTargetAtTime(46 + 6 * p, now, 0.5);
+    // los ventiladores siguen la carga térmica de la cabina
+    const vent = powered ? 0.02 + Math.min(0.06, s.tel.heatCabinIn / 1.2e6) : 0;
+    this.ventGain.gain.setTargetAtTime(vent, now, 0.6);
+    this.ventFilter.frequency.setTargetAtTime(500 + Math.min(900, s.tel.heatCabinIn / 100), now, 1);
     const act = sim.lastAct;
     const thr = act ? act.thrustMain / 60_000 : 0;
     this.rumbleGain.gain.setTargetAtTime(thr * 0.9, now, 0.15);
     this.rcsGain.gain.setTargetAtTime(act && act.mdotRcs > 1e-4 ? 0.12 : 0, now, 0.03);
     const wh = Math.max(Math.abs(s.hw.x), Math.abs(s.hw.y), Math.abs(s.hw.z)) / 6000;
     this.whine.frequency.setTargetAtTime(300 + wh * 2200, now, 0.2);
-    this.whineGain.gain.setTargetAtTime(0.012 + wh * 0.03, now, 0.2);
+    this.whineGain.gain.setTargetAtTime(powered ? 0.01 + wh * 0.03 : 0, now, 0.2);
+    // pliegue: la formación sube de tono con la energía invertida; el tránsito queda como un zumbido grave
+    const ph = sim.warp.phase;
+    const f = ph === 'forming' ? sim.warp.formEnergyPaid / WARP.formationEnergy : 0;
+    this.warpGain.gain.setTargetAtTime(ph === 'forming' ? 0.05 + 0.15 * f : ph === 'transit' ? 0.08 : 0, now, 0.3);
+    this.warpOsc.frequency.setTargetAtTime(ph === 'forming' ? 40 + 160 * f : 36, now, 0.3);
+    this.warpOsc2.frequency.setTargetAtTime(ph === 'forming' ? 80 + 320 * f : 72, now, 0.3);
+    // eventos
+    if (this.prev.started) {
+      if (this.prev.docked && !s.docked) this.clamps(true);
+      if (!this.prev.docked && s.docked) this.clamps(false);
+      if (this.prev.phase === 'forming' && ph === 'transit') this.whoomp(true);
+      if (this.prev.phase === 'transit' && ph === 'idle') this.whoomp(false);
+    }
+    this.prev = { docked: s.docked, phase: ph, started };
     // sonificación del detector de partículas: cuentas de Poisson (limitadas)
     if (this.sonifyParticles && s.instruments.particles) {
       this.clickAcc += Math.min(60, s.tel.particleRate / 40) * dt;
       while (this.clickAcc > 1) { this.clickAcc -= Math.random() * 2; this.click(); }
     }
-    // alarma
+    // alarma (desde la lámpara de aviso maestro, adelante)
     const last = sim.log[sim.log.length - 1];
     if (last && last.level === 'alarma' && last.t !== this.lastAlarm) { this.lastAlarm = last.t; this.beep(); }
   }
 
   private click() {
     const C = this.ctx!; const o = C.createOscillator(); const g = C.createGain();
-    o.type = 'square'; o.frequency.value = 1800 + Math.random() * 600; g.gain.value = 0.05;
+    o.type = 'square'; o.frequency.value = 1800 + Math.random() * 600; g.gain.value = 0.04;
     g.gain.setTargetAtTime(0, C.currentTime + 0.002, 0.003);
-    o.connect(g); g.connect(this.master); o.start(); o.stop(C.currentTime + 0.02);
+    o.connect(g); g.connect(this.panner({ x: 0.5, y: -0.6, z: -0.3 })); o.start(); o.stop(C.currentTime + 0.02);
   }
   private beep() {
     const C = this.ctx!;
+    const out = this.panner({ x: 0.6, y: -0.48, z: -0.3 });
     for (let i = 0; i < 2; i++) {
       const o = C.createOscillator(); const g = C.createGain(); o.frequency.value = 880; g.gain.value = 0;
-      const t0 = C.currentTime + i * 0.25; g.gain.setValueAtTime(0.12, t0); g.gain.setValueAtTime(0, t0 + 0.15);
-      o.connect(g); g.connect(this.master); o.start(t0); o.stop(t0 + 0.2);
+      const t0 = C.currentTime + i * 0.25; g.gain.setValueAtTime(0.14, t0); g.gain.setValueAtTime(0, t0 + 0.15);
+      o.connect(g); g.connect(out); o.start(t0); o.stop(t0 + 0.2);
     }
   }
 }

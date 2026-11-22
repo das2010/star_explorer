@@ -27,13 +27,29 @@ Las pruebas (Node 22+, sin dependencias extra) cubren conservación de energía 
 * `src/data/catalog.json`: 3 369 estrellas reales del mapa galáctico de Imperial, con posición 3D reconstruida (`npm run catalog` lo regenera desde `../imperial/src/data/galaxy.json`).
 * Los sistemas planetarios de HR 7703 y GJ 784 son **generados para la misión** (ficticios); el catálogo no registra planetas confirmados en esas estrellas.
 
+## Cabina
+
+Se juega sentado en la cabina, a pantalla completa: parabrisas panorámico, consola frontal con los instrumentos principales y consolas laterales.
+
+* **Frente izquierdo:** objetivo (distancia, velocidad relativa, cierre, estado del encuentro o del acople).
+* **Centro:** pantalla táctica con contactos del modelo, incertidumbre, trayectoria y vectores.
+* **Frente derecho:** estado de la nave (potencia, energía, propulsante, temperaturas, advertencias).
+* **Fascia:** empuje solicitado y aplicado, modo de propulsión, asistentes, preparación del pliegue, misión o mensajes y cronómetro.
+* **Botonera y pedestal:** asistentes de actitud y traslación, aceleración temporal, radiadores, lidar, radar, fijación de posición y pulsadores protegidos de desacople, formación del campo y aborto.
+* **Consolas:** 1 navegación (NAV, PLIEGUE, CARTA) · 2 sistemas · 3 ciencia · 4 bitácora (misión, registro, opciones, guardar y cargar).
+
 ## Controles
 
-| Acción | Teclas |
+| Acción | Teclas y ratón |
 |---|---|
 | Rotar | W/S cabeceo · A/D guiñada · Q/E rolido |
 | Trasladar (RCS) | H/N adelante/atrás · J/L izquierda/derecha · I/K arriba/abajo |
-| Motor principal | Shift/Ctrl acelerador · Z máximo · X corte |
-| Asistentes | T mantener · R anular rotación · B prógrado · G retrógrado |
+| Motor principal | Shift/Ctrl acelerador · Z máximo · X corte · arrastrar la palanca de empuje |
+| Asistentes | T mantener · R anular rotación · B prógrado · G retrógrado · botonera bajo las pantallas |
 | Tiempo | , más lento · . más rápido · / ×1 |
-| Vista | V cabina/exterior · F, +, − campo visual |
+| Mirar | botón derecho + ratón · C vista libre (Esc la suelta) · doble clic o Esc: al frente |
+| Consolas | 1–4 o clic en una pantalla; la misma tecla o Esc vuelve al frente |
+| Operar | clic en botones, interruptores, pantallas y lámpara de ALARMA (reconoce la alarma) |
+| Vista | V cabina/exterior · F, +, − campo visual (telescopio) · M modo técnico |
+
+Mientras se opera una consola, los mandos de vuelo del teclado quedan bloqueados (Esc para volver). El movimiento de cámara (respuesta al empuje, vibración) se ajusta en la bitácora.

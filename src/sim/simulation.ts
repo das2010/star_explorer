@@ -70,7 +70,7 @@ export class Simulation {
   lastAct: Actuation | null = null;
   private stopRequested = false;
   private dopriH = 10;
-  private navCtx: NavContext | null = null;
+  navCtx: NavContext | null = null;
   private lastRef = '';
   private lastIllum = 1;
   private lastDustAlarm = -1e9;

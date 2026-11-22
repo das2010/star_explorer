@@ -10,6 +10,8 @@ import { stellarFromSpectral, blackbodyRGB, absMag } from '../universe/stellar.t
 import { retardedState, reflectedFlux, appMag } from '../sensors/instruments.ts';
 import { SHIP } from '../ship/config.ts';
 import { hashSeed, Rng } from '../core/rng.ts';
+import type { Cockpit } from './cockpit/cockpit.ts';
+import { COCKPIT_LAYER } from './cockpit/cockpit.ts';
 
 const NEAR_LIMIT = 2e4;      // m: hasta acá, escala real
 const COMPRESS = 2e4;        // posición comprimida: r' = NEAR·(1 + ln(r/NEAR))
@@ -22,7 +24,9 @@ export class CockpitScene {
   camera: THREE.PerspectiveCamera;
   external = false;
   extYaw = 2.4; extPitch = 0.35; extDist = 90;
-  fovDeg = 70;
+  fovDeg = 66;
+  /** Campo visual de cabina: 66° vertical; en ventanas angostas se abre para conservar ≥ 64° horizontales. */
+  baseFov = 66;
   private stars: THREE.Points | null = null;
   private starsSys = '';
   private bodies = new Map<string, THREE.Object3D>();
@@ -30,16 +34,39 @@ export class CockpitScene {
   private flame: THREE.Mesh;
   private rcsPuffs: THREE.Points;
   private sunLight = new THREE.DirectionalLight(0xffffff, 2.2);
-  private ambient = new THREE.AmbientLight(0x223040, 0.25);
+  private ambient = new THREE.AmbientLight(0x223040, 0.18);
   private starGlow: THREE.Sprite;
   private plume: THREE.Mesh | null = null;
+  cockpit: Cockpit;
+  private planetShine = new THREE.DirectionalLight(0xffffff, 0);
+  private interiorAmbient = new THREE.AmbientLight(0x26303f, 0.09);
 
-  constructor(canvas: HTMLCanvasElement) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true });
+  constructor(canvas: HTMLCanvasElement, cockpit: Cockpit) {
+    // en desarrollo se conserva el búfer para poder capturar la imagen aunque la pestaña esté oculta
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true, preserveDrawingBuffer: import.meta.env.DEV });
     this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
-    this.camera = new THREE.PerspectiveCamera(this.fovDeg, 1, 0.5, 1e9);
+    // exposición fija y mapeo tonal: el exterior y la cabina comparten luz; las pantallas no se mapean (legibles siempre)
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.0;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.autoClear = false;
+    this.camera = new THREE.PerspectiveCamera(this.fovDeg, 1, 0.02, 1e9);
     this.camera.up.set(0, 0, 1);
-    this.scene.add(this.sunLight, this.ambient);
+    this.cockpit = cockpit;
+    // el sol ilumina el exterior y proyecta las sombras de los marcos sobre la cabina
+    this.sunLight.castShadow = true;
+    this.sunLight.shadow.mapSize.set(2048, 2048);
+    const sc = this.sunLight.shadow.camera as THREE.OrthographicCamera;
+    sc.left = -1.6; sc.right = 1.6; sc.top = 1.6; sc.bottom = -1.6; sc.near = 0.1; sc.far = 8;
+    sc.layers.set(COCKPIT_LAYER);
+    this.sunLight.shadow.bias = -0.0004; this.sunLight.shadow.normalBias = 0.01;
+    for (const l of [this.sunLight, this.ambient, this.planetShine]) { l.layers.enable(0); l.layers.enable(COCKPIT_LAYER); }
+    this.interiorAmbient.layers.set(COCKPIT_LAYER);
+    this.scene.add(this.sunLight, this.sunLight.target, this.ambient, this.planetShine, this.planetShine.target, this.interiorAmbient);
+    this.scene.add(cockpit.rig, cockpit.hud.group);
     this.starGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: 0xffffff, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
     this.scene.add(this.starGlow);
     this.shipMesh = buildShip();
@@ -51,6 +78,9 @@ export class CockpitScene {
   resize(w: number, h: number) {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
+    const wasBase = Math.abs(this.fovDeg - this.baseFov) < 0.01;
+    this.baseFov = Math.min(88, Math.max(66, 2 * Math.atan(Math.tan(32 * Math.PI / 180) / (w / h)) * 180 / Math.PI));
+    if (wasBase) this.fovDeg = this.baseFov;
     this.camera.updateProjectionMatrix();
   }
 
@@ -141,10 +171,18 @@ export class CockpitScene {
     const s = sim.ship;
     const inTransit = s.systemId === 'transito';
     // cámara: cabina (mirando +X de la nave) o externa
-    const fwd = qRotate(s.q, v3(1, 0, 0)), up = qRotate(s.q, v3(0, 0, 1));
+    const up = qRotate(s.q, v3(0, 0, 1));
     const shipQ = new THREE.Quaternion(s.q.x, s.q.y, s.q.z, s.q.w);
     this.shipMesh.quaternion.copy(shipQ);
     this.shipMesh.visible = this.external;
+    // la cabina va montada en la nave: punto de diseño de los ojos en la proa
+    const eye = qRotate(s.q, v3(SHIP.length / 2 - 2, 0, 1.5));
+    const rig = this.cockpit.rig;
+    rig.position.set(eye.x, eye.y, eye.z);
+    rig.quaternion.copy(shipQ);
+    rig.updateMatrixWorld(true);
+    rig.visible = !this.external;
+    this.cockpit.view.fovDeg = this.fovDeg;
     if (this.external) {
       const cy = Math.cos(this.extYaw), sy = Math.sin(this.extYaw), cp = Math.cos(this.extPitch), sp = Math.sin(this.extPitch);
       const offLocal = v3(cp * cy * this.extDist, cp * sy * this.extDist, sp * this.extDist);
@@ -153,11 +191,12 @@ export class CockpitScene {
       this.camera.up.set(up.x, up.y, up.z);
       this.camera.lookAt(0, 0, 0);
     } else {
-      const nose = qRotate(s.q, v3(SHIP.length / 2 - 2, 0, 1.5));
-      this.camera.position.set(nose.x, nose.y, nose.z);
-      this.camera.up.set(up.x, up.y, up.z);
-      this.camera.lookAt(nose.x + fwd.x * 100, nose.y + fwd.y * 100, nose.z + fwd.z * 100);
+      // cabeza del piloto: posición y orientación propias en el marco de la nave (separadas de la actitud)
+      const lp = this.cockpit.view.localPos().applyQuaternion(shipQ);
+      this.camera.position.set(eye.x + lp.x, eye.y + lp.y, eye.z + lp.z);
+      this.camera.quaternion.copy(shipQ).multiply(this.cockpit.view.localQuat());
     }
+    this.camera.updateMatrixWorld(true);
     if (Math.abs(this.camera.fov - this.fovDeg) > 0.01) { this.camera.fov = this.fovDeg; this.camera.updateProjectionMatrix(); }
     // llama y RCS
     const act = sim.lastAct;
@@ -172,7 +211,8 @@ export class CockpitScene {
       // dentro de la burbuja: el cielo se ve distorsionado (ficción del motor)
       if (this.stars) { this.stars.visible = true; this.stars.rotation.z += dtReal * 0.02; }
       this.renderer.setClearColor(0x05030c);
-      this.renderer.render(this.scene, this.camera);
+      this.planetShine.intensity = 0;
+      this.finish();
       return;
     }
     if (this.stars) this.stars.rotation.set(0, 0, 0);
@@ -183,7 +223,11 @@ export class CockpitScene {
     const toStar = sub(starPos, s.r);
     const dStar = len(toStar);
     const sd = norm(toStar);
-    this.sunLight.position.set(sd.x * 1e6, sd.y * 1e6, sd.z * 1e6);
+    // luz direccional centrada en la cabina (la dirección es la que importa; la sombra cubre ±1,6 m)
+    this.sunLight.target.position.copy(rig.position);
+    this.sunLight.position.set(rig.position.x + sd.x * 4, rig.position.y + sd.y * 4, rig.position.z + sd.z * 4);
+    this.sunLight.target.updateMatrixWorld();
+    let shine = { k: 0, dir: v3(1, 0, 0), col: [1, 1, 1] as [number, number, number] };
     const lumFactor = Math.min(3, Math.max(0.15, ((sys.star.lum ?? 3.8e26) / (4 * Math.PI * dStar * dStar)) / 400));
     this.sunLight.intensity = 1.2 + lumFactor;
     this.sunLight.color.setRGB(...blackbodyRGB(sys.star.teff ?? 5000));
@@ -198,6 +242,14 @@ export class CockpitScene {
       if (b.kind === 'star') visible = true;
       else if (b.kind === 'station' || b.kind === 'probe') visible = d < 60e3 && reflectedFlux(sys, b, ret.r, s.r, ret.tEmit) > 0;
       else visible = angPx > 0.6 || appMag(reflectedFlux(sys, b, ret.r, s.r, ret.tEmit)) < 6.5;
+      // luz reflejada por planetas y lunas cercanos (albedo × ángulo sólido × fase)
+      if (b.kind !== 'star' && b.kind !== 'station' && b.kind !== 'probe' && d > b.radius) {
+        const toB = scale(rel, 1 / d);
+        const sunFromB = norm(sub(starPos, ret.r));
+        const phase = Math.max(0, (1 - (toB.x * sunFromB.x + toB.y * sunFromB.y + toB.z * sunFromB.z)) / 2);
+        const k = b.surface.albedo * (b.radius / d) ** 2 * phase;
+        if (k > shine.k) shine = { k, dir: toB, col: b.id === 'cierzo' ? [0.85, 0.9, 1] : [1, 0.9, 0.8] };
+      }
       if (!visible) continue;
       const o = this.bodyMesh(b);
       o.visible = true;
@@ -223,7 +275,26 @@ export class CockpitScene {
         (this.starGlow.material as THREE.SpriteMaterial).color.setRGB(...blackbodyRGB(b.teff ?? 5000));
       }
     }
-    this.renderer.render(this.scene, this.camera);
+    this.planetShine.intensity = Math.min(1.5, this.sunLight.intensity * shine.k * 3);
+    this.planetShine.color.setRGB(...shine.col);
+    this.planetShine.target.position.copy(rig.position);
+    this.planetShine.position.set(rig.position.x + shine.dir.x * 4, rig.position.y + shine.dir.y * 4, rig.position.z + shine.dir.z * 4);
+    this.planetShine.target.updateMatrixWorld();
+    this.finish();
+  }
+
+  /** Dos pasadas: exterior (capa 0) y cabina + simbología (capa 1) sobre un búfer de profundidad limpio. */
+  private finish() {
+    const r = this.renderer;
+    r.clear();
+    this.camera.layers.set(0);
+    r.render(this.scene, this.camera);
+    if (this.external) return;
+    r.clearDepth();
+    r.shadowMap.needsUpdate = true;
+    this.camera.layers.set(COCKPIT_LAYER);
+    r.render(this.scene, this.camera);
+    this.camera.layers.set(0);
   }
 
   /** Proyección de una dirección inercial a la pantalla (para el HUD). null si está detrás. */

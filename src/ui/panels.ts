@@ -1,6 +1,6 @@
 // Paneles de la cabina. Leen el MODELO (kb), la telemetría propia y el estado de la misión. Nunca la verdad.
 import type { Simulation } from '../sim/simulation.ts';
-import { fmtKm, WARP_LEVELS } from '../sim/simulation.ts';
+import { fmtKm } from '../sim/simulation.ts';
 import type { Vec3 } from '../core/vec3.ts';
 import { v3, sub, add, scale, len, norm, cross, dot, anyPerp } from '../core/vec3.ts';
 import { fmt, fmtSpeed, fmtDuration, fmtEnergy, fmtPower, fmtMass, fmtDate, AU, G, LY, C, M_SUN, DAY, HOUR } from '../core/units.ts';
@@ -18,20 +18,27 @@ import type { PointMode } from '../ship/autopilot.ts';
 import { stellarFromSpectral, blackbodyRGB } from '../universe/stellar.ts';
 
 export type Tab = 'nav' | 'warp' | 'sci' | 'sys' | 'gal' | 'mis';
-const TABS: [Tab, string][] = [['mis', 'MISIÓN'], ['nav', 'NAV'], ['warp', 'PLIEGUE'], ['sci', 'CIENCIA'], ['sys', 'SIS'], ['gal', 'GALAXIA']];
+const TAB_NAMES: Record<Tab, string> = { mis: 'BITÁCORA', nav: 'NAV', warp: 'PLIEGUE', sci: 'CIENCIA', sys: 'SISTEMAS', gal: 'CARTA' };
 
 const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 const tag = (src: string) => `<span class="tag ${src}">${({ catalogo: 'catálogo', remoto: 'remoto', petrel: 'Petrel', medido: 'medido', inferido: 'inferido', ficcion: 'ficción', generado: 'generado', observado: 'observado', desconocido: 'desconocido' } as Record<string, string>)[src] ?? src}</span>`;
 const bar = (f: number, col = 'var(--cyan)') => `<div class="bar"><i style="width:${Math.max(0, Math.min(100, f * 100)).toFixed(1)}%;background:${col}"></i></div>`;
 const ageTxt = (a: number) => !Number.isFinite(a) ? '—' : a > 0.5 * 3.15576e7 ? `${fmt(a / 3.15576e7, 2)} años` : fmtDuration(a);
 
+/** Una consola física de la cabina: un grupo de pestañas que se dibuja en su propia pantalla. */
+export interface ConsoleHost {
+  id: string; title: string; key: string; tabs: Tab[]; tab: Tab;
+  root: HTMLElement; body: HTMLElement; tabsEl: HTMLElement;
+  focused: boolean; lastRender: number; holdUntil: number;
+}
+
+/** Preferencias de presentación (por espectador; no son estado de la simulación). */
+export interface Prefs { effects: number; technical: boolean; sensitivity: number }
+
 export class Panels {
-  tab: Tab = 'mis';
   sim: Simulation;
-  private side: HTMLElement; private tabsEl: HTMLElement; private panel: HTMLElement;
-  private topbar: HTMLElement; private gauges: HTMLElement;
-  private holdUntil = 0;
-  private lastRender = 0;
+  hosts: ConsoleHost[] = [];
+  prefs: Prefs = { effects: 0.6, technical: false, sensitivity: 1 };
   // estado de formularios
   nav = { zoom: 0, center: 'ref' as 'ref' | 'ship', when: 'apo' as 'now' | 'apo' | 'peri' | 'min', minutes: 10, dv: v3(0, 0, 0), traj: null as ReturnType<typeof predictTrajectory> | null, trajT: -1e9 };
   wp = { dest: 'gj784', center: 'gj784', az: 180, el: 0, vEff: 400, reserve: true, alt: true, zoom: 0, sol: null as WarpSolution | null, alts: null as WarpSolution | null, solT: -1e9, key: '' };
@@ -41,47 +48,60 @@ export class Panels {
   onLoad: () => void = () => {};
   audioToggle: () => void = () => {};
   sonifyToggle: () => void = () => {};
+  onPrefs: () => void = () => {};
+  /** Las consolas avisan qué pantallas están sin energía (bus de la nave). */
+  powered: (id: string) => boolean = () => true;
 
-  constructor(sim: Simulation) {
+  constructor(sim: Simulation, hosts: { id: string; title: string; key: string; tabs: Tab[]; root: HTMLElement }[] = []) {
     this.sim = sim;
-    this.side = document.getElementById('side')!;
-    this.tabsEl = document.getElementById('tabs')!;
-    this.panel = document.getElementById('panel')!;
-    this.topbar = document.getElementById('topbar')!;
-    this.gauges = document.getElementById('gauges')!;
-    this.tabsEl.innerHTML = TABS.map(([id, n]) => `<button data-tab="${id}">${n}</button>`).join('');
-    this.tabsEl.addEventListener('click', e => { const b = (e.target as HTMLElement).closest('button'); if (b?.dataset.tab) { this.tab = b.dataset.tab as Tab; this.render(true); } });
-    const hold = () => { this.holdUntil = performance.now() + 1600; };
-    this.panel.addEventListener('pointerdown', hold);
-    this.panel.addEventListener('input', e => { hold(); this.onInput(e.target as HTMLInputElement); });
-    this.panel.addEventListener('change', e => { this.onInput(e.target as HTMLInputElement); this.render(true); });
-    this.panel.addEventListener('click', e => this.onClick(e));
-    this.gauges.addEventListener('click', e => this.onClick(e));
-    this.topbar.addEventListener('click', e => this.onClick(e));
-    this.panel.addEventListener('wheel', e => {
-      const t = e.target as HTMLElement;
-      if (t.id === 'navmap') { this.nav.zoom += e.deltaY > 0 ? 0.25 : -0.25; e.preventDefault(); this.render(true); }
-      if (t.id === 'warpmap') { this.wp.zoom += e.deltaY > 0 ? 0.25 : -0.25; e.preventDefault(); this.render(true); }
-      if (t.id === 'galmap') { this.gal.radius = Math.max(5, Math.min(120, this.gal.radius * (e.deltaY > 0 ? 1.15 : 0.87))); e.preventDefault(); this.render(true); }
-    }, { passive: false });
+    for (const h of hosts) this.addHost(h);
     let drag: { x: number; y: number } | null = null;
-    this.panel.addEventListener('pointerdown', e => { if ((e.target as HTMLElement).id === 'galmap') drag = { x: e.clientX, y: e.clientY }; });
     window.addEventListener('pointermove', e => { if (drag) { this.gal.yaw += (e.clientX - drag.x) * 0.01; this.gal.pitch = Math.max(-1.5, Math.min(1.5, this.gal.pitch + (e.clientY - drag.y) * 0.01)); drag = { x: e.clientX, y: e.clientY }; this.drawGalaxy(); } });
     window.addEventListener('pointerup', () => { drag = null; });
-    void this.side;
+    document.addEventListener('pointerdown', e => { if ((e.target as HTMLElement).id === 'galmap') drag = { x: e.clientX, y: e.clientY }; });
   }
 
+  private addHost(h: { id: string; title: string; key: string; tabs: Tab[]; root: HTMLElement }) {
+    h.root.innerHTML = `<header class="con-head"><span class="con-title">${esc(h.title)}</span><nav class="con-tabs"></nav><span class="con-key">${esc(h.key)}</span></header><section class="con-body"></section>`;
+    const host: ConsoleHost = { ...h, tab: h.tabs[0], body: h.root.querySelector('.con-body')!, tabsEl: h.root.querySelector('.con-tabs')!, focused: false, lastRender: 0, holdUntil: 0 };
+    host.tabsEl.innerHTML = h.tabs.length > 1 ? h.tabs.map(t => `<button data-tab="${t}">${TAB_NAMES[t]}</button>`).join('') : '';
+    host.tabsEl.addEventListener('click', e => { const b = (e.target as HTMLElement).closest('button'); if (b?.dataset.tab) { host.tab = b.dataset.tab as Tab; this.renderHost(host, true); } });
+    const hold = () => { host.holdUntil = performance.now() + 1600; };
+    host.body.addEventListener('pointerdown', hold);
+    host.body.addEventListener('input', e => { hold(); this.onInput(e.target as HTMLInputElement); });
+    host.body.addEventListener('change', e => { this.onInput(e.target as HTMLInputElement); this.renderHost(host, true); });
+    host.body.addEventListener('click', e => this.onClick(e));
+    host.body.addEventListener('wheel', e => {
+      const t = e.target as HTMLElement;
+      if (t.id === 'navmap') { this.nav.zoom += e.deltaY > 0 ? 0.25 : -0.25; e.preventDefault(); this.renderHost(host, true); }
+      if (t.id === 'warpmap') { this.wp.zoom += e.deltaY > 0 ? 0.25 : -0.25; e.preventDefault(); this.renderHost(host, true); }
+      if (t.id === 'galmap') { this.gal.radius = Math.max(5, Math.min(120, this.gal.radius * (e.deltaY > 0 ? 1.15 : 0.87))); e.preventDefault(); this.renderHost(host, true); }
+    }, { passive: false });
+    this.hosts.push(host);
+  }
+
+  host(id: string) { return this.hosts.find(h => h.id === id) ?? null; }
+  /** Pestaña visible en una consola (compatibilidad: la de la consola enfocada o la de navegación). */
+  get tab(): Tab { return (this.hosts.find(h => h.focused) ?? this.hosts[0])?.tab ?? 'nav'; }
+  set tab(t: Tab) { const h = this.hosts.find(x => x.tabs.includes(t)); if (h) h.tab = t; }
+
   // ── render ─────────────────────────────────────────────────────────────────
+  /** Consolas enfocadas: ~2 Hz; en reposo (discretas): cada 2 s. */
   render(force = false) {
+    for (const h of this.hosts) this.renderHost(h, force);
+  }
+
+  private renderHost(h: ConsoleHost, force = false) {
     const now = performance.now();
-    this.renderTop();
-    this.renderGauges();
-    if (!force && (now < this.holdUntil || now - this.lastRender < 450)) return;
-    this.lastRender = now;
-    for (const b of this.tabsEl.querySelectorAll('button')) b.classList.toggle('on', b.dataset.tab === this.tab);
-    const scrollTop = this.panel.scrollTop;
+    const period = h.focused ? 450 : 2000;
+    if (!force && (now < h.holdUntil || now - h.lastRender < period)) return;
+    if (!this.powered(h.id)) { if (h.body.dataset.off !== '1') { h.body.innerHTML = '<p class="note off">Sin alimentación.</p>'; h.body.dataset.off = '1'; } return; }
+    h.body.dataset.off = '';
+    h.lastRender = now;
+    for (const b of h.tabsEl.querySelectorAll('button')) b.classList.toggle('on', (b as HTMLElement).dataset.tab === h.tab);
+    const scrollTop = h.body.scrollTop;
     let html = '';
-    switch (this.tab) {
+    switch (h.tab) {
       case 'nav': html = this.navHtml(); break;
       case 'warp': html = this.warpHtml(); break;
       case 'sci': html = this.sciHtml(); break;
@@ -89,47 +109,11 @@ export class Panels {
       case 'gal': html = this.galHtml(); break;
       case 'mis': html = this.misHtml(); break;
     }
-    this.panel.innerHTML = html;
-    this.panel.scrollTop = scrollTop;
-    if (this.tab === 'nav') this.drawNav();
-    if (this.tab === 'warp') this.drawWarpMap();
-    if (this.tab === 'gal') this.drawGalaxy();
-  }
-
-  private renderTop() {
-    const s = this.sim;
-    const step = STEPS[s.mission.idx];
-    const sysName = s.ship.systemId === 'transito' ? 'EN TRÁNSITO' : s.u.sys(s.ship.systemId).def.name;
-    this.topbar.innerHTML = `<span class="brand">STAR - EXPLORER</span>
-      <span><span class="k">MT</span> ${fmtDate(s.t)}</span>
-      <span class="warp">×${WARP_LEVELS[s.warpIdx].toLocaleString('es-AR')}</span>
-      <span><span class="k">reloj de a bordo</span> ${s.ship.properTimeOffset < 0 ? '−' : '+'}${fmt(Math.abs(s.ship.properTimeOffset) * 1e3, 2)} ms <span class="k">(relatividad)</span></span>
-      <span><span class="k">sistema</span> ${sysName}</span>
-      <span class="spacer"></span>
-      <span class="k">${s.mission.finished ? 'Expedición completada' : esc(step.title)}</span>
-      <button data-act="mode">${s.settings.assisted ? 'ASISTIDO' : 'EXPERTO'}</button>
-      <button data-act="save">Guardar</button><button data-act="load">Cargar</button>`;
-  }
-
-  private renderGauges() {
-    const s = this.sim.ship;
-    const m = shipMass(s);
-    const dvLeft = MAIN_VE * Math.log(m / (m - s.lh2));
-    const ap = this.sim.ap;
-    const pm = (mode: PointMode, label: string, key = '') => `<button data-act="point" data-v="${mode}" class="${ap.point === mode ? 'on' : ''}" title="${key}">${label}</button>`;
-    const tC = (t: number, warn: number, bad: number) => t > bad ? 'bad' : t > warn ? 'warnc' : 'ok';
-    this.gauges.innerHTML = `
-      <div class="g"><div class="t">PROPULSANTE</div><div class="v">${fmtMass(s.lh2)} LH₂</div>${bar(s.lh2 / SHIP.lh2Max)}<div class="s">Δv ${fmt(dvLeft, 0)} m/s · RCS ${fmt(s.n2h4, 0)} kg</div><div class="s">ebullición ${fmt(s.boiloff, 0)} kg</div></div>
-      <div class="g"><div class="t">ENERGÍA</div><div class="v">${fmtEnergy(s.accumulator)}</div>${bar(s.accumulator / SHIP.accumulator.capacity, 'var(--violet)')}<div class="s">acumulador · batería ${fmt(s.battery / SHIP.battery.capacity * 100, 0)} %</div>${bar(s.battery / SHIP.battery.capacity, 'var(--green)')}</div>
-      <div class="g"><div class="t">POTENCIA</div><div class="v">${fmtPower(s.tel.powerGen)}</div><div class="s">carga ${fmtPower(s.tel.powerLoad)}</div><div class="s ${s.tel.powerShed.length ? 'bad' : ''}">${s.tel.powerShed.length ? 'DESCONEXIÓN: ' + esc(s.tel.powerShed.join(', ')) : 'sin desconexiones'}</div></div>
-      <div class="g"><div class="t">TÉRMICO</div><div class="s">primario <b class="${tC(s.tPrimary, 700, 735)}">${fmt(s.tPrimary, 0)} K</b> / 760</div><div class="s">anillo <b class="${tC(s.tRing, 380, 420)}">${fmt(s.tRing, 0)} K</b> / 420</div><div class="s">cabina <b class="${tC(s.tCabin, 305, 315)}">${fmt(s.tCabin, 1)} K</b></div><div class="s">radiadores ${fmt(s.tel.radArea, 0)} m²${s.radDeployed ? '' : ' (plegados)'}</div></div>
-      <div class="g"><div class="t">RADIACIÓN</div><div class="v">${fmt(s.dose * 1e3, 1)} mSv</div><div class="s">${fmt(s.doseRate * 3.6e9, 1)} µSv/h${s.shelter ? ' · en refugio' : ''}</div><div class="s">partículas ${fmt(s.tel.particleRate, 0)}/s</div></div>
-      <div class="g"><div class="t">SOPORTE VITAL</div><div class="v">${fmt(s.supplies, 1)} d</div><div class="s">${this.sim.ship.components.life.status === 'ok' ? 'nominal' : '<span class="bad">' + s.components.life.status + '</span>'}</div><div class="s">misión ${fmtDuration(this.sim.t)}</div></div>
-      <div class="g"><div class="t">TIEMPO</div><div class="ap"><button data-act="warp" data-v="-1">«</button><button data-act="warp" data-v="0">×1</button><button data-act="warp" data-v="1">»</button></div><div class="s">tecla , y .</div><div class="s">${s.docked ? '<button data-act="undock">DESACOPLAR</button>' : ''}</div></div>
-      <div class="g"><div class="t">ASISTENTES</div><div class="ap">
-        ${pm('off', 'Manual')}${pm('hold', 'Mantener', 'T')}${pm('killrot', 'Anular rot.', 'R')}${pm('prograde', 'Pro')}${pm('retrograde', 'Retro')}${pm('normal', 'Nor')}${pm('antinormal', 'A-nor')}${pm('radialout', 'Rad+')}${pm('radialin', 'Rad−')}${pm('target', 'Objetivo')}${pm('antitarget', 'A-obj')}
-        <button data-act="trans" data-v="matchvel" class="${ap.trans === 'matchvel' ? 'on' : ''}">Igualar vel.</button><button data-act="trans" data-v="approach" class="${ap.trans === 'approach' ? 'on' : ''}">Aproximación</button><button data-act="trans" data-v="off">Trasl. manual</button>
-      </div><div class="s cy">${esc(ap.status)}</div></div>`;
+    h.body.innerHTML = html;
+    h.body.scrollTop = scrollTop;
+    if (h.tab === 'nav') this.drawNav();
+    if (h.tab === 'warp') this.drawWarpMap();
+    if (h.tab === 'gal') this.drawGalaxy();
   }
 
   // ── NAV ────────────────────────────────────────────────────────────────────
@@ -550,7 +534,8 @@ export class Panels {
     const comps = Object.values(s.components).map(c => `<div class="comp"><span>${esc(c.name)}${c.note ? `<br><span class="note">${esc(c.note)}</span>` : ''}</span>${bar(c.health, c.status === 'ok' ? 'var(--green)' : c.status === 'degradado' ? 'var(--amber)' : 'var(--red)')}
       <span class="${c.status === 'ok' ? 'ok' : c.status === 'degradado' ? 'warnc' : 'bad'}">${c.status}${c.id.startsWith('rad_') && c.status === 'falla' ? ` <button data-act="isolate" data-v="${c.id}">aislar</button>` : ''}${(c.status === 'falla' || c.status === 'aislado') && c.id.startsWith('rad_p') || (c.status === 'falla' || c.status === 'aislado') && c.id.startsWith('rad_s') ? ` <button data-act="repair" data-v="${c.id}" ${s.drone === 'bay' ? '' : 'disabled'}>reparar (dron)</button>` : ''}</span></div>`).join('');
     const t = s.tel;
-    return `<h3>Energía y potencia</h3>
+    return `${s.docked ? `<div class="row"><button data-act="undock" class="warn">Desacoplar de Umbral</button><span class="note">También con el pulsador protegido DESACOPLE del pedestal.</span></div>` : ''}
+      <h3>Energía y potencia</h3>
       <div class="row"><span class="lbl">Reactor ${fmt(s.reactorSet * 100, 0)} %</span><input type="range" min="0" max="1" step="0.01" data-bind="reactor" value="${s.reactorSet}"></div>
       <div class="row"><span class="lbl">Carga acumulador ${fmtPower(s.accChargeSet)}</span><input type="range" min="0" max="${SHIP.accumulator.maxCharge}" step="10000" data-bind="accset" value="${s.accChargeSet}"></div>
       <div class="kv"><span class="k">Generación</span><span>${fmtPower(t.powerGen)} eléctricos (${fmtPower(t.powerGen / 0.25)} térmicos)</span>
@@ -656,17 +641,26 @@ export class Panels {
         ${cur && st.tasks ? st.tasks.map(t => `<div class="note">${m.done[t.id] !== undefined ? '☑' : '☐'} ${esc(t.text)}</div>`).join('') : ''}</div>`;
     }).join('');
     const debrief = m.finished ? this.debrief() : '';
+    const lvl: Record<string, string> = { alarma: 'bad', aviso: 'warnc', ciencia: 'vio', mision: '', asistente: 'cy', info: 'dim' };
+    const log = s.log.slice(-40).reverse().map(l => `<div class="logl ${lvl[l.level] ?? ''}"><span class="dim">${fmtDuration(l.t)}</span> ${esc(l.text)}</div>`).join('');
+    const p = this.prefs;
     return `${debrief}<h3>Expedición Golondrina — HR 7703 → GJ 784 → HR 7703</h3>${steps}
       <h3>Opcional</h3><div class="hyp ${m.optional.petrel !== undefined ? 'apoyada' : ''}">Rescatar la Petrel y su registrador ${m.optional.petrel !== undefined ? '<span class="ok">✓</span>' : ''}<div class="note">Su RTG debería seguir tibio: el infrarrojo puede encontrarla aunque no transmita.</div></div>
+      <h3>Registro de a bordo</h3><div class="logbox">${log}</div>
       <h3>Controles</h3>
       <div class="kv"><span class="k">Rotación</span><span>W/S cabeceo · A/D guiñada · Q/E rolido</span>
       <span class="k">Traslación RCS</span><span>H/N adelante/atrás · J/L izq./der. · I/K arriba/abajo</span>
-      <span class="k">Motor principal</span><span>Shift/Ctrl acelerador · Z máximo · X corte</span>
-      <span class="k">Asistentes</span><span>T mantener · R anular rotación · B prógrado · G retrógrado</span>
+      <span class="k">Motor principal</span><span>Shift/Ctrl acelerador · Z máximo · X corte (o arrastrar la palanca)</span>
+      <span class="k">Asistentes</span><span>T mantener · R anular rotación · B prógrado · G retrógrado · botonera bajo las pantallas</span>
       <span class="k">Tiempo</span><span>, más lento · . más rápido · / ×1</span>
-      <span class="k">Vista</span><span>V cabina/exterior (arrastrar para orbitar) · F/+/− campo visual</span></div>
+      <span class="k">Mirar</span><span>botón derecho + ratón · C vista libre · Esc volver al frente</span>
+      <span class="k">Consolas</span><span>1 navegación · 2 sistemas · 3 ciencia · 4 bitácora · clic en una pantalla para consultarla</span>
+      <span class="k">Vista</span><span>V cabina/exterior · F/+/− campo visual (telescopio) · M (o º) modo técnico</span></div>
+      <p class="note">Mientras operás una consola, los mandos de vuelo del teclado quedan bloqueados (Esc para volver).</p>
       <h3>Opciones</h3>
-      <div class="row"><button data-act="mode">${s.settings.assisted ? 'Modo Asistido (explicaciones y sugerencias)' : 'Modo Experto (datos crudos)'}</button><button data-act="audio">Sonido</button></div>
+      <div class="row"><button data-act="mode">${s.settings.assisted ? 'Modo Asistido (explicaciones y sugerencias)' : 'Modo Experto (datos crudos)'}</button><button data-act="audio">Sonido</button><button data-act="sonify">Sonificación de partículas</button></div>
+      <div class="row"><button data-act="effects">Movimiento de cámara: ${p.effects >= 1 ? 'intenso' : p.effects > 0 ? 'moderado' : 'apagado'}</button><button data-act="technical" class="${p.technical ? 'on' : ''}">Modo técnico ${p.technical ? 'activo' : 'apagado'}</button></div>
+      <div class="row"><button data-act="save">Guardar expedición</button><button data-act="load">Cargar</button></div>
       <p class="note">Ambos niveles usan exactamente la misma física.</p>`;
   }
 
@@ -726,9 +720,15 @@ export class Panels {
   private onClick(e: MouseEvent) {
     const el = (e.target as HTMLElement).closest('button') as HTMLButtonElement | null;
     if (!el?.dataset.act) return;
+    this.runAction(el.dataset.act, el.dataset.v ?? '');
+  }
+
+  /** Acción de la nave: la usan tanto las consolas como los controles físicos de la cabina (misma lógica). */
+  runAction(act: string, v = '') {
     const s = this.sim;
-    const v = el.dataset.v ?? '';
-    switch (el.dataset.act) {
+    switch (act) {
+      case 'effects': this.prefs.effects = this.prefs.effects >= 1 ? 0 : this.prefs.effects >= 0.6 ? 1 : 0.6; this.onPrefs(); break;
+      case 'technical': this.prefs.technical = !this.prefs.technical; this.onPrefs(); break;
       case 'mode': s.settings.assisted = !s.settings.assisted; break;
       case 'save': this.onSave(); break;
       case 'load': this.onLoad(); break;

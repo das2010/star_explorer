@@ -1,0 +1,98 @@
+// Cabeza del piloto: orientación independiente de la nave, consulta de consolas con transiciones suaves y
+// efectos moderados (respuesta al empuje, vibración localizada). En vuelo inercial la cámara queda quieta.
+import * as THREE from 'three';
+
+export const DEFAULT_PITCH = -8 * Math.PI / 180;
+
+/** Ejes de la cámara de three.js expresados en el marco de la nave (x adelante, y izq., z arriba). */
+const CAM_BASIS = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(
+  new THREE.Vector3(0, -1, 0), new THREE.Vector3(0, 0, 1), new THREE.Vector3(-1, 0, 0)));
+
+export interface FocusTarget { pos: THREE.Vector3; normal: THREE.Vector3; heightM: number; widthM: number }
+
+export interface ViewInputs {
+  accelBody: THREE.Vector3;   // aceleración propia en el marco de la nave (m/s²)
+  mainFrac: number; rcs: boolean; forming: boolean; transit: boolean;
+}
+
+export class PilotView {
+  yaw = 0; pitch = DEFAULT_PITCH;
+  private tYaw = 0; private tPitch = DEFAULT_PITCH;
+  private lean = new THREE.Vector3(); private tLean = new THREE.Vector3();
+  private push = new THREE.Vector3(); private pushV = new THREE.Vector3();
+  private shake = new THREE.Vector3(); private shakeRot = 0;
+  private kick = 0;
+  focus: string | null = null;
+  effects = 0.6;
+  fovDeg = 66;
+  private time = 0;
+
+  /** Movimiento de la cabeza con el ratón (vista libre). Cancela la consulta de una consola. */
+  look(dx: number, dy: number, sens = 1) {
+    if (this.focus) this.release();
+    this.tYaw = THREE.MathUtils.clamp(this.tYaw - dx * 0.0032 * sens, -2.6, 2.6);
+    this.tPitch = THREE.MathUtils.clamp(this.tPitch - dy * 0.0032 * sens, -1.25, 1.35);
+    this.yaw = this.tYaw; this.pitch = this.tPitch;
+  }
+
+  recenter() { this.focus = null; this.tYaw = 0; this.tPitch = DEFAULT_PITCH; this.tLean.set(0, 0, 0); }
+  release() { this.focus = null; this.tLean.set(0, 0, 0); }
+
+  /** Inclinarse hacia una pantalla para consultarla: la cámara la encara a una distancia que la vuelve legible. */
+  focusOn(id: string, f: FocusTarget, fill = 0.78) {
+    this.focus = id;
+    const half = THREE.MathUtils.degToRad(this.fovDeg) / 2;
+    const d = Math.max(f.heightM / 2 / Math.tan(half * fill), (f.widthM / 2) / (Math.tan(half * fill) * 1.6));
+    const ideal = f.pos.clone().add(f.normal.clone().multiplyScalar(d));
+    // el cuerpo no sale del asiento: el desplazamiento de la cabeza se limita a ~45 cm
+    const lean = ideal.clone();
+    if (lean.length() > 0.45) lean.setLength(0.45);
+    this.tLean.copy(lean);
+    const dir = f.pos.clone().sub(lean).normalize();
+    this.tYaw = Math.atan2(dir.y, dir.x);
+    this.tPitch = Math.asin(THREE.MathUtils.clamp(dir.z, -1, 1));
+  }
+
+  /** Golpe breve (liberación de los anclajes, colapso del campo). */
+  impulse(k: number) { this.kick = Math.max(this.kick, k); }
+
+  update(dt: number, inp: ViewInputs) {
+    this.time += dt;
+    const ease = 1 - Math.exp(-dt / 0.16);
+    // ángulos por el camino corto
+    let dy = this.tYaw - this.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+    this.yaw += dy * ease; this.pitch += (this.tPitch - this.pitch) * ease;
+    this.lean.lerp(this.tLean, ease);
+    // respuesta al empuje: el cuerpo se hunde en el asiento (resorte amortiguado)
+    const k = this.effects;
+    const target = inp.accelBody.clone().multiplyScalar(-0.014 * k);
+    const spring = 60, damp = 2 * Math.sqrt(spring) * 0.9;
+    const acc = target.sub(this.push).multiplyScalar(spring).sub(this.pushV.clone().multiplyScalar(damp));
+    this.pushV.add(acc.multiplyScalar(dt));
+    this.push.add(this.pushV.clone().multiplyScalar(dt));
+    if (this.push.length() > 0.05) this.push.setLength(0.05);
+    // vibración localizada: motor principal, RCS, formación del campo, tránsito; nada en vuelo inercial
+    const amp = k * (0.0016 * inp.mainFrac + (inp.rcs ? 0.00035 : 0) + (inp.forming ? 0.0009 : 0) + (inp.transit ? 0.00025 : 0) + this.kick * 0.006);
+    this.kick = Math.max(0, this.kick - dt * 2.5);
+    if (amp > 1e-6) {
+      const t = this.time;
+      this.shake.set(Math.sin(t * 71.3) * 0.6 + Math.sin(t * 43.1), Math.sin(t * 57.7 + 1.3) + Math.sin(t * 91.1) * 0.4, Math.sin(t * 63.9 + 2.1) * 0.8 + Math.sin(t * 37.3)).multiplyScalar(amp);
+      this.shakeRot = Math.sin(t * 49.7) * amp * 0.8;
+    } else { this.shake.set(0, 0, 0); this.shakeRot = 0; }
+  }
+
+  /** Posición de los ojos en el marco de la nave (respecto del punto de diseño). */
+  localPos(): THREE.Vector3 { return this.lean.clone().add(this.push).add(this.shake); }
+
+  /** Orientación de la cámara en el marco de la nave. */
+  localQuat(): THREE.Quaternion {
+    const qy = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), this.yaw);
+    const qp = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -this.pitch + this.shakeRot);
+    return qy.multiply(qp).multiply(CAM_BASIS);
+  }
+
+  /** Dirección de la mirada en el marco de la nave. */
+  lookDir(): THREE.Vector3 {
+    return new THREE.Vector3(Math.cos(this.pitch) * Math.cos(this.yaw), Math.cos(this.pitch) * Math.sin(this.yaw), Math.sin(this.pitch));
+  }
+}

@@ -1,89 +1,195 @@
-// Arranque: catálogo → simulación → ventana, HUD, paneles, audio y entrada.
+// Arranque: catálogo → simulación → cabina 3D (exterior, cabina, instrumentos, consolas), audio y entrada.
+import * as THREE from 'three';
 import catalogJson from './data/catalog.json';
 import type { Catalog } from './universe/universe.ts';
-import { Simulation, WARP_LEVELS } from './sim/simulation.ts';
+import { Simulation } from './sim/simulation.ts';
 import { CockpitScene } from './render/scene.ts';
-import { drawHud } from './ui/hud.ts';
+import { Cockpit } from './render/cockpit/cockpit.ts';
+import { technicalLines } from './render/cockpit/instruments.ts';
 import { Panels } from './ui/panels.ts';
+import type { Prefs } from './ui/panels.ts';
+import { ConsoleLayer } from './ui/consoles.ts';
+import type { ConsoleDef } from './ui/consoles.ts';
 import { ShipAudio } from './audio/audio.ts';
-import { v3 } from './core/vec3.ts';
+import { v3, len, sub } from './core/vec3.ts';
 
 const catalog = catalogJson as unknown as Catalog;
 let sim = new Simulation(catalog);
+const view = document.getElementById('view')!;
 const glCanvas = document.getElementById('gl') as HTMLCanvasElement;
-const hudCanvas = document.getElementById('hud') as HTMLCanvasElement;
-const hudCtx = hudCanvas.getContext('2d')!;
-const scene = new CockpitScene(glCanvas);
-let panels = new Panels(sim);
+const techCanvas = document.getElementById('tech') as HTMLCanvasElement;
+const techCtx = techCanvas.getContext('2d')!;
+const cockpit = new Cockpit();
+const scene = new CockpitScene(glCanvas, cockpit);
 const audio = new ShipAudio();
-const logEl = document.getElementById('log')!;
-const assistEl = document.getElementById('assist')!;
-const alertEl = document.getElementById('alert')!;
-const frame = document.getElementById('cockpit-frame')!;
 
-function wirePanels() {
-  panels.onSave = () => {
-    try { localStorage.setItem('star-explorer-save', sim.save()); sim.say('info', 'Expedición guardada.'); }
-    catch { sim.say('aviso', 'No se pudo guardar en este navegador.'); }
-  };
-  panels.onLoad = () => {
-    let json: string | null = null;
-    try { json = localStorage.getItem('star-explorer-save'); } catch { json = null; }
-    if (!json) { sim.say('aviso', 'No hay una expedición guardada.'); return; }
-    sim = Simulation.load(json, catalog);
-    const tab = panels.tab;
-    panels = new Panels(sim); panels.tab = tab; wirePanels();
-    sim.say('info', 'Expedición restaurada.');
-  };
-  panels.audioToggle = () => { audio.start(); audio.enabled = !audio.enabled; };
-  panels.sonifyToggle = () => { audio.sonifyParticles = !audio.sonifyParticles; sim.say('info', `Sonificación del detector de partículas ${audio.sonifyParticles ? 'activada' : 'desactivada'} (cuentas convertidas en clics).`); };
+// ── consolas (las antiguas pestañas, ahora en la cabina) ──
+const DEFS: ConsoleDef[] = [
+  { id: 'nav', title: 'NAVEGACIÓN', key: '1', tabs: ['nav', 'warp', 'gal'], pxW: 470 },
+  { id: 'sys', title: 'SISTEMAS', key: '2', tabs: ['sys'], pxW: 440 },
+  { id: 'sci', title: 'CIENCIA', key: '3', tabs: ['sci'], pxW: 640 },
+  { id: 'log', title: 'BITÁCORA', key: '4', tabs: ['mis'], pxW: 420 },
+];
+const consoles = new ConsoleLayer(view, cockpit.model.anchors, DEFS);
+const panels = new Panels(sim, DEFS.map(d => ({ id: d.id, title: d.title, key: `[${d.key}]`, tabs: d.tabs, root: consoles.items.get(d.id)!.el })));
+panels.powered = id => cockpit.consolePowered(sim, id);
+
+const PREF_KEY = 'star-explorer-prefs';
+try { Object.assign(panels.prefs, JSON.parse(localStorage.getItem(PREF_KEY) ?? '{}') as Partial<Prefs>); } catch { /* sin preferencias guardadas */ }
+const applyPrefs = () => {
+  cockpit.view.effects = panels.prefs.effects;
+  techCanvas.style.display = panels.prefs.technical ? 'block' : 'none';
+  try { localStorage.setItem(PREF_KEY, JSON.stringify(panels.prefs)); } catch { /* almacenamiento no disponible */ }
+};
+panels.onPrefs = applyPrefs;
+applyPrefs();
+
+panels.onSave = () => {
+  try { localStorage.setItem('star-explorer-save', sim.save()); sim.say('info', 'Expedición guardada.'); }
+  catch { sim.say('aviso', 'No se pudo guardar en este navegador.'); }
+};
+panels.onLoad = () => {
+  let json: string | null = null;
+  try { json = localStorage.getItem('star-explorer-save'); } catch { json = null; }
+  if (!json) { sim.say('aviso', 'No hay una expedición guardada.'); return; }
+  sim = Simulation.load(json, catalog);
+  panels.sim = sim;
+  sim.say('info', 'Expedición restaurada.');
+};
+panels.audioToggle = () => { audio.start(); audio.enabled = !audio.enabled; };
+panels.sonifyToggle = () => { audio.sonifyParticles = !audio.sonifyParticles; sim.say('info', `Sonificación del detector de partículas ${audio.sonifyParticles ? 'activada' : 'desactivada'} (cuentas convertidas en clics).`); };
+if (import.meta.env.DEV) Object.assign(window, { __se: () => sim, __pn: () => panels, __ck: () => cockpit, __sc: () => scene });
+
+// ── consulta de consolas y pantallas ──
+let started = false;
+function focusConsole(id: string | null) {
+  if (id && consoles.focused === id) id = null;            // la misma tecla vuelve al frente
+  consoles.setFocused(id);
+  for (const h of panels.hosts) h.focused = h.id === id;
+  if (id) {
+    const a = cockpit.model.anchors.get(id)!;
+    cockpit.view.focusOn(id, { pos: a.pos, normal: a.normal, heightM: a.heightM, widthM: a.widthM }, 0.86);
+    panels.render(true);
+  } else cockpit.view.recenter();
 }
-wirePanels();
-if (import.meta.env.DEV) Object.assign(window, { __se: () => sim, __pn: () => panels });
+function focusScreen(id: string) {
+  const scr = cockpit.model.screens.get(id);
+  if (!scr) return;
+  if (cockpit.view.focus === `scr:${id}`) { cockpit.view.recenter(); return; }
+  consoles.setFocused(null); for (const h of panels.hosts) h.focused = false;
+  const g = (scr.mesh.geometry as THREE.PlaneGeometry).parameters;
+  cockpit.view.focusOn(`scr:${id}`, { pos: scr.center, normal: scr.normal, heightM: g.height, widthM: g.width }, 0.7);
+}
+consoles.onFocusRequest = id => focusConsole(id);
+const flightLocked = () => !!consoles.focused;
 
-// ── entrada ──
+// ── teclado ──
 const keys = new Set<string>();
 window.addEventListener('keydown', e => {
-  if ((e.target as HTMLElement).tagName === 'INPUT' || (e.target as HTMLElement).tagName === 'SELECT') return;
+  const tag = (e.target as HTMLElement).tagName;
+  if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') { if (e.code === 'Escape') (e.target as HTMLElement).blur(); return; }
+  if (!started) return;
+  if (e.code === 'Escape') {
+    if (document.pointerLockElement) document.exitPointerLock();
+    focusConsole(null); cockpit.view.recenter(); return;
+  }
+  if (!e.code && (e.key === 'º' || e.key === '`')) { panels.runAction('technical'); return; }
+  // consolas y vista: siempre disponibles (las teclas que alternan ignoran la repetición automática)
+  if (e.repeat && ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Backquote', 'IntlBackslash', 'KeyM', 'KeyC', 'KeyV', 'KeyF'].includes(e.code)) return;
+  switch (e.code) {
+    case 'Digit1': focusConsole('nav'); return;
+    case 'Digit2': focusConsole('sys'); return;
+    case 'Digit3': focusConsole('sci'); return;
+    case 'Digit4': focusConsole('log'); return;
+    case 'Backquote': case 'IntlBackslash': case 'KeyM': panels.runAction('technical'); return;
+    case 'KeyC': if (document.pointerLockElement) document.exitPointerLock(); else { focusConsole(null); void glCanvas.requestPointerLock(); } return;
+    case 'KeyV': scene.external = !scene.external; return;
+    case 'KeyF': scene.fovDeg = scene.fovDeg > 40 ? 8 : scene.baseFov; return;
+    case 'Equal': case 'NumpadAdd': scene.fovDeg = Math.max(1, scene.fovDeg * 0.7); return;
+    case 'Minus': case 'NumpadSubtract': scene.fovDeg = Math.min(90, scene.fovDeg / 0.7); return;
+    case 'Comma': sim.setWarp(sim.warpIdx - 1); return;
+    case 'Period': sim.setWarp(sim.warpIdx + 1); return;
+    case 'Slash': sim.setWarp(0); return;
+  }
+  // mandos de vuelo: bloqueados mientras se opera una consola (sin maniobras accidentales)
+  if (flightLocked()) return;
   keys.add(e.code);
   switch (e.code) {
-    case 'Comma': sim.setWarp(sim.warpIdx - 1); break;
-    case 'Period': sim.setWarp(sim.warpIdx + 1); break;
-    case 'Slash': sim.setWarp(0); break;
     case 'KeyZ': sim.pilot.throttle = 1; break;
     case 'KeyX': sim.pilot.throttle = 0; if (sim.ap.burn) sim.ap.burn.active = false; break;
     case 'KeyT': sim.ap.point = 'hold'; sim.ap.holdQ = null; break;
     case 'KeyR': sim.ap.point = 'killrot'; break;
     case 'KeyB': sim.ap.point = 'prograde'; break;
     case 'KeyG': sim.ap.point = 'retrograde'; break;
-    case 'KeyV': scene.external = !scene.external; frame.classList.toggle('ext', scene.external); break;
-    case 'KeyF': scene.fovDeg = scene.fovDeg > 40 ? 8 : 70; break;
-    case 'Equal': case 'NumpadAdd': scene.fovDeg = Math.max(1, scene.fovDeg * 0.7); break;
-    case 'Minus': case 'NumpadSubtract': scene.fovDeg = Math.min(90, scene.fovDeg / 0.7); break;
   }
-  if (['Space', 'ArrowUp', 'ArrowDown'].includes(e.code)) e.preventDefault();
+  if (['Space', 'ArrowUp', 'ArrowDown', 'Tab'].includes(e.code)) e.preventDefault();
 });
 window.addEventListener('keyup', e => keys.delete(e.code));
 window.addEventListener('blur', () => keys.clear());
 
-let dragging = false, lx = 0, ly = 0;
-glCanvas.addEventListener('pointerdown', e => { dragging = true; lx = e.clientX; ly = e.clientY; audio.start(); });
-window.addEventListener('pointerup', () => { dragging = false; });
-window.addEventListener('pointermove', e => {
-  if (!dragging || !scene.external) return;
-  scene.extYaw -= (e.clientX - lx) * 0.006; scene.extPitch = Math.max(-1.4, Math.min(1.4, scene.extPitch + (e.clientY - ly) * 0.006));
-  lx = e.clientX; ly = e.clientY;
-});
-glCanvas.addEventListener('wheel', e => { if (scene.external) { scene.extDist = Math.max(30, Math.min(2000, scene.extDist * (e.deltaY > 0 ? 1.12 : 0.89))); e.preventDefault(); } }, { passive: false });
-
 function readPilot(dt: number) {
-  const k = (c: string) => (keys.has(c) ? 1 : 0);
   const p = sim.pilot;
+  if (flightLocked()) { p.rot = v3(); p.trans = v3(); keys.clear(); return; }
+  const k = (c: string) => (keys.has(c) ? 1 : 0);
   p.rot = v3(k('KeyE') - k('KeyQ'), k('KeyS') - k('KeyW'), k('KeyA') - k('KeyD'));
   p.trans = v3(k('KeyH') - k('KeyN'), k('KeyJ') - k('KeyL'), k('KeyI') - k('KeyK'));
   if (keys.has('ShiftLeft') || keys.has('ShiftRight')) p.throttle = Math.min(1, p.throttle + dt * 0.5);
   if (keys.has('ControlLeft') || keys.has('ControlRight')) p.throttle = Math.max(0, p.throttle - dt * 0.5);
 }
+
+// ── ratón: mirar (botón derecho / vista libre), operar controles (izquierdo) ──
+const ray = new THREE.Raycaster();
+ray.layers.set(1);
+function pick(clientX: number, clientY: number): THREE.Object3D | null {
+  const r = glCanvas.getBoundingClientRect();
+  const ndc = new THREE.Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(ndc, scene.camera);
+  const hits = ray.intersectObjects(cockpit.model.pickables, false);
+  return hits[0]?.object ?? null;
+}
+function controlOf(o: THREE.Object3D | null) {
+  let n: THREE.Object3D | null = o;
+  while (n) { if (n.userData.control || n.userData.screen || n.userData.console) return n.userData; n = n.parent; }
+  return null;
+}
+let looking = false, lx = 0, ly = 0;
+let leverDrag: { y: number; thr: number } | null = null;
+glCanvas.addEventListener('contextmenu', e => e.preventDefault());
+glCanvas.addEventListener('pointerdown', e => {
+  audio.start();
+  if (!started) return;
+  if (scene.external) { looking = true; lx = e.clientX; ly = e.clientY; return; }
+  if (e.button === 2 || document.pointerLockElement) { looking = true; lx = e.clientX; ly = e.clientY; return; }
+  if (e.button !== 0) return;
+  const ud = controlOf(pick(e.clientX, e.clientY));
+  if (!ud) return;
+  if (ud.console) { if (consoles.focused !== ud.console) focusConsole(ud.console as string); return; }
+  if (ud.screen) { focusScreen(ud.screen as string); return; }
+  const id = ud.control as string;
+  const ctl = cockpit.model.controls.find(c => c.id === id);
+  if (!ctl) return;
+  if (ctl.kind === 'lever') { leverDrag = { y: e.clientY, thr: sim.pilot.throttle }; glCanvas.setPointerCapture(e.pointerId); return; }
+  const p = ctl.pos;
+  audio.relay({ x: p.x, y: p.y, z: p.z });
+  if (ctl.act === 'master') { cockpit.masterActive = false; return; }
+  panels.runAction(ctl.act, ctl.v);
+});
+window.addEventListener('pointerup', () => { looking = false; leverDrag = null; });
+window.addEventListener('pointermove', e => {
+  if (leverDrag) { sim.pilot.throttle = Math.max(0, Math.min(1, leverDrag.thr + (leverDrag.y - e.clientY) / 160)); return; }
+  if (document.pointerLockElement === glCanvas) { cockpit.view.look(e.movementX, e.movementY, panels.prefs.sensitivity); return; }
+  if (looking) {
+    const dx = e.clientX - lx, dy = e.clientY - ly; lx = e.clientX; ly = e.clientY;
+    if (scene.external) { scene.extYaw -= dx * 0.006; scene.extPitch = Math.max(-1.4, Math.min(1.4, scene.extPitch + dy * 0.006)); }
+    else { consoles.setFocused(null); for (const h of panels.hosts) h.focused = false; cockpit.view.look(dx, dy, panels.prefs.sensitivity); }
+    return;
+  }
+  hoverX = e.clientX; hoverY = e.clientY;
+});
+let hoverX = -1, hoverY = -1, hoverT = 0;
+glCanvas.addEventListener('dblclick', () => { if (started && !scene.external) { focusConsole(null); cockpit.view.recenter(); } });
+glCanvas.addEventListener('wheel', e => { if (scene.external) { scene.extDist = Math.max(30, Math.min(2000, scene.extDist * (e.deltaY > 0 ? 1.12 : 0.89))); e.preventDefault(); } }, { passive: false });
+document.addEventListener('pointerlockchange', () => view.classList.toggle('freelook', document.pointerLockElement === glCanvas));
 
 // ── intro ──
 const intro = document.getElementById('intro')!;
@@ -91,49 +197,78 @@ intro.innerHTML = `<div class="card">
   <h1>STAR - EXPLORER</h1><h2>EXPEDICIÓN GOLONDRINA · HR 7703 → GJ 784</h2>
   <p>Hace tres años y dos meses la sonda automática <b>Petrel</b> llegó a GJ 784, una enana roja a 3,22 años luz de la estación Umbral. Su último mensaje —que tardó todo ese tiempo en llegar— hablaba de un gigante gaseoso, dos lunas y <i>calor inexplicable</i> en una de ellas. Después, silencio.</p>
   <p>La <b>Golondrina</b> puede cruzar esa distancia en tres días. Lo que sabés de tu destino, no: es luz vieja, un catálogo y un mensaje de hace años. El motor de pliegue sólo une puntos de igual potencial gravitatorio y conserva tu velocidad relativa; todo lo demás es física.</p>
-  <div class="keys"><b>W/S A/D Q/E</b> rotar · <b>H/N J/L I/K</b> trasladar (RCS)<br><b>Shift/Ctrl</b> acelerador · <b>Z/X</b> máximo/corte<br><b>T</b> mantener actitud · <b>R</b> anular rotación<br><b>, . /</b> aceleración temporal · <b>V</b> vista exterior<br><b>F, +, −</b> campo visual (telescopio de ventana)<br>Paneles a la derecha: MISIÓN, NAV, PLIEGUE, CIENCIA, SIS, GALAXIA</div>
+  <div class="keys"><b>W/S A/D Q/E</b> rotar · <b>H/N J/L I/K</b> trasladar (RCS)<br><b>Shift/Ctrl</b> acelerador · <b>Z/X</b> máximo/corte<br><b>T</b> mantener actitud · <b>R</b> anular rotación<br><b>, . /</b> aceleración temporal<br><b>Botón derecho</b> mirar · <b>C</b> vista libre · <b>Esc</b> al frente<br><b>1–4</b> consolas: navegación, sistemas, ciencia, bitácora<br><b>Clic</b> en botones, interruptores y pantallas · <b>V</b> exterior · <b>M</b> modo técnico</div>
   <p class="note">Estrellas: catálogo real (SIMBAD vía Imperial). Planetas, lunas, estación y sonda: generados para esta misión. El motor de pliegue es ficción; sus reglas están en docs/DESIGN.md.</p>
-  <div class="row"><button class="big on" id="start-a">Comenzar — modo Asistido</button><button class="big" id="start-e">Comenzar — modo Experto</button></div></div>`;
-const begin = (assisted: boolean) => { sim.settings.assisted = assisted; intro.style.display = 'none'; audio.start(); panels.render(true); };
+  <div class="row"><button class="big on" id="start-a">Tomar el mando — modo Asistido</button><button class="big" id="start-e">Modo Experto</button></div></div>`;
+const begin = (assisted: boolean) => {
+  sim.settings.assisted = assisted; intro.style.display = 'none'; started = true;
+  audio.start(); cockpit.boot(performance.now() / 1000); panels.render(true);
+};
 document.getElementById('start-a')!.onclick = () => begin(true);
 document.getElementById('start-e')!.onclick = () => begin(false);
 
 // ── bucle ──
 function resize() {
-  const r = glCanvas.parentElement!.getBoundingClientRect();
+  const r = view.getBoundingClientRect();
   scene.resize(r.width, r.height);
+  consoles.setSize(r.width, r.height);
   const dpr = Math.min(2, window.devicePixelRatio);
-  hudCanvas.width = r.width * dpr; hudCanvas.height = r.height * dpr;
-  hudCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  techCanvas.width = r.width * dpr; techCanvas.height = r.height * dpr;
+  techCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
 window.addEventListener('resize', resize);
 resize();
 
 let last = performance.now();
-let logSig = '';
-function loop(now: number) {
-  const dt = Math.min(0.1, (now - last) / 1000);
-  last = now;
-  if (intro.style.display === 'none') {
-    readPilot(dt);
-    sim.advance(dt);
-    sim.tryDock();
-  }
+function frame(nowMs: number) {
+  const dt = Math.min(0.1, Math.max(0, (nowMs - last) / 1000));
+  last = nowMs;
+  const now = nowMs / 1000;
+  if (started) { readPilot(dt); sim.advance(dt); sim.tryDock(); }
+  // efectos de presencia: aceleración propia en el marco de la nave
+  const act = sim.lastAct;
+  const mass = sim.ship.tel.mass || 72_000;
+  const accelBody = new THREE.Vector3(act ? act.thrustMain / mass : 0, 0, 0);
+  if (act && act.mdotRcs > 1e-5) accelBody.add(new THREE.Vector3(sim.pilot.trans.x, sim.pilot.trans.y, sim.pilot.trans.z).multiplyScalar(0.006));
+  cockpit.view.update(dt, { accelBody, mainFrac: act ? act.thrustMain / 60_000 : 0, rcs: !!act && act.mdotRcs > 1e-5, forming: sim.warp.phase === 'forming', transit: sim.warp.phase === 'transit' });
+  if (sim.ship.docked === null && prevDocked) cockpit.view.impulse(0.6);
+  prevDocked = sim.ship.docked;
+  // rango de la pantalla táctica: lo que importa ahora (objetivo o referencia)
+  const nav = sim.navCtx;
+  const ref = sim.ship.systemId !== 'transito' ? sim.reference() : null;
+  const want = nav?.target ? Math.max(2e3, len(nav.target.rRel) * 2.2) : ref ? Math.max(1e5, len(sub(sim.shipEst().r, ref.p)) * 2.5) : 1e9;
+  cockpit.tactical.range += (want - cockpit.tactical.range) * Math.min(1, dt * 2);
+  cockpit.update(sim, dt, now, panels.prefs.technical, scene.external);
   scene.render(sim, dt);
-  const r = glCanvas.parentElement!.getBoundingClientRect();
-  drawHud(hudCtx, sim, scene, r.width, r.height);
+  consoles.render(scene.camera, cockpit.rig.matrixWorld, started && !scene.external, id => cockpit.consolePowered(sim, id));
   panels.render();
-  audio.update(sim, dt);
-  assistEl.textContent = `ASISTENTE: ${sim.ap.status}${WARP_LEVELS[sim.warpIdx] > 1 ? `  ·  ×${WARP_LEVELS[sim.warpIdx].toLocaleString('es-AR')}` : ''}`;
-  const recent = sim.log.slice(-7);
-  const sig = recent.map(l => l.t + l.text).join('|');
-  if (sig !== logSig) {
-    logSig = sig;
-    logEl.innerHTML = recent.map(l => `<div class="${l.level}">${l.text.replace(/[<>&]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]!))}</div>`).join('');
+  // controles bajo el cursor (descubrimiento)
+  if (started && now - hoverT > 0.08 && !looking && !document.pointerLockElement) {
+    hoverT = now;
+    const ud = hoverX >= 0 ? controlOf(pick(hoverX, hoverY)) : null;
+    cockpit.setHover(ud?.control as string ?? null);
+    glCanvas.style.cursor = ud ? 'pointer' : 'default';
   }
-  const lastAlarm = [...sim.log].reverse().find(l => l.level === 'alarma');
-  if (lastAlarm && sim.t - lastAlarm.t < 20 && WARP_LEVELS[sim.warpIdx] <= 10) { alertEl.style.display = 'block'; alertEl.textContent = lastAlarm.text; }
-  else alertEl.style.display = 'none';
-  requestAnimationFrame(loop);
+  const lf = cockpit.view.lookDir();
+  audio.setHead({ x: lf.x, y: lf.y, z: lf.z }, { x: 0, y: 0, z: 1 });
+  audio.update(sim, dt, started);
+  drawTechnical();
+}
+function loop(nowMs: number) { frame(nowMs); requestAnimationFrame(loop); }
+// verificación en desarrollo: avanzar cuadros aunque el navegador frene la animación de una pestaña oculta
+if (import.meta.env.DEV) Object.assign(window, { __frames: (n: number, dtMs = 33) => { for (let i = 0; i < n; i++) frame(last + dtMs); } });
+let prevDocked: string | null = sim.ship.docked;
+
+/** Modo técnico opcional: telemetría extensa en un recuadro discreto. */
+function drawTechnical() {
+  if (!panels.prefs.technical) return;
+  const r = view.getBoundingClientRect();
+  techCtx.clearRect(0, 0, r.width, r.height);
+  const lines = technicalLines(sim);
+  techCtx.font = '12px ui-monospace, Consolas, monospace';
+  const w = Math.max(...lines.map(l => techCtx.measureText(l).width)) + 20;
+  techCtx.fillStyle = 'rgba(4,8,12,0.62)'; techCtx.fillRect(14, 14, w, lines.length * 16 + 12);
+  techCtx.fillStyle = '#c9d6e6';
+  lines.forEach((l, i) => techCtx.fillText(l, 24, 32 + i * 16));
 }
 requestAnimationFrame(loop);
