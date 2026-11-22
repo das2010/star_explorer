@@ -95,3 +95,13 @@ test('Actitud: mantener orientación varias horas no agota la hidracina (banda m
   assert.ok(used < 15, `hidracina usada ${used.toFixed(2)} kg`);
   assert.ok(sim.ship.tel.wheelSat < 0.95, 'ruedas no saturadas');
 });
+
+test('Entorno: cerca de Ámbar (luna con océano) el campo magnético inducido se calcula sin fallar', () => {
+  const sim = new Simulation(null, 9);
+  const sys = sim.u.sys('gj784');
+  const a = sys.stateOf('ambar', 0);
+  sim.ship.systemId = 'gj784'; sim.ship.docked = null; sim.ship.radDeployed = true;
+  sim.ship.r = add(a.r, v3(0, 3 * 410e3, 0)); sim.ship.v = { ...a.v };
+  for (let k = 0; k < 20; k++) sim.advance(0.1);
+  assert.ok(Number.isFinite(sim.ship.r.x));
+});

@@ -76,11 +76,12 @@ export function torusDensity(sys: StarSystem, x: Vec3, t: number): { n: number; 
 }
 
 /** Campo magnético (dipolos de planetas) en x. Unidades: T. */
-export function magneticField(sys: StarSystem, x: Vec3, t: number): Vec3 {
+/** onlyId: sólo el dipolo de ese cuerpo (sin respuestas inducidas). */
+export function magneticField(sys: StarSystem, x: Vec3, t: number, onlyId?: string): Vec3 {
   let B = v3();
   for (const b of sys.order) {
     const dip = b.surface.magnetic?.dipole;
-    if (!dip) continue;
+    if (!dip || (onlyId && b.id !== onlyId)) continue;
     const p = sys.posOf(b.id, t);
     const r = sub(x, p);
     const rl = len(r);
@@ -91,6 +92,7 @@ export function magneticField(sys: StarSystem, x: Vec3, t: number): Vec3 {
     const rh = scale(r, 1 / rl);
     B = add(B, scale(sub(scale(rh, 3 * dot(m, rh)), m), 1 / (rl * rl * rl)));
   }
+  if (onlyId) return B;
   // respuesta inducida de lunas con océano: dipolo opuesto a la componente variable del campo
   for (const b of sys.order) {
     const k = b.surface.magnetic?.induced;
@@ -99,8 +101,9 @@ export function magneticField(sys: StarSystem, x: Vec3, t: number): Vec3 {
     const r = sub(x, p);
     const rl = len(r);
     if (rl > 12 * b.radius || rl < b.radius) continue;
-    const Bp = magneticField({ ...sys, order: sys.order.filter(o => o.id === b.parent) } as StarSystem, p, t);
-    const Bavg = magneticField({ ...sys, order: sys.order.filter(o => o.id === b.parent) } as StarSystem, p, t - 6.35 * 3600);
+    // (antes se copiaba el sistema con { ...sys }, que pierde los métodos de la clase: fallaba a < 12 radios de la luna)
+    const Bp = magneticField(sys, p, t, b.parent);
+    const Bavg = magneticField(sys, p, t - 6.35 * 3600, b.parent);
     const Bvar = scale(sub(Bp, Bavg), 0.5);
     const mInd = scale(Bvar, -k * 0.5 * Math.pow(b.radius, 3));
     const rh = scale(r, 1 / rl);

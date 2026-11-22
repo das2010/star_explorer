@@ -338,6 +338,28 @@ La estación se construye en su propio marco: +Z es el eje del puerto, hacia el 
 * **Rendimiento:** la geometría estática se fusiona por material, así que toda la estación cuesta ≈ 47 llamadas de dibujo.
 * **Reflejos y sombras:** usa el mismo mapa de entorno que la nave. Proyecta sombra sobre la nave acoplada, y la sombra del sol cubre hasta ±70 m cuando la cámara se aleja.
 
+### 10.2d Planetas y lunas (`planets.ts`)
+
+La superficie se calcula por píxel en la GPU con ruido 3D sobre la esfera: tiene detalle a cualquier distancia (también con el telescopio) y no usa texturas ni CPU.
+
+* **Rocosos (Ascua, Ceniza, Tizón):**
+  * regiones claras y oscuras de gran escala y relieve fractal;
+  * cráteres en tres escalas con distribución realista (pocos grandes, muchos chicos), erosionados según su edad y con eyecta clara sólo en los jóvenes;
+  * el relieve se ilumina con la derivada en pantalla de la altura, sin mapa de normales;
+  * Ceniza agrega casquetes polares de CO₂ y la bruma de su atmósfera fina en el limbo.
+* **Helados:**
+  * **Ámbar:** hielo brillante con *lineae* (arcos largos que cruzan el globo, con su halo), terreno caótico y rayas de tigre en el polo sur, donde está el penacho.
+  * **Plomo:** hielo sucio con tolinas, cráteres y eyecta.
+* **Gaseosos (Bruma, Cierzo):**
+  * bandas zonales con bordes ondulados por la turbulencia y vetas estiradas en longitud;
+  * vientos que arrastran cada latitud a distinta velocidad y tormentas ovaladas con remolino;
+  * limbo oscurecido y terminador suave;
+  * capa de atmósfera con dispersión en el borde y hacia adelante a contraluz.
+* **Luz y orientación:**
+  * cada cuerpo se ilumina desde *su* dirección a la estrella, con la irradiancia a su distancia;
+  * las lunas reciben además la luz reflejada por su planeta;
+  * el polo es perpendicular al plano orbital; los que rotan giran con su período y los acoplados por marea muestran siempre la misma cara a su padre.
+
 ### 10.2c Rendimiento del render
 
 * **Fusión de geometría estática por material** (`merge.ts`): exterior de la nave (406 → 51 mallas), cabina (231 → 117: quedan aparte todos los controles, pantallas, lámparas y partes animadas que referencia el modelo) y estación (≈ 47 llamadas).

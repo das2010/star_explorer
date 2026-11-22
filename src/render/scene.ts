@@ -16,6 +16,8 @@ const AMB_DAY = new THREE.Color(0x26303f), AMB_NIGHT = new THREE.Color(0x3a0c08)
 import { ShipEffects } from './effects.ts';
 import { buildShipExterior, GLASS_LAYER } from './exterior.ts';
 import { buildStationModel } from './station.ts';
+import { buildPlanet } from './planets.ts';
+import type { PlanetVisual } from './planets.ts';
 import type { StationModel } from './station.ts';
 import type { ShipExterior } from './exterior.ts';
 
@@ -73,6 +75,8 @@ export class CockpitScene {
   private sunWorld: THREE.Vector3 | null = null;
   /** Modelo de la Estación Umbral (se crea la primera vez que se ve). */
   private station: StationModel | null = null;
+  /** Planetas y lunas procedurales (sombreador por píxel). */
+  private planetVis = new Map<string, PlanetVisual>();
   /** Destello de lente de la cámara externa (fantasmas a lo largo de la línea sol → centro). */
   private flare: { s: THREE.Sprite; t: number; size: number; a: number }[] = [];
   private flareRay = new THREE.Raycaster();
@@ -253,15 +257,16 @@ export class CockpitScene {
     if (o) return o;
     if (b.kind === 'station') { this.station = buildStationModel(); o = this.station.group; o.up.set(0, 0, 1); if (this.envRT) this.station.setEnv(this.envRT.texture, 1); }
     else if (b.kind === 'probe') o = buildProbe();
-    else {
-      const tex = planetTexture(b);
-      const mat = b.kind === 'star'
-        ? new THREE.MeshBasicMaterial({ color: new THREE.Color(...blackbodyRGB(b.teff ?? 5000)) })
-        : new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95, metalness: 0 });
-      o = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 32), mat);
+    else if (b.kind === 'star') {
+      o = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 32), new THREE.MeshBasicMaterial({ color: new THREE.Color(...blackbodyRGB(b.teff ?? 5000)) }));
+    } else {
+      const pv = buildPlanet(b);
+      this.planetVis.set(b.id, pv);
+      o = pv.mesh;
       if (b.id === 'ambar') {
+        // penacho del polo sur (−Y del cuerpo): cono con el vértice en la superficie
         this.plume = new THREE.Mesh(new THREE.ConeGeometry(0.55, 1.1, 24, 1, true), new THREE.MeshBasicMaterial({ color: 0xbfe6ff, transparent: true, opacity: 0.0, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }));
-        this.plume.position.set(0, 0, -1.45); this.plume.rotation.x = -Math.PI / 2;
+        this.plume.position.set(0, -1.55, 0);
         o.add(this.plume);
       }
     }
@@ -394,9 +399,33 @@ export class CockpitScene {
       const k = this.sizeScale(d);
       if (b.kind === 'station' || b.kind === 'probe') o.scale.setScalar(Math.max(1, k));
       else o.scale.setScalar(Math.max(b.radius * k, (d * k) * 0.0015 / pxPerRad * 2));
-      if (b.kind !== 'star' && b.kind !== 'station' && b.kind !== 'probe') {
-        // marea: rotación sincrónica aproximada (cara hacia el padre)
-        if (b.parent) { const pp = sys.posOf(b.parent, ret.tEmit); const dirP = norm(sub(pp, ret.r)); o.lookAt(o.position.x + dirP.x, o.position.y + dirP.y, o.position.z + dirP.z); o.rotateX(Math.PI / 2); }
+      const pv = this.planetVis.get(b.id);
+      if (pv && b.parent) {
+        // orientación: polo (+Y) perpendicular al plano orbital, meridiano 0 (+X) hacia el padre en los acoplados por
+        // marea; los que rotan giran con su período (las bandas de los gaseosos se ven pasar)
+        const pp = sys.posOf(b.parent, ret.tEmit); const dirP = norm(sub(pp, ret.r));
+        const Y = new THREE.Vector3(0, 0, 1);
+        const X = new THREE.Vector3(dirP.x, dirP.y, 0); if (X.lengthSq() < 1e-8) X.set(1, 0, 0); X.normalize();
+        const rp = b.surface.rotationPeriod;
+        if (rp && !b.surface.tidallyLocked) X.applyAxisAngle(Y, ((t / rp) % 1) * Math.PI * 2);
+        const Zb = new THREE.Vector3().crossVectors(X, Y);
+        o.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(X, Y, Zb));
+        // luz: dirección real del cuerpo a su estrella, con la irradiancia a SU distancia (no a la de la nave)
+        const sunFromB = norm(sub(starPos, ret.r));
+        const dB = len(sub(starPos, ret.r));
+        const kI = Math.min(3, Math.max(0.25, (dStar / dB) ** 2));
+        const sunCol = this.sunLight.color.clone().multiplyScalar((1.2 + lumFactor) * kI);
+        // lunas: luz reflejada por el planeta padre (albedo × ángulo sólido × fase)
+        let fillDir: THREE.Vector3 | undefined, fillCol: THREE.Color | undefined;
+        const par = sys.byId.get(b.parent);
+        if (par && par.kind !== 'star') {
+          const dp = len(sub(pp, ret.r));
+          const sunFromP = norm(sub(starPos, pp));
+          const phaseP = Math.max(0, (1 - (dirP.x * sunFromP.x + dirP.y * sunFromP.y + dirP.z * sunFromP.z)) / 2);
+          fillDir = new THREE.Vector3(dirP.x, dirP.y, dirP.z);
+          fillCol = sunCol.clone().multiplyScalar(Math.min(0.4, par.surface.albedo * (par.radius / dp) ** 2 * phaseP * 4));
+        }
+        pv.update(new THREE.Vector3(sunFromB.x, sunFromB.y, sunFromB.z), sunCol, t, fillDir, fillCol);
       }
       if (b.kind === 'station' && this.station) {
         // +Z del modelo = eje del puerto; el balanceo usa el mismo "arriba" (Z del mundo) que la nave acoplada
@@ -651,33 +680,6 @@ function glowTexture(): THREE.Texture {
   gr.addColorStop(0.25, 'rgba(255,255,255,0.18)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
   x.fillStyle = gr; x.fillRect(0, 0, 128, 128);
   return new THREE.CanvasTexture(c);
-}
-
-function planetTexture(b: BodyDef): THREE.Texture {
-  const W = 512, H = 256;
-  const c = document.createElement('canvas'); c.width = W; c.height = H;
-  const x = c.getContext('2d')!;
-  const rng = new Rng(hashSeed(b.id));
-  const img = x.createImageData(W, H);
-  const gas = b.mass > 5e25;
-  const icy = b.surface.composition.some(s => s.includes('hielo'));
-  const base: [number, number, number] = gas ? [200, 178, 140] : icy ? [215, 222, 230] : b.surface.albedo < 0.2 ? [90, 80, 72] : [170, 120, 90];
-  if (b.id === 'cierzo') base.splice(0, 3, 190, 196, 205);
-  const noise = makeNoise(rng);
-  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
-    const lat = (j / H - 0.5) * Math.PI, lon = (i / W) * Math.PI * 2;
-    const px = Math.cos(lat) * Math.cos(lon), py = Math.cos(lat) * Math.sin(lon), pz = Math.sin(lat);
-    let v: number;
-    if (gas) v = 0.75 + 0.18 * Math.sin(lat * 14 + noise(px * 2, py * 2, pz * 6) * 2.5) + 0.07 * noise(px * 8, py * 8, pz * 20);
-    else v = 0.7 + 0.25 * noise(px * 3, py * 3, pz * 3) + 0.12 * noise(px * 12, py * 12, pz * 12);
-    if (b.id === 'ambar' && lat > 1.05) v = 0.95 - 0.25 * Math.abs(Math.sin(lon * 4 + lat * 9)); // fracturas polares (polo sur en +lat de la textura)
-    const k = (j * W + i) * 4;
-    img.data[k] = Math.min(255, base[0] * v); img.data[k + 1] = Math.min(255, base[1] * v); img.data[k + 2] = Math.min(255, base[2] * v); img.data[k + 3] = 255;
-  }
-  x.putImageData(img, 0, 0);
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  return t;
 }
 
 function makeNoise(rng: Rng) {
