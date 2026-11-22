@@ -99,6 +99,8 @@ export class Cockpit {
     switch (act) {
       case 'point': return sim.ap.point === v;
       case 'trans': return sim.ap.trans === v;
+      case 'ai': return sim.ai.active;
+      case 'tgt': return !!sim.targetId;
       case 'warp': return v === '0' ? sim.warpIdx === 0 : v === '1' ? sim.warpIdx > 0 : false;
       case 'fix': return sim.kb.ship.sigR < 100;
       case 'undock': return !!s.docked;
@@ -118,6 +120,8 @@ export class Cockpit {
       case 'form': return sim.warp.phase === 'forming' || (warpReadiness(sim).every(r => r.ok) && sim.warp.phase === 'idle');
       case 'abort': return sim.warp.phase === 'transit';
       case 'trans': return !!sim.targetId;
+      case 'ai': return sim.ai.active || !!sim.targetId;
+      case 'tgt': return sim.ship.systemId !== 'transito';
     }
     return true;
   }

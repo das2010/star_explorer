@@ -29,6 +29,9 @@ import type { ScienceBoard } from '../science/science.ts';
 import { newScienceBoard, onAmbarThermal, onAmbarSpectrum, onAmbarOrbit, onProbeSample, onInduced, onPetrelData } from '../science/science.ts';
 import type { MissionState } from '../mission/mission.ts';
 import { newMission, updateMission } from '../mission/mission.ts';
+import type { AiPilotState } from './aipilot.ts';
+import { newAiPilot, tickAi, disengageAi } from './aipilot.ts';
+import type { Track } from '../nav/knowledge.ts';
 
 export type LogLevel = 'info' | 'aviso' | 'alarma' | 'ciencia' | 'mision' | 'asistente';
 export interface LogEntry { t: number; level: LogLevel; text: string }
@@ -63,6 +66,8 @@ export class Simulation {
   log: LogEntry[] = [];
   pilot: Controls = zeroControls();
   targetId: string | null = 'umbral';
+  /** Piloto IA (orden de alto nivel sobre el objetivo). */
+  ai: AiPilotState = newAiPilot();
   refId: string | null = null;          // referencia elegida para velocidades (null = automática)
   settings: SimSettings = { assisted: true };
   flags: Record<string, boolean | number | string> = {};
@@ -242,8 +247,15 @@ export class Simulation {
 
   private substepMax(): number {
     const w = this.warpLevel;
-    const active = this.pilot.throttle > 0 || len(this.pilot.trans) > 0.01 || this.ap.burn?.active || this.ap.trans !== 'off' || this.warp.phase === 'forming';
+    // un encendido armado para dentro de mucho no frena la aceleración temporal: los subpasos se acortan al acercarse
+    const burnNear = !!this.ap.burn?.active && this.t > this.ap.burn.tStart - 300;
+    const active = this.pilot.throttle > 0 || len(this.pilot.trans) > 0.01 || burnNear || this.ap.trans !== 'off' || this.warp.phase === 'forming';
     if (active || w <= 10) return Math.min(0.1 * Math.max(1, w / 2), 0.25);
+    if (this.ap.burn?.active) return Math.max(0.25, Math.min(this.coastStep(w), this.ap.burn.tStart - 300 - this.t));
+    return this.coastStep(w);
+  }
+
+  private coastStep(w: number): number {
     if (w <= 100) return 1;
     if (w <= 1000) return 10;
     if (w <= 10000) return 60;
@@ -253,6 +265,7 @@ export class Simulation {
   private step(h: number) {
     const s = this.ship;
     const t0 = this.t;
+    tickAi(this);
     // maniobras encadenadas (p. ej. el frenado de un encuentro): el asistente las arma 30 min antes
     if (!this.ap.burn?.active && !s.docked && s.systemId !== 'transito') {
       const nx = this.maneuvers.find(m => m.auto && !m.armed && m.t - t0 < 1800);
@@ -440,6 +453,7 @@ export class Simulation {
     const ang = Math.acos(Math.max(-1, Math.min(1, dot(fwd, scale(this.portAxis(this.t), -1))))) / DEG;
     if (d < 4 && rv < 0.35 && ang < 10) {
       this.ship.docked = 'umbral'; this.ap.trans = 'off'; this.flags.dockArmed = false;
+      if (this.ai.active) { this.ai.active = false; this.ai.note = ''; this.ap.point = 'hold'; this.ap.holdQ = null; this.say('asistente', 'Piloto IA: acoplados en Estación Umbral. Mando devuelto al piloto.'); }
       this.say('mision', `Contacto y captura en el puerto de Umbral (${rv.toFixed(2)} m/s, ${ang.toFixed(1)}°).`);
       return true;
     }
@@ -867,6 +881,52 @@ export class Simulation {
     return true;
   }
 
+  // ── Objetivo ─────────────────────────────────────────────────────────────────
+  /** Contactos elegibles como objetivo en el sistema actual (sin la estrella), del más cercano al más lejano (modelo). */
+  targetCandidates(): { tr: Track; d: number }[] {
+    const sid = this.ship.systemId;
+    if (sid === 'transito') return [];
+    const est = this.shipEst();
+    const out: { tr: Track; d: number }[] = [];
+    for (const tr of this.kb.tracks.values()) {
+      if (tr.systemId !== sid || tr.kind === 'star') continue;
+      const p = this.kb.predict(tr.id, this.t);
+      out.push({ tr, d: p ? len(sub(p.r, est.r)) : Infinity });
+    }
+    return out.sort((a, b) => a.d - b.d);
+  }
+
+  /** Estado (marco estimado) del objetivo: medido por el lidar si está en alcance, si no el del modelo. */
+  targetStateEst(id: string): { r: Vec3; v: Vec3 } | null {
+    const sys = this.ship.systemId === 'transito' ? null : this.u.sys(this.ship.systemId);
+    if (sys && this.ship.instruments.lidar && sys.byId.has(id)) {
+      const st = sys.stateOf(id, this.t);
+      if (len(sub(st.r, this.ship.r)) < 5e5) { const est = this.shipEst(); return { r: add(est.r, sub(st.r, this.ship.r)), v: add(est.v, sub(st.v, this.ship.v)) }; }
+    }
+    const p = this.kb.predict(id, this.t);
+    return p ? { r: p.r, v: p.v } : null;
+  }
+
+  setTarget(id: string | null) {
+    if (id === this.targetId) return;
+    this.targetId = id;
+    if (!id) { this.say('info', 'Objetivo liberado.'); return; }
+    const c = this.targetCandidates().find(x => x.tr.id === id);
+    this.say('info', `Objetivo: ${c?.tr.name ?? id}${c && Number.isFinite(c.d) ? ' a ' + fmtKm(c.d) : ''}.`);
+  }
+
+  /** El piloto tomó un mando que contradice al piloto IA: se desconecta sin tocar lo que el piloto acaba de elegir. */
+  manualOverride(why: string) { disengageAi(this, why, true); }
+
+  /** Siguiente (dir = 1) o anterior (−1) contacto por distancia. */
+  cycleTarget(dir: 1 | -1) {
+    const list = this.targetCandidates();
+    if (!list.length) return;
+    const i = list.findIndex(x => x.tr.id === this.targetId);
+    const j = i < 0 ? (dir > 0 ? 0 : list.length - 1) : (i + dir + list.length) % list.length;
+    this.setTarget(list[j].tr.id);
+  }
+
   // ── Pliegue ──────────────────────────────────────────────────────────────────
   armWarp(plan: WarpPlan, predictedExitModel: Vec3, sigma: number) {
     this.warp.plan = plan;
@@ -1108,7 +1168,7 @@ export class Simulation {
     return JSON.stringify({
       v: 1, t: this.t, warpIdx: this.warpIdx, ship: this.ship, warp: this.warp,
       kb: { tracks: kbTracks, starMass: [...this.kb.starMass], ship: this.kb.ship, log: this.kb.log, planeNormal: [...this.kb.planeNormal] },
-      ap: this.ap, rng: this.rng.save(), science: this.science, mission: this.mission, maneuvers: this.maneuvers, maneuverId: this.maneuverId,
+      ap: this.ap, ai: this.ai, rng: this.rng.save(), science: this.science, mission: this.mission, maneuvers: this.maneuvers, maneuverId: this.maneuverId,
       obs: this.obs, probes: this.probes, drone: this.drone, log: this.log, targetId: this.targetId, refId: this.refId, settings: this.settings,
       flags: this.flags, petrelRecovered: this.petrelRecovered, dopriH: this.dopriH, lastRef: this.lastRef, lastIllum: this.lastIllum, lastDustAlarm: this.lastDustAlarm, lastTension: this.lastTension,
     }, (_k, v) => (v === Infinity ? 'Infinity' : v === -Infinity ? '-Infinity' : v));
@@ -1118,7 +1178,7 @@ export class Simulation {
     const d = JSON.parse(json, (_k, v) => (v === 'Infinity' ? Infinity : v === '-Infinity' ? -Infinity : v));
     const sim = new Simulation(catalog);
     sim.log = [];
-    sim.t = d.t; sim.warpIdx = d.warpIdx; sim.ship = d.ship; sim.warp = d.warp; sim.ap = d.ap;
+    sim.t = d.t; sim.warpIdx = d.warpIdx; sim.ship = d.ship; sim.warp = d.warp; sim.ap = d.ap; sim.ai = d.ai ?? newAiPilot();
     sim.rng.load(d.rng); sim.science = d.science; sim.mission = d.mission; sim.maneuvers = d.maneuvers; sim.maneuverId = d.maneuverId;
     sim.obs = d.obs; sim.probes = d.probes; sim.drone = d.drone; sim.log = d.log; sim.targetId = d.targetId; sim.refId = d.refId; sim.settings = d.settings;
     sim.flags = d.flags; sim.petrelRecovered = d.petrelRecovered; sim.dopriH = d.dopriH; sim.lastRef = d.lastRef; sim.lastIllum = d.lastIllum; sim.lastDustAlarm = d.lastDustAlarm; sim.lastTension = d.lastTension;

@@ -1,5 +1,6 @@
 // Instrumentos de la cabina dibujados en texturas dinámicas. Leen sólo el MODELO (base de conocimiento),
 // la telemetría propia y el estado de los asistentes: nunca la verdad del universo.
+import { PHASE_LABEL } from '../../sim/aipilot.ts';
 import type { Simulation } from '../../sim/simulation.ts';
 import { fmtKm, WARP_LEVELS } from '../../sim/simulation.ts';
 import type { Screen } from './model.ts';
@@ -81,7 +82,7 @@ export function drawTarget(scr: Screen, sim: Simulation) {
   const nav = sim.navCtx;
   if (!tr || !nav?.target || s.systemId === 'transito') {
     txt(x, s.systemId === 'transito' ? 'EN TRÁNSITO' : 'SIN OBJETIVO', W / 2, H * 0.52, H * 0.13, COL.amber, 'center', SANS, 600);
-    txt(x, 'Elegilo en la consola NAV  [1]', W / 2, H * 0.68, H * 0.075, COL.grey, 'center', SANS);
+    txt(x, s.systemId === 'transito' ? '' : 'Tab o clic sobre él en el cielo', W / 2, H * 0.68, H * 0.075, COL.grey, 'center', SANS);
     return;
   }
   const t = nav.target;
@@ -108,7 +109,9 @@ export function drawTarget(scr: Screen, sim: Simulation) {
   let state = '', stCol = COL.amber;
   const burn = sim.ap.burn;
   const pending = sim.maneuvers.find(m => m.t > sim.t && (!m.armed || burn?.active));
-  if (sim.ap.trans === 'approach' || sim.ap.trans === 'station') {
+  if (sim.ai.active) {
+    state = 'IA · ' + PHASE_LABEL[sim.ai.phase]; stCol = COL.cyan;
+  } else if (sim.ap.trans === 'approach' || sim.ap.trans === 'station') {
     const ph = sim.ap.status.split('· ')[1]?.split(':')[0] ?? 'Aproximación';
     state = ph.toUpperCase(); stCol = COL.cyan;
   } else if (burn?.active) {
@@ -367,6 +370,7 @@ export function drawStrip(scr: Screen, sim: Simulation) {
   const ap = sim.ap;
   const ptLabel: Record<string, string> = { off: 'MANUAL', hold: 'MANTENER', killrot: 'ANULAR ROT', prograde: 'PRÓGRADO', retrograde: 'RETRÓGRADO', normal: 'NORMAL', antinormal: 'ANTINORMAL', radialout: 'RADIAL +', radialin: 'RADIAL −', target: 'OBJETIVO', antitarget: 'OPUESTO OBJ', node: 'NODO', custom: 'DIRECCIÓN' };
   let asst = ptLabel[ap.point] ?? ap.point.toUpperCase();
+  if (sim.ai.active) asst = 'IA ' + PHASE_LABEL[sim.ai.phase];
   if (ap.trans !== 'off') asst += ` · ${ap.trans === 'approach' ? 'APROX' : ap.trans === 'matchvel' ? 'IGUALAR' : 'ESTACIÓN'}`;
   if (ap.burn?.active) asst += sim.t < ap.burn.tStart ? ` · ENC. ${fmtDuration(ap.burn.tStart - sim.t)}` : ` · Δv ${fmt(len(ap.burn.dvRemaining), 1)}`;
   x.font = `600 ${Math.round(fs * 0.8)}px ${SANS}`;

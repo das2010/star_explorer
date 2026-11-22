@@ -150,17 +150,19 @@ window.addEventListener('keydown', e => {
     case 'Comma': sim.setWarp(sim.warpIdx - 1); cockpit.flashKey('warp', '-1', performance.now() / 1000); return;
     case 'Period': sim.setWarp(sim.warpIdx + 1); cockpit.flashKey('warp', '1', performance.now() / 1000); return;
     case 'Slash': sim.setWarp(0); cockpit.flashKey('warp', '0', performance.now() / 1000); return;
+    case 'Tab': e.preventDefault(); if (!e.repeat) { panels.runAction('tgt', '1'); cockpit.flashKey('tgt', '1', performance.now() / 1000); } return;
   }
   // mandos de vuelo: bloqueados mientras se opera una consola (sin maniobras accidentales)
   if (flightLocked()) return;
   keys.add(e.code);
   switch (e.code) {
-    case 'KeyZ': sim.pilot.throttle = 1; break;
-    case 'KeyX': sim.pilot.throttle = 0; if (sim.ap.burn) sim.ap.burn.active = false; break;
-    case 'KeyT': sim.ap.point = 'hold'; sim.ap.holdQ = null; cockpit.flashKey('point', 'hold', performance.now() / 1000); break;
-    case 'KeyR': sim.ap.point = 'killrot'; cockpit.flashKey('point', 'killrot', performance.now() / 1000); break;
-    case 'KeyB': sim.ap.point = 'prograde'; cockpit.flashKey('point', 'prograde', performance.now() / 1000); break;
-    case 'KeyG': sim.ap.point = 'retrograde'; cockpit.flashKey('point', 'retrograde', performance.now() / 1000); break;
+    case 'KeyZ': sim.manualOverride('empuje manual.'); sim.pilot.throttle = 1; break;
+    case 'KeyX': sim.manualOverride('corte de empuje.'); sim.pilot.throttle = 0; if (sim.ap.burn) sim.ap.burn.active = false; break;
+    case 'KeyY': if (!e.repeat) { panels.runAction('ai', 'toggle'); cockpit.flashKey('ai', 'toggle', performance.now() / 1000); } break;
+    case 'KeyT': sim.manualOverride('orden de actitud manual.'); sim.ap.point = 'hold'; sim.ap.holdQ = null; cockpit.flashKey('point', 'hold', performance.now() / 1000); break;
+    case 'KeyR': sim.manualOverride('orden de actitud manual.'); sim.ap.point = 'killrot'; cockpit.flashKey('point', 'killrot', performance.now() / 1000); break;
+    case 'KeyB': sim.manualOverride('orden de actitud manual.'); sim.ap.point = 'prograde'; cockpit.flashKey('point', 'prograde', performance.now() / 1000); break;
+    case 'KeyG': sim.manualOverride('orden de actitud manual.'); sim.ap.point = 'retrograde'; cockpit.flashKey('point', 'retrograde', performance.now() / 1000); break;
   }
   if (['Space', 'ArrowUp', 'ArrowDown', 'Tab'].includes(e.code)) e.preventDefault();
 });
@@ -180,6 +182,8 @@ function readPilot(dt: number) {
   p.trans = v3(k('KeyH') - k('KeyN'), k('KeyJ') - k('KeyL'), k('KeyI') - k('KeyK'));
   if (keys.has('ShiftLeft') || keys.has('ShiftRight')) p.throttle = Math.min(1, p.throttle + dt * 0.5);
   if (keys.has('ControlLeft') || keys.has('ControlRight')) p.throttle = Math.max(0, p.throttle - dt * 0.5);
+  // empuje a mano durante un encuentro del piloto IA: el piloto toma el mando
+  if (p.throttle > 0 && sim.ai.active && sim.ai.goal === 'goto') sim.manualOverride('empuje manual.');
 }
 
 // ── ratón: mirar (botón derecho / vista libre), operar controles (izquierdo) ──
@@ -237,6 +241,13 @@ function clickAction(clientX: number, clientY: number): (() => void) | null {
     panels.runAction(ctl.act, ctl.v);
   };
 }
+/** Clic sobre el cielo (sin control debajo): el contacto más cercano al puntero pasa a ser el objetivo. */
+function skyPick(clientX: number, clientY: number) {
+  const r = glCanvas.getBoundingClientRect();
+  if (scene.external && scene.pickShip(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1)) return; // clic sobre la nave
+  const id = scene.pickContact(sim, clientX - r.left, clientY - r.top, r.width, r.height);
+  if (id && id !== sim.targetId) { panels.runAction('tgt', id); audio.touch({ x: 0.3, y: 0, z: -0.3 }); }
+}
 function beginPress(e: PointerEvent, act: (() => void) | null) {
   press = { x: e.clientX, y: e.clientY, act, dragged: false };
   lx = e.clientX; ly = e.clientY;
@@ -246,6 +257,7 @@ glCanvas.addEventListener('contextmenu', e => e.preventDefault());
 glCanvas.addEventListener('pointerdown', e => {
   audio.start();
   if (!started) return;
+  if (scene.external && e.button === 0) { beginPress(e, null); return; } // arrastre: orbitar; clic: elegir objetivo
   if (scene.external || e.button === 2 || document.pointerLockElement) { looking = true; lx = e.clientX; ly = e.clientY; view.classList.add('looking'); return; }
   if (e.button !== 0) return;
   const ud = controlOf(pick(e.clientX, e.clientY));
@@ -257,7 +269,7 @@ glCanvas.addEventListener('pointerdown', e => {
 // consola en reposo: un clic la abre; un arrastre que empieza sobre ella mueve la cabeza
 consoles.onPress = (id, e) => beginPress(e, () => focusConsole(id));
 window.addEventListener('pointerup', () => {
-  if (press && !press.dragged && press.act) press.act();
+  if (press && !press.dragged) { if (press.act) press.act(); else skyPick(press.x, press.y); }
   // parasol: un clic sin arrastre lo sube o lo baja del todo
   if (visorDrag && !visorDrag.moved) cockpit.visorTarget = cockpit.visorTarget > 0.5 ? 0 : 1;
   visorDrag = null;
@@ -344,7 +356,7 @@ intro.innerHTML = `<div class="card">
   <h1>STAR - EXPLORER</h1><h2>EXPEDICIÓN GOLONDRINA · HR 7703 → GJ 784</h2>
   <p>Hace tres años y dos meses la sonda automática <b>Petrel</b> llegó a GJ 784, una enana roja a 3,22 años luz de la estación Umbral. Su último mensaje —que tardó todo ese tiempo en llegar— hablaba de un gigante gaseoso, dos lunas y <i>calor inexplicable</i> en una de ellas. Después, silencio.</p>
   <p>La <b>Golondrina</b> puede cruzar esa distancia en tres días. Lo que sabés de tu destino, no: es luz vieja, un catálogo y un mensaje de hace años. El motor de pliegue sólo une puntos de igual potencial gravitatorio y conserva tu velocidad relativa; todo lo demás es física.</p>
-  <div class="keys"><b>W/S A/D Q/E</b> rotar · <b>H/N J/L I/K</b> trasladar (RCS)<br><b>Shift/Ctrl</b> acelerador · <b>Z/X</b> máximo/corte<br><b>T</b> mantener actitud · <b>R</b> anular rotación<br><b>, . /</b> aceleración temporal<br><b>Arrastrar</b> con el ratón: mirar · <b>rueda</b>: inclinarse · <b>Esc</b> al frente<br><b>1–4</b> consolas: navegación, sistemas, ciencia, bitácora<br><b>Clic</b> en teclas, pulsadores y pantallas · <b>C</b> vista libre · <b>V</b> exterior · <b>M</b> modo técnico</div>
+  <div class="keys"><b>W/S A/D Q/E</b> rotar · <b>H/N J/L I/K</b> trasladar (RCS)<br><b>Shift/Ctrl</b> acelerador · <b>Z/X</b> máximo/corte<br><b>T</b> mantener actitud · <b>R</b> anular rotación<br><b>Tab</b> o clic en el cielo: objetivo · <b>Y</b> piloto IA<br><b>, . /</b> aceleración temporal<br><b>Arrastrar</b> con el ratón: mirar · <b>rueda</b>: inclinarse · <b>Esc</b> al frente<br><b>1–4</b> consolas: navegación, sistemas, ciencia, bitácora<br><b>Clic</b> en teclas, pulsadores y pantallas · <b>C</b> vista libre · <b>V</b> exterior · <b>M</b> modo técnico</div>
   <p class="note">Estrellas: catálogo real (SIMBAD vía Imperial). Planetas, lunas, estación y sonda: generados para esta misión. El motor de pliegue es ficción; sus reglas están en docs/DESIGN.md.</p>
   <div class="row"><button class="big on" id="start-a">Tomar el mando — modo Asistido</button><button class="big" id="start-e">Modo Experto</button></div></div>`;
 const begin = (assisted: boolean) => {

@@ -104,6 +104,7 @@ export class CockpitScene {
     this.exterior = buildShipExterior();
     this.shipMesh = this.exterior.group;
     this.scene.add(this.shipMesh);
+    this.scene.add(this.exterior.jets);
   }
 
   resize(w: number, h: number) {
@@ -114,6 +115,30 @@ export class CockpitScene {
     this.baseFov = Math.min(110, Math.max(40, Math.min(88, Math.max(66, 2 * Math.atan(Math.tan(32 * Math.PI / 180) / (w / h)) * 180 / Math.PI)) * this.fovScale));
     if (wasBase) this.fovDeg = this.baseFov;
     this.camera.updateProjectionMatrix();
+  }
+
+  /**
+   * Contacto del modelo más cercano a un punto de la pantalla (px desde la esquina del lienzo), a menos de ~30 px.
+   * Sirve para elegir el objetivo con un clic sobre el cielo (cabina o vista externa).
+   */
+  pickContact(sim: Simulation, px: number, py: number, w: number, h: number): string | null {
+    const est = sim.shipEst();
+    const fwd = new THREE.Vector3();
+    this.camera.getWorldDirection(fwd);
+    const pr = new THREE.Vector3();
+    let best: string | null = null, bestD = 30;
+    for (const { tr } of sim.targetCandidates()) {
+      const p = tr.id === sim.targetId && sim.navCtx?.target ? null : sim.kb.predict(tr.id, sim.t);
+      const rel = p ? sub(p.r, est.r) : sim.navCtx?.target?.rRel;
+      if (!rel || len(rel) < 1) continue;
+      const d = norm(rel);
+      if (d.x * fwd.x + d.y * fwd.y + d.z * fwd.z < 0.05) continue;
+      pr.set(this.camera.position.x + d.x * 1000, this.camera.position.y + d.y * 1000, this.camera.position.z + d.z * 1000).project(this.camera);
+      const sx = (pr.x + 1) * 0.5 * w, sy = (1 - pr.y) * 0.5 * h;
+      const dist = Math.hypot(sx - px, sy - py);
+      if (dist < bestD) { bestD = dist; best = tr.id; }
+    }
+    return best;
   }
 
   /** Doble clic en la vista externa: el punto de la nave bajo el puntero (marco propio) o null. */
@@ -234,6 +259,7 @@ export class CockpitScene {
     const shipQ = new THREE.Quaternion(s.q.x, s.q.y, s.q.z, s.q.w);
     this.shipMesh.quaternion.copy(shipQ);
     this.shipMesh.visible = this.external;
+    this.exterior.jets.quaternion.copy(shipQ);
     // la cabina va montada en la nave: punto de diseño de los ojos en la proa
     const eye = qRotate(s.q, v3(SHIP.length / 2 - 2, 0, 1.5));
     const rig = this.cockpit.rig;
@@ -269,6 +295,7 @@ export class CockpitScene {
     if (Math.abs(this.camera.fov - fovNow) > 0.01) { this.camera.fov = fovNow; this.camera.updateProjectionMatrix(); }
     // exterior de la nave: radiadores, anillo, tobera y pluma, antena, luces (sólo se ve en la vista externa)
     if (this.external) this.exterior.update(sim, Math.min(0.1, dtReal), performance.now() / 1000);
+    this.exterior.updateJets(sim, Math.min(0.1, dtReal), performance.now() / 1000);
 
     for (const o of this.bodies.values()) o.visible = false;
     this.starGlow.visible = false;

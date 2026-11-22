@@ -301,13 +301,37 @@ El exterior de la *Golondrina* sigue la especificación de `config.ts` y coincid
   * **Radiadores:** 2 alas × 2 segmentos de 2,8 × 9,8 m (110 m²) que se despliegan en acordeón siguiendo el estado real.
   * **Anillo:** brilla en la costura interior y el halo durante la formación y el tránsito.
   * **Tobera:** se calienta en degradé, de la garganta a la salida, al rojo y naranja, y se enfría despacio después de apagar.
-  * **Pluma de hidrógeno:** casi invisible, con diamantes de choque tenues.
+  * **Pluma de hidrógeno:** visible a propósito. Una pluma real de NTR es casi transparente, pero acá se muestra para leer el empuje. Tiene un resplandor blanco en la boca, un disco de Mach, diamantes de choque que se apagan aguas abajo y un largo que crece con el empuje. Una luz azulada baña la celosía y los radiadores mientras el motor está encendido.
   * **Antena de alta ganancia:** sobre un cardán, apunta a Umbral, o al sistema de origen fuera de él.
   * **Luces:** de navegación (roja a babor, verde a estribor), estroboscópicas blancas y de acople.
-* **RCS:** 16 toberas en 8 cuádruples (4 a proa, junto a la cabina, y 4 en la celosía). Las bocanadas visibles (`effects.ts`) salen de las toberas de proa.
+* **RCS:** 8 bloques de toberas (4 a proa, junto a la cabina, y 4 en la celosía). Cada boca tiene su chorro: un cono aditivo con un núcleo caliente que parpadea. Se encienden con la misma asignación que haría el controlador: dispara la tobera cuyo empuje va a favor de la fuerza pedida, o cuyo par va a favor del par pedido, según la fuerza y el par reales del RCS en cada cuadro. Encienden en ~25 ms y se apagan con una cola breve. Los chorros van en un grupo aparte, así que también se ven desde la cabina: al frenar, adelante; en traslación lateral, por las ventanas de ese lado. Las bocanadas de gas (`effects.ts`) los acompañan. Al girar con los CMG el RCS no dispara (salvo giros fuertes o desaturación), así que tampoco hay chorros.
 * **Instrumentos fijos al casco** bajo la proa (cámara, IR, espectrómetro, lidar), radar en la panza, rastreadores estelares, mástil del magnetómetro, detector de partículas y antenas de baja ganancia.
 * **Luz:** en la vista externa el mapa de sombras del sol cubre toda la nave (±24 m), así que radiadores, anillo y antena dan sombra sobre el casco. La cara no iluminada queda casi negra, como en el espacio.
 * **Cámara externa:** órbita suave con un lente de 42°, rueda para la distancia (desde 9 m) y doble clic sobre una parte para orbitar alrededor de ella. Esc vuelve a la vista completa.
+
+### 10.3 Objetivo y piloto IA (`sim/aipilot.ts`)
+
+**Elegir el objetivo.** Tab recorre los contactos del sistema del más cercano al más lejano; un clic sobre un contacto en el cielo lo elige, en la cabina o en la vista exterior (el contacto más cercano al puntero, a menos de 30 px). La consola NAV tiene la lista con tipo, estado y distancia. En modo normal el HUD muestra todos los contactos como rombos tenues con su nombre; el modo técnico agrega incertidumbre y antigüedad.
+
+**Piloto IA.** Recibe una orden de alto nivel sobre el objetivo y la cumple encadenando los asistentes que ya tiene la nave. No hace trampa: decide con la navegación estimada (el modelo, o el lidar en alcance), usa los mismos actuadores y paga hidracina y LH₂.
+
+* **Orientar** (cualquier objetivo): gira la proa hacia él con los CMG y lo sigue.
+* **Ir al objetivo** (estación o sonda con órbita conocida): una máquina de fases.
+  * **Planificar.** Lejos (> 150 km), encuentro de dos encendidos (Lambert sobre el modelo).
+  * **Transferencia.** La proa sigue al objetivo y pasa al vector de maniobra 25 min antes de cada encendido. Hace hasta dos correcciones a mitad de camino: rehace el arco con la misma llegada, apuntando a un punto de espera fuera del objetivo.
+  * **Igualar.** Por encima de 2 m/s anula la velocidad relativa con el motor principal.
+  * **Acercamiento.** Saltos cortos con Clohessy-Wiltshire desde el estado relativo medido, con un tramo de como mucho ~1/3 de órbita. A pocos km Lambert queda casi degenerado y el error de las efemérides pesa más que el arco. El punto de espera es 1,2 km sobre el eje cenital del puerto o 300 m detrás de la sonda, en su órbita (barra V). Hace una corrección a mitad del salto, porque el motor enciende con ~5° de tolerancia de apuntado. Al llegar, la proa se adelanta contra la velocidad relativa y el frenado queda centrado.
+  * **Aproximación final.** Con RCS y lidar: el corredor del puerto hasta el acople, o la estación a 30 m de la sonda.
+* **Mando del piloto.**
+  * Cualquier orden manual de actitud, traslación, empuje o maniobra desconecta al piloto IA.
+  * Rotar con los mandos sólo interviene mientras se mueven.
+  * Cambiar de objetivo rehace la orden con el nuevo.
+  * Si el objetivo es un planeta o una luna, «Ir» cae a «Orientar» y lo explica: la inserción en órbita sigue siendo una decisión del piloto en NAV.
+* **Tiempo.** Un encendido armado para dentro de horas ya no frena la aceleración temporal. Los subpasos se acortan sólo en los últimos 5 min antes de encender.
+* **Verificado** (`tests/aipilot.test.ts`):
+  * Desde 3 km, acopla.
+  * Desde 40 km con 15 m/s, iguala con el motor, salta y acopla en ≈ 2 h.
+  * Desde 600 km hace el ciclo completo: espera de 16 h, transferencia de 15 h, una corrección, frenado a 17 km, salto CW y acople en ≈ 33 h, con ≈ 25 m/s de Δv.
 
 ## 12. Accesibilidad y niveles
 

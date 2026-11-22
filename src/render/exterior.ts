@@ -222,7 +222,10 @@ function decalStrip(x0: number, x1: number, s: number, r: number, span: number, 
 
 export interface ShipExterior {
   group: THREE.Group;
+  /** Chorros del RCS (grupo propio: se dibujan en las dos vistas). */
+  jets: THREE.Group;
   update(sim: Simulation, dt: number, now: number): void;
+  updateJets(sim: Simulation, dt: number, now: number): void;
 }
 
 export function buildShipExterior(): ShipExterior {
@@ -395,18 +398,33 @@ export function buildShipExterior(): ShipExterior {
     fragmentShader: `uniform float uT; uniform float uTime; varying vec2 vUv; varying float vFacing;
       void main(){
         float along = vUv.y;                       // 0 junto a la tobera, 1 al final
-        float fade = exp(-along * 2.6) * smoothstep(0.0, 0.04, along);
-        float diamonds = 0.55 + 0.45 * pow(abs(sin(along * 26.0)), 6.0) * exp(-along * 4.0);
-        vec3 col = mix(vec3(0.75, 0.82, 1.0), vec3(0.45, 0.4, 1.0), along);
-        float a = uT * fade * diamonds * 0.11 * pow(vFacing, 2.5);   // el hidrógeno caliente apenas emite: casi invisible
+        float fade = exp(-along * 2.2) * smoothstep(0.0, 0.03, along);
+        // diamantes de choque: nudos brillantes que se van espaciando y apagando aguas abajo
+        float diamonds = 0.6 + 1.4 * pow(abs(sin(along * 22.0)), 8.0) * exp(-along * 3.0);
+        float flick = 0.93 + 0.07 * sin(uTime * 47.0 + along * 31.0);
+        vec3 col = mix(vec3(0.85, 0.92, 1.0), vec3(0.42, 0.45, 1.0), smoothstep(0.0, 0.7, along));
+        float a = uT * fade * diamonds * flick * 0.85 * pow(vFacing, 1.1);
         gl_FragColor = vec4(col * a, a);
       }`,
   });
   // CylinderGeometry: +Y (radio superior) queda hacia -X con rotation.z = π/2 → extremo lejano
-  const plume = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 1.35, 16, 32, 1, true), plumeMat);
-  plume.rotation.z = Math.PI / 2; plume.position.x = -18.25 - 8; plume.visible = false; g.add(plume);
+  const plume = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 1.35, 24, 32, 1, true), plumeMat);
+  plume.rotation.z = Math.PI / 2; plume.position.x = -18.25 - 12; plume.visible = false; g.add(plume);
   const plumeCore = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 1.1, 6, 24, 1, true), plumeMat.clone());
   plumeCore.rotation.z = Math.PI / 2; plumeCore.position.x = -18.25 - 3; plumeCore.visible = false; g.add(plumeCore);
+  // disco de Mach y resplandor en la boca de la tobera (sprite aditivo) + luz que baña la celosía y los radiadores
+  const glowTex = (() => {
+    const { c, x } = canvas(128, 128);
+    const gr = x.createRadialGradient(64, 64, 0, 64, 64, 64);
+    gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.18, 'rgba(200,220,255,0.75)'); gr.addColorStop(0.5, 'rgba(110,130,255,0.18)'); gr.addColorStop(1, 'rgba(80,90,255,0)');
+    x.fillStyle = gr; x.fillRect(0, 0, 128, 128);
+    return new THREE.CanvasTexture(c);
+  })();
+  const exitGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0 }));
+  exitGlow.position.set(-18.6, 0, 0); exitGlow.scale.set(5, 5, 1); g.add(exitGlow);
+  const machDisk = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0, color: 0xd8e4ff }));
+  machDisk.position.set(-21.4, 0, 0); machDisk.scale.set(2.2, 2.2, 1); g.add(machDisk);
+  const plumeLight = new THREE.PointLight(0xa8c0ff, 0, 40, 1.6); plumeLight.position.set(-19.5, 0, 0); g.add(plumeLight);
 
   // ── 3 · alas de radiadores (2 alas × 2 segmentos, 110 m² de planta), con despliegue real ──
   const panelL = 2.8, panelW = 9.8;     // cuerda (a lo largo de X) × envergadura: 4 × 27,4 m² ≈ 110 m²
@@ -428,6 +446,7 @@ export function buildShipExterior(): ShipExterior {
   let radDeploy = 0;
 
   // ── 6 · RCS: 4 cuádruples a proa (bajo las ventanas laterales y sobre la cabina) y 4 en la celosía ──
+  const rcsNozzles: { p: V; d: V }[] = [];   // marco de la nave: boca de cada tobera y dirección del escape
   const rcsQuad = (p: V, outDir: V) => {
     const q = new THREE.Group(); q.position.copy(p);
     q.quaternion.setFromUnitVectors(V3(0, 0, 1), outDir.clone().normalize());
@@ -436,12 +455,46 @@ export function buildShipExterior(): ShipExterior {
     for (const d of [...dirs, V3(0, 0, 1)]) {
       const n = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.07, 0.12, 12, 1, true), M.darkAlu);
       n.position.copy(d.clone().multiplyScalar(d.z ? 0.15 : 0.19)); n.quaternion.setFromUnitVectors(V3(0, 1, 0), d); q.add(n);
+      const dw = d.clone().applyQuaternion(q.quaternion);
+      rcsNozzles.push({ p: p.clone().add(d.clone().multiplyScalar(d.z ? 0.21 : 0.25).applyQuaternion(q.quaternion)), d: dw });
     }
     add(q);
   };
   rcsQuad(V3(13.7, 1.1, 1.0), V3(0, 1, -0.25)); rcsQuad(V3(13.7, -1.1, 1.0), V3(0, -1, -0.25));
   rcsQuad(V3(12.9, 0, 2.38), V3(0, 0, 1)); rcsQuad(V3(13.6, 0, -1.55), V3(0, 0, -1));
   for (const c of corners) rcsQuad(V3(-11.1, c.y * 1.25, c.z * 1.25), V3(0, c.y, c.z));
+  // chorros del RCS: un cono aditivo por tobera, encendido según la fuerza y el par que piden los mandos.
+  // Van en un grupo aparte (visible también desde la cabina, donde el casco no se dibuja).
+  const jets = new THREE.Group();
+  jets.name = 'rcs-jets';
+  const jetGeo = new THREE.CylinderGeometry(0.75, 0.05, 3.4, 18, 1, true); jetGeo.translate(0, 1.7, 0); // base en la boca, +Y = escape
+  const jetBase = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+    uniforms: { uK: { value: 0 }, uSeed: { value: 0 }, uTime: { value: 0 } },
+    vertexShader: `varying vec2 vUv; varying float vFacing; void main(){ vUv = uv; vec4 mv = modelViewMatrix*vec4(position,1.0); vec3 n = normalize(normalMatrix*normal); vFacing = abs(dot(n, normalize(-mv.xyz))); gl_Position = projectionMatrix*mv; }`,
+    fragmentShader: `uniform float uK; uniform float uSeed; uniform float uTime; varying vec2 vUv; varying float vFacing;
+      void main(){
+        float along = vUv.y;                                   // 0 en la boca, 1 en el extremo
+        float flick = 0.82 + 0.18 * sin(uTime * 61.0 + uSeed * 17.0 + along * 9.0);
+        float core = exp(-along * 7.0);                        // núcleo caliente pegado a la tobera
+        float body = exp(-along * 2.4) * smoothstep(0.0, 0.03, along);
+        vec3 col = mix(vec3(1.0, 0.97, 0.9), vec3(0.75, 0.85, 1.0), smoothstep(0.0, 0.35, along));
+        float a = uK * flick * (1.5 * body + 3.2 * core) * pow(vFacing, 0.7);
+        gl_FragColor = vec4(col * a, a);
+      }`,
+  });
+  const jetList = rcsNozzles.map(nz => {
+    const mat = jetBase.clone();
+    mat.uniforms.uSeed.value = Math.random();
+    const m = new THREE.Mesh(jetGeo, mat);
+    m.position.copy(nz.p); m.quaternion.setFromUnitVectors(V3(0, 1, 0), nz.d);
+    m.visible = false; m.frustumCulled = false; m.renderOrder = 5;
+    jets.add(m);
+    // empuje sobre la nave = −escape; par respecto del centro (aprox. el centro de masa)
+    const u = nz.d.clone().negate();
+    const tq = new THREE.Vector3().crossVectors(nz.p, u);
+    return { m, mat, u, tq: tq.length() > 0.5 ? tq.normalize() : null, k: 0 };
+  });
 
   // ── 7 · antenas, sensores y luces ──
   // antena de alta ganancia (2,4 m) en un mástil con cardán: apunta a Umbral / al sistema de origen
@@ -508,8 +561,34 @@ export function buildShipExterior(): ShipExterior {
   // estado de la tobera (calor residual tras un encendido)
   let nozzleHeat = 0;
 
+  const fRcs = new THREE.Vector3(), tRcs = new THREE.Vector3();
   return {
     group: g,
+    jets,
+    updateJets(sim: Simulation, dt: number, now: number) {
+      const act = sim.lastAct;
+      const R = SHIP.rcs;
+      const live = !!act && act.mdotRcs > 1e-6 && !sim.ship.docked && sim.warp.phase !== 'transit';
+      if (act && live) {
+        // fuerza del RCS (sin el motor principal) y par, normalizados a la autoridad de cada eje
+        fRcs.set((act.forceBody.x - act.thrustMain) / (R.thrust * R.perAxisFwd), act.forceBody.y / (R.thrust * R.perAxis), act.forceBody.z / (R.thrust * R.perAxis));
+        tRcs.set(act.torqueRcs.x / (2 * R.thrust * R.armRoll), act.torqueRcs.y / (2 * R.thrust * R.armPitchYaw), act.torqueRcs.z / (2 * R.thrust * R.armPitchYaw));
+      }
+      for (const j of jetList) {
+        // asignación de toberas: dispara la que empuja a favor de la fuerza pedida o hace par a favor del par pedido
+        let want = 0;
+        if (live) want = Math.min(1, Math.max(0, j.u.dot(fRcs)) + (j.tq ? Math.max(0, j.tq.dot(tRcs)) : 0));
+        if (want < 0.06) want = 0;
+        // encendido casi instantáneo, apagado con una cola breve (válvulas de ~20 ms y gas que se disipa)
+        j.k += (want - j.k) * Math.min(1, dt * (want > j.k ? 40 : 14));
+        j.m.visible = j.k > 0.02;
+        if (j.m.visible) {
+          j.mat.uniforms.uK.value = 0.35 + 0.65 * j.k;
+          j.mat.uniforms.uTime.value = now;
+          const sc = 0.6 + 0.4 * j.k; j.m.scale.set(sc, sc, sc);
+        }
+      }
+    },
     update(sim: Simulation, dt: number, now: number) {
       const s = sim.ship, act = sim.lastAct;
       // radiadores: despliegue en ~10 s siguiendo el estado real (acordeón: el segundo segmento se abre sobre el primero)
@@ -532,8 +611,14 @@ export function buildShipExterior(): ShipExterior {
       // rojo opaco → naranja con la temperatura (radiación de cuerpo negro de la extensión enfriada por radiación)
       M.nozzle.emissive.setRGB(0.55 * nozzleHeat * nozzleHeat, 0.12 * Math.pow(nozzleHeat, 3), 0.015 * Math.pow(nozzleHeat, 4));
       plume.visible = plumeCore.visible = thr > 0.001;
-      plumeMat.uniforms.uT.value = thr * (0.9 + 0.1 * Math.random());
-      (plumeCore.material as THREE.ShaderMaterial).uniforms.uT.value = thr * 1.6;
+      const tv = thr > 0.001 ? 0.35 + 0.65 * thr : 0;          // a empuje mínimo la pluma igual se ve
+      plumeMat.uniforms.uT.value = tv; plumeMat.uniforms.uTime.value = now;
+      const coreU = (plumeCore.material as THREE.ShaderMaterial).uniforms;
+      coreU.uT.value = tv * 3.2; coreU.uTime.value = now;
+      plume.scale.set(1, 0.75 + 0.45 * thr, 1); plume.position.x = -18.25 - 12 * (0.75 + 0.45 * thr);
+      (exitGlow.material as THREE.SpriteMaterial).opacity = tv * (0.85 + 0.15 * Math.random());
+      (machDisk.material as THREE.SpriteMaterial).opacity = tv * 0.9;
+      plumeLight.intensity = tv * 60;
       // antena de alta ganancia: apunta a casa (Umbral en el sistema de origen; si no, hacia HR 7703)
       let homeW: THREE.Vector3 | null = null;
       if (s.systemId === 'hr7703') {

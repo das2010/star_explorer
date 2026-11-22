@@ -141,3 +141,8 @@ canvas.map { width: 100%; background: #04070b; border: 1px solid var(--line); bo
 #settings .seg button { padding: 5px 10px; }
 #fps { position: absolute; top: 10px; right: 12px; z-index: 6; display: none; font: 12px var(--mono); color: #b8f5c8; background: rgba(4,8,12,.6); border: 1px solid rgba(111,227,154,.3); border-radius: 4px; padding: 3px 8px; pointer-events: none; }
 #settings .set-row .lbl small { display: block; font: 11px var(--mono); color: var(--dim); }
+
+/* lista de objetivos (consola NAV) */
+.tlist { display: flex; flex-direction: column; gap: 2px; max-height: 190px; overflow-y: auto; }
+.trow { display: grid; grid-template-columns: 1fr auto 96px; gap: 10px; text-align: left; align-items: baseline; padding: 3px 8px; }
+.trow .num { text-align: right; }

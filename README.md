@@ -47,6 +47,8 @@ Se juega sentado en la cabina, a pantalla completa: parabrisas panorámico, cons
 | Trasladar (RCS) | H/N adelante/atrás · J/L izquierda/derecha · I/K arriba/abajo |
 | Motor principal | Shift/Ctrl acelerador · Z máximo · X corte · arrastrar el mando de empuje del apoyabrazos izquierdo |
 | Asistentes | T mantener · R anular rotación · B prógrado · G retrógrado · botonera bajo las pantallas |
+| Objetivo | Tab: el siguiente contacto (por distancia) · clic sobre un contacto en el cielo (cabina o vista exterior) · lista en la consola NAV |
+| Piloto IA | Y (o la tecla PILOTO IA del tablero): con una estación o sonda como objetivo, va hasta ella y acopla o mantiene la estación; con un planeta o luna, orienta la proa y la sigue · cualquier mando manual lo desconecta |
 | Tiempo | , más lento · . más rápido · / ×1 |
 | Mirar | arrastrar con el ratón (o botón derecho): la cabeza gira sobre el cuello, con paralaje · rueda: inclinarse hacia donde mirás · C vista libre (Esc la suelta) · doble clic o Esc: al frente |
 | Consolas | se iluminan al mirarlas; 1–4 o clic simple para abrirlas; la misma tecla o Esc vuelve al frente |

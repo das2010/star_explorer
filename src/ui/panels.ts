@@ -14,6 +14,7 @@ import { INSTRUMENTS } from '../sensors/instruments.ts';
 import { STEPS } from '../mission/mission.ts';
 import { transitProgress, holdPower } from '../ship/warp.ts';
 import { burnDuration } from '../ship/autopilot.ts';
+import { engageAi, disengageAi, gotoBlocker, PHASE_LABEL } from '../sim/aipilot.ts';
 import type { PointMode } from '../ship/autopilot.ts';
 import { stellarFromSpectral, blackbodyRGB } from '../universe/stellar.ts';
 
@@ -149,7 +150,7 @@ export class Panels {
     const refOpts = tracks.filter(t => t.kind === 'star' || (t.mass && t.mass.v > 1e18) || t.kind === 'station');
     const sum = orb.sum;
     const node = this.maneuverPreview();
-    return `<h3>Órbita estimada</h3>
+    return `${this.targetHtml()}<h3>Órbita estimada</h3>
       <div class="row"><span class="lbl">Referencia</span><select data-bind="ref"><option value="">automática (${esc(orb.ref.name)})</option>${refOpts.map(t => `<option value="${t.id}" ${s.refId === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></div>
       <div class="kv">
         <span class="k">Velocidad</span><span>${fmtSpeed(len(orb.vRel))} rel. ${esc(orb.ref.name)}</span>
@@ -163,8 +164,6 @@ export class Panels {
       <canvas id="navmap" class="map" width="416" height="360" title="Rueda: zoom"></canvas>
       <div class="row"><button data-act="navzoom" data-v="-1">+</button><button data-act="navzoom" data-v="1">−</button><button data-act="navcenter">Centrar en ${this.nav.center === 'ref' ? 'nave' : 'referencia'}</button><span class="note">— trayectoria prevista con el modelo; ⋯ zona de marea; ○ elipse 1σ</span></div>
       ${sid === 'hr7703' && !s.ship.docked ? `<div class="row"><button data-act="tug" class="warn" ${s.flags.tugEta ? 'disabled' : ''}>${s.flags.tugEta ? 'Remolque en camino' : 'Pedir remolque a Umbral'}</button><span class="note">Si no podés llegar al puerto por tus medios.</span></div>` : ''}
-      <h3>Objetivo</h3>
-      <div class="row"><select data-bind="target"><option value="">(ninguno)</option>${tracks.filter(t => t.kind !== 'star').map(t => `<option value="${t.id}" ${s.targetId === t.id ? 'selected' : ''}>${esc(t.name)} ${t.status === 'observado' ? '' : '(' + t.status + ')'}</option>`).join('')}</select></div>
       <h3>Maniobra</h3>
       <div class="row"><span class="lbl">Momento</span><select data-bind="when"><option value="now" ${this.nav.when === 'now' ? 'selected' : ''}>en 2 min</option><option value="apo" ${this.nav.when === 'apo' ? 'selected' : ''}>próximo apoastro</option><option value="peri" ${this.nav.when === 'peri' ? 'selected' : ''}>próximo periastro</option><option value="min" ${this.nav.when === 'min' ? 'selected' : ''}>dentro de N min</option></select>
         ${this.nav.when === 'min' ? `<input type="number" data-bind="minutes" value="${this.nav.minutes}" min="1"> min` : ''}</div>
@@ -179,6 +178,27 @@ export class Panels {
         <span class="k">τ en apoastro</span><span class="${node.tauApo < WARP.tauMax ? 'ok' : 'warnc'}">${Number.isFinite(node.tauApo) ? node.tauApo.toExponential(1) : '—'}</span></div></div>` : ''}
       <div class="row"><button data-act="suggest">Sugerir: salir de la zona de marea</button><button data-act="rendezvous" ${s.targetId && s.kb.tracks.get(s.targetId)?.parent ? "" : "disabled"} title="Transferencia de dos encendidos hacia el objetivo (modelo kepleriano). Repetila de cerca para corregir.">Encuentro con el objetivo</button><button data-act="burn" class="big">Crear y ejecutar con asistente</button><button data-act="clearman">Borrar</button></div>
       <p class="note">El asistente orienta la nave al vector de maniobra y enciende el motor principal centrado en el nodo. Podés intervenir en cualquier momento (cualquier tecla de rotación toma el control).</p>`;
+  }
+
+  /** Lista de contactos para elegir el objetivo y mandos del piloto IA (arriba de la consola NAV). */
+  private targetHtml(): string {
+    const s = this.sim;
+    const ai = s.ai;
+    const KIND: Record<string, string> = { planet: 'planeta', moon: 'luna', station: 'estación', probe: 'sonda', asteroid: 'asteroide', comet: 'cometa' };
+    const rows = s.targetCandidates().map(({ tr, d }) => {
+      const sel = tr.id === s.targetId;
+      return `<button class="trow ${sel ? 'on' : ''}" data-act="tgt" data-v="${tr.id}" title="Elegir como objetivo"><span>${sel ? '◆' : '◇'} ${esc(tr.name)}</span><span class="dim">${KIND[tr.kind] ?? tr.kind}${tr.status !== 'observado' ? ' · ' + tr.status : ''}</span><span class="num">${Number.isFinite(d) ? fmtKm(d) : '—'}</span></button>`;
+    }).join('');
+    const block = gotoBlocker(s, s.targetId);
+    const name = s.targetId ? s.kb.tracks.get(s.targetId)?.name ?? s.targetId : '';
+    const on = (g: string) => (ai.active && ai.goal === g ? 'on' : '');
+    return `<h3>Objetivo <span class="note">· Tab · clic sobre él en el cielo</span></h3>
+      <div class="tlist">${rows || '<p class="note">Sin contactos en este sistema.</p>'}</div>
+      <div class="row"><button data-act="pointtarget" ${s.targetId ? '' : 'disabled'} title="Asistente de actitud OBJETIVO (sin piloto IA)">Apuntar</button><button data-act="tgt" data-v="" ${s.targetId ? '' : 'disabled'}>Liberar</button></div>
+      <h3>Piloto IA <span class="note">· tecla Y</span></h3>
+      <div class="row"><button data-act="ai" data-v="orient" class="${on('orient')}" ${s.targetId ? '' : 'disabled'} title="Gira la proa al objetivo y lo sigue (giróscopos, sin hidracina)">Orientar al objetivo</button><button data-act="ai" data-v="goto" class="big ${on('goto')}" ${block ? `disabled title="${esc(block)}"` : 'title="Encuentro completo: transferencia, correcciones, frenado, acercamiento y acople o estación"'}>Ir al objetivo</button><button data-act="ai" data-v="off" ${ai.active ? '' : 'disabled'}>Desconectar</button></div>
+      ${ai.active ? `<div class="box"><b class="cy">PILOTO IA · ${PHASE_LABEL[ai.phase]}</b> <span class="dim">— ${ai.goal === 'goto' ? 'ir a' : 'orientar a'} ${esc(name)}</span><br><span class="note">${esc(ai.note || '…')}</span></div>` : ''}
+      <p class="note">${block && s.targetId && !ai.active ? esc(block) : 'Decide con el modelo de navegación y usa los mismos asistentes que vos: planifica, orienta, enciende, corrige y aproxima. Un mando manual de actitud o de empuje lo desconecta.'}</p>`;
   }
 
   private maneuverTime(): number {
@@ -695,7 +715,7 @@ export class Panels {
     const v = el.type === 'checkbox' ? el.checked : el.value;
     switch (b) {
       case 'ref': s.refId = (v as string) || null; break;
-      case 'target': s.targetId = (v as string) || null; break;
+      case 'target': s.setTarget((v as string) || null); break;
       case 'when': this.nav.when = v as typeof this.nav.when; break;
       case 'minutes': this.nav.minutes = +v; break;
       case 'dvx': this.nav.dv = { ...this.nav.dv, x: +v }; break;
@@ -746,16 +766,23 @@ export class Panels {
       case 'sonify': this.sonifyToggle(); break;
       case 'warp': s.setWarp(v === '0' ? 0 : s.warpIdx + +v); break;
       case 'undock': s.undock(); break;
-      case 'point': s.ap.point = v as PointMode; s.ap.holdQ = null; if (v === 'off') s.ap.burn = null; break;
-      case 'trans': s.ap.trans = v as typeof s.ap.trans; if (v !== 'off' && !s.targetId) s.say('aviso', 'Elegí un objetivo para los asistentes de traslación.'); break;
+      case 'point': s.manualOverride('orden de actitud manual.'); s.ap.point = v as PointMode; s.ap.holdQ = null; if (v === 'off') s.ap.burn = null; break;
+      case 'trans': s.manualOverride('orden de traslación manual.'); s.ap.trans = v as typeof s.ap.trans; if (v !== 'off' && !s.targetId) s.say('aviso', 'Elegí un objetivo para los asistentes de traslación.'); break;
       case 'tug': s.requestTug(); break;
       case 'fix': s.navFix(); if (s.ship.systemId === 'hr7703') s.flags.homeFix = true; break;
       case 'navzoom': this.nav.zoom += +v * 0.5; break;
       case 'navcenter': this.nav.center = this.nav.center === 'ref' ? 'ship' : 'ref'; break;
       case 'suggest': this.suggestTidalEscape(); break;
-      case 'rendezvous': s.planRendezvous(); break;
+      case 'rendezvous': s.manualOverride('encuentro planificado a mano.'); s.planRendezvous(); break;
+      case 'tgt': if (v === '1' || v === '-1') s.cycleTarget(+v as 1 | -1); else s.setTarget(v || null); break;
+      case 'ai':
+        if (v === 'off' || (v === 'toggle' && s.ai.active)) disengageAi(s, 'a pedido del piloto.');
+        else if (v === 'toggle') engageAi(s, gotoBlocker(s, s.targetId) ? 'orient' : 'goto');
+        else engageAi(s, v as 'orient' | 'goto');
+        break;
       case 'burn': {
         if (len(this.nav.dv) < 0.01) break;
+        s.manualOverride('maniobra manual.');
         const est = s.shipEst();
         const orb = shipOrbit(s.kb, s.ship.systemId, est.r, est.v, s.t);
         s.maneuvers = [];
@@ -763,7 +790,7 @@ export class Panels {
         s.armBurn(m);
         break;
       }
-      case 'clearman': s.maneuvers = []; s.ap.burn = null; this.nav.dv = v3(); break;
+      case 'clearman': s.manualOverride('maniobras borradas.'); s.maneuvers = []; s.ap.burn = null; this.nav.dv = v3(); break;
       case 'loadplan': {
         this.solveWarpNow(true);
         const sol = this.wp.sol;
@@ -774,7 +801,7 @@ export class Panels {
       case 'abort': s.abortTransit(); break;
       case 'altexit': s.takeAltExit(); break;
       case 'inst': s.setInstrument(v as InstrumentId, !s.ship.instruments[v as InstrumentId]); break;
-      case 'pointtarget': if (s.targetId) { s.ap.point = 'target'; s.ap.holdQ = null; } break;
+      case 'pointtarget': if (s.targetId) { s.manualOverride('asistente OBJETIVO elegido a mano.'); s.ap.point = 'target'; s.ap.holdQ = null; } break;
       case 'observe': if (s.targetId) s.startObservation(this.sci.inst, s.targetId, this.sci.dur, this.sci.mode); else s.say('aviso', 'Elegí un objetivo.'); break;
       case 'cancelobs': s.obs = null; break;
       case 'probe': if (s.targetId) s.launchProbe(s.targetId); break;

@@ -25,6 +25,8 @@ export function tipFor(id: string, act: string, v: string): TipInfo | null {
   if (act === 'point' && POINT[v]) { const [t, b, k] = POINT[v]; return { title: t, body: b, key: k }; }
   if (act === 'trans' && TRANS[v]) { const [t, b] = TRANS[v]; return { title: t, body: b }; }
   switch (id) {
+    case 'tgt_next': return { title: 'Objetivo siguiente', body: 'Recorre los contactos del sistema, del más cercano al más lejano. También podés hacer clic sobre uno en el cielo.', key: 'Tab' };
+    case 'ai_toggle': return { title: 'Piloto IA', body: 'Con una estación o una sonda como objetivo, va hasta ella: planifica el encuentro, enciende, corrige, frena, se acerca y acopla o mantiene la estación. Con un planeta o una luna, orienta la proa y la sigue. Un mando manual lo desconecta.', key: 'Y' };
     case 'warp_dn': return { title: 'Más lento', body: 'Reduce la aceleración temporal.', key: ',' };
     case 'warp_1': return { title: 'Tiempo real', body: 'Vuelve a ×1.', key: '/' };
     case 'warp_up': return { title: 'Más rápido', body: 'Aumenta la aceleración temporal (se limita con empuje o cerca de cuerpos).', key: '.' };

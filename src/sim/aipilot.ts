@@ -1,0 +1,275 @@
+// Piloto IA: encadena los asistentes reales de la nave (actitud, encendidos del motor principal, RCS) para cumplir
+// una orden de alto nivel sobre el objetivo elegido. No hace trampa: decide con la navegación ESTIMADA (modelo),
+// usa los mismos actuadores que el piloto y paga hidracina y LH₂. El piloto puede tomar el control en todo momento.
+import type { Vec3 } from '../core/vec3.ts';
+import { v3, sub, scale, len, norm, dot } from '../core/vec3.ts';
+import { qRotate } from '../core/quat.ts';
+import { fmtDuration, fmtSpeed } from '../core/units.ts';
+import { planIntercept, planHopCW, inertialToOrbital, modelReference } from '../nav/planner.ts';
+import { burnDuration } from '../ship/autopilot.ts';
+import type { Simulation } from './simulation.ts';
+import { fmtKm } from './simulation.ts';
+
+/** orient: mantener la proa sobre el objetivo · goto: ir hasta él (encuentro, aproximación y acople o estación). */
+export type AiGoal = 'orient' | 'goto';
+export type AiPhase = 'orientar' | 'plan' | 'transferencia' | 'igualar' | 'acercamiento' | 'aproximacion' | 'estacion';
+
+export interface AiPilotState {
+  active: boolean;
+  goal: AiGoal;
+  targetId: string | null;
+  phase: AiPhase;
+  tPhase: number;          // inicio de la fase
+  tTick: number;           // última decisión
+  tArrive: number;         // llegada prevista del arco en curso
+  tof: number;             // duración del arco en curso
+  tcm: number;             // correcciones de trayectoria hechas en este arco
+  hops: number;            // saltos cortos de acercamiento
+  note: string;            // qué está haciendo y por qué (una línea: HUD, pantallas, consola)
+}
+
+export const newAiPilot = (): AiPilotState => ({ active: false, goal: 'orient', targetId: null, phase: 'orientar', tPhase: 0, tTick: -1e9, tArrive: 0, tof: 0, tcm: 0, hops: 0, note: '' });
+
+export const PHASE_LABEL: Record<AiPhase, string> = {
+  orientar: 'ORIENTAR', plan: 'PLANIFICAR', transferencia: 'TRANSFERENCIA', igualar: 'IGUALAR VELOCIDAD',
+  acercamiento: 'ACERCAMIENTO', aproximacion: 'APROXIMACIÓN FINAL', estacion: 'EN ESTACIÓN',
+};
+
+const NEAR = 25e3;          // m: por debajo, fase terminal (sin transferencia orbital)
+const FAR = 150e3;          // m: por encima, hace falta una transferencia completa
+const LEAD = 1500;          // s: antes de un encendido la proa pasa al vector de maniobra
+const VMATCH = 2;           // m/s: por encima, la velocidad relativa se anula con el motor principal
+
+/** ¿Puede el piloto IA llevar la nave hasta este objetivo? (sólo cuerpos sin pozo propio: estación y sondas) */
+export function gotoBlocker(sim: Simulation, id: string | null): string | null {
+  if (!id) return 'Elegí un objetivo (Tab o clic sobre él en el cielo).';
+  const s = sim.ship;
+  if (s.systemId === 'transito') return 'Dentro de la burbuja no hay navegación convencional.';
+  const tr = sim.kb.tracks.get(id);
+  if (!tr || tr.systemId !== s.systemId) return 'El objetivo no está en este sistema.';
+  if (s.docked === id) return `Ya estás acoplada a ${tr.name}.`;
+  if (s.docked) return 'Desacoplá primero (pedestal: DESACOPLE).';
+  if (tr.kind !== 'station' && tr.kind !== 'probe') return `${tr.name} es un cuerpo masivo: el piloto puede orientarse hacia él, pero la inserción en órbita se planifica en NAV.`;
+  if (!tr.parent || !tr.x) return `${tr.name} todavía no tiene órbita determinada: observalo primero.`;
+  return null;
+}
+
+export function engageAi(sim: Simulation, goal: AiGoal) {
+  const ai = sim.ai;
+  const id = sim.targetId;
+  const name = id ? sim.kb.tracks.get(id)?.name ?? id : '';
+  if (!id || sim.ship.systemId === 'transito') { sim.say('aviso', `Piloto IA: ${gotoBlocker(sim, id)}`); return; }
+  if (goal === 'goto') {
+    const why = gotoBlocker(sim, id);
+    if (why) {
+      sim.say('aviso', `Piloto IA: ${why}`);
+      if (sim.ship.docked) return;
+      goal = 'orient';
+    }
+  }
+  Object.assign(ai, newAiPilot(), { active: true, goal, targetId: id, tPhase: sim.t });
+  sim.ap.holdQ = null;
+  if (goal === 'orient') {
+    ai.phase = 'orientar';
+    sim.say('asistente', `Piloto IA: orientando la proa hacia ${name} y siguiéndolo.`);
+  } else {
+    setPhase(sim, 'plan');
+    sim.say('asistente', `Piloto IA: rumbo a ${name}. Planifico el encuentro con el modelo de navegación.`);
+  }
+  tickAi(sim, true);
+}
+
+/** Desconecta el piloto IA. Con `keepAttitude` deja la actitud tal cual (el piloto acaba de elegir otro modo). */
+export function disengageAi(sim: Simulation, why: string, keepAttitude = false) {
+  const ai = sim.ai;
+  if (!ai.active) return;
+  ai.active = false;
+  ai.note = '';
+  if (ai.goal === 'goto') {
+    sim.ap.trans = 'off';
+    sim.ap.burn = null;
+    sim.maneuvers = [];
+  }
+  if (!keepAttitude) { sim.ap.point = 'hold'; sim.ap.holdQ = null; }
+  sim.say('asistente', `Piloto IA desconectado: ${why}`);
+}
+
+function setPhase(sim: Simulation, p: AiPhase) {
+  sim.ai.phase = p; sim.ai.tPhase = sim.t;
+  if (p === 'acercamiento') sim.ai.tArrive = 0; // 0 = salto todavía sin planificar
+}
+
+/** Una decisión por segundo de simulación (o por subpaso, a gran aceleración temporal). */
+export function tickAi(sim: Simulation, force = false) {
+  const ai = sim.ai;
+  if (!ai.active) return;
+  if (!force && sim.t - ai.tTick < 1) return;
+  ai.tTick = sim.t;
+  const s = sim.ship;
+  if (s.systemId === 'transito') { disengageAi(sim, 'la nave entró en el pliegue.'); return; }
+  if (sim.targetId !== ai.targetId) {
+    if (!sim.targetId) { disengageAi(sim, 'sin objetivo.'); return; }
+    // nuevo objetivo: se rehace la orden con él
+    const g = ai.goal;
+    ai.active = false;
+    if (g === 'goto') { sim.ap.burn = null; sim.maneuvers = []; sim.ap.trans = 'off'; }
+    engageAi(sim, g);
+    return;
+  }
+  const id = ai.targetId!;
+  const tr = sim.kb.tracks.get(id);
+  const name = tr?.name ?? id;
+  if (ai.goal === 'goto' && s.docked) {
+    if (s.docked === id) { ai.active = false; ai.note = ''; sim.say('asistente', `Piloto IA: acoplados en ${name}. Mando devuelto al piloto.`); }
+    else disengageAi(sim, 'nave acoplada.');
+    return;
+  }
+  const nav = sim.computeNav();
+  sim.navCtx = nav;
+  const ap = sim.ap;
+  if (!nav.target) {
+    ap.point = 'hold';
+    ai.note = `Sin predicción de ${name}: mantengo la actitud hasta tener datos.`;
+    return;
+  }
+  const d = len(nav.target.rRel), vrel = len(nav.target.vRel);
+  const fwd = qRotate(s.q, v3(1, 0, 0));
+  const errDeg = Math.acos(Math.max(-1, Math.min(1, dot(fwd, norm(nav.target.rRel))))) * 57.2958;
+
+  if (ai.goal === 'orient') {
+    if (!ap.burn?.active) ap.point = 'target';
+    ai.note = errDeg > 1 ? `Girando hacia ${name}: faltan ${errDeg.toFixed(1)}° (CMG, sin hidracina).` : `Proa sobre ${name} (${fmtKm(d)}), siguiéndolo.`;
+    return;
+  }
+
+  // ── ir al objetivo ──
+  const burn = ap.burn?.active ? ap.burn : null;
+  // actitud: al vector de maniobra antes de cada encendido; el resto del tiempo, la proa (lidar y cámara) al objetivo
+  ap.point = burn && sim.t > burn.tStart - LEAD ? 'node' : 'target';
+  const est = sim.shipEst();
+  const sid = s.systemId;
+  const aimFor = (tArr: number, standoff: number): Vec3 => {
+    if (id === 'umbral') return scale(sim.portAxis(tArr), 60 + standoff);
+    const p = sim.kb.predict(id, sim.t);
+    return p ? scale(norm(sub(est.r, p.r)), standoff) : v3();
+  };
+  const brake = sim.maneuvers.find(m => m.auto && m.matchTarget && !m.armed);
+  const isStation = tr?.kind === 'station';
+  const finalRange = isStation ? 3500 : 2500;
+  /** Salto corto (CW) desde el estado relativo medido; arma el encendido. Sin frenado programado: lo hace IGUALAR. */
+  const planHop = (tofWanted: number, tArrFixed?: number) => {
+    const ref = modelReference(sim.kb, sid, est.r, sim.t);
+    const tg = sim.targetStateEst(id);
+    if (!tg) return null;
+    const tB = sim.t + 120;
+    const aim = isStation ? v3(60 + 1200, 0, 0) : v3(0, -300, 0);
+    let tArr = tArrFixed ?? tB + Math.max(900, Math.min(4 * 3600, tofWanted));
+    let h = planHopCW(est, tg, ref, sim.t, tB, tArr, aim);
+    // tramos de más de ~1/3 de órbita amplifican cualquier error: se acortan
+    if (h && !tArrFixed && tArr - tB > 0.35 * h.period) { tArr = tB + Math.max(900, 0.35 * h.period); h = planHopCW(est, tg, ref, sim.t, tB, tArr, aim); }
+    const sh = sim.shipStateAt(ref.id, tB);
+    if (!h || !sh) return null;
+    sim.maneuvers = [];
+    if (len(h.dv1) >= 0.3) sim.armBurn(sim.addManeuver(tB, inertialToOrbital(h.dv1, sh.r, sh.v), ref.id));
+    return { ...h, tArr };
+  };
+  /** Corrección de trayectoria: rehace el arco con la misma llegada (un encendido corto y el frenado al llegar). */
+  const correct = (standoff: number, lead: number) => {
+    ai.tcm++;
+    const tB = sim.t + lead;
+    const pl = planIntercept(sim.kb, sid, id, est.r, est.v, sim.t, tB, ai.tArrive, aimFor(ai.tArrive, standoff));
+    if (!pl.ok || len(pl.dv1) < 0.3) return;
+    const sh = sim.shipStateAt(pl.refId, tB);
+    if (!sh) return;
+    sim.maneuvers = sim.maneuvers.filter(m => m !== brake);
+    const mc = sim.addManeuver(tB, inertialToOrbital(pl.dv1, sh.r, sh.v), pl.refId);
+    const nb = sim.addManeuver(ai.tArrive, v3(), pl.refId); nb.auto = true; nb.matchTarget = id;
+    sim.armBurn(mc);
+    sim.say('asistente', `Piloto IA: corrección de trayectoria de ${len(pl.dv1).toFixed(1)} m/s (el error de apuntado del encendido y del modelo se acumula); llegada en ${fmtDuration(ai.tArrive - sim.t)}.`);
+  };
+
+  switch (ai.phase) {
+    case 'plan': {
+      if (d < FAR) { setPhase(sim, 'igualar'); break; }
+      if (!sim.planRendezvous()) { disengageAi(sim, 'no encontré una transferencia (ver el motivo en la bitácora).'); return; }
+      const m2 = sim.maneuvers.find(m => m.auto && m.matchTarget);
+      ai.tArrive = m2?.t ?? sim.t; ai.tof = ai.tArrive - sim.t; ai.tcm = 0;
+      setPhase(sim, 'transferencia');
+      break;
+    }
+    case 'transferencia': {
+      const tRem = ai.tArrive - sim.t;
+      if (!burn && !brake && tRem < 1800) {
+        // frenado hecho (o llegada): fase terminal o, si quedó lejos, otra transferencia
+        sim.say('asistente', `Piloto IA: fin de la transferencia a ${fmtKm(d)} de ${name}, ${fmtSpeed(vrel)} relativa.`);
+        setPhase(sim, d > FAR ? 'plan' : 'igualar');
+        break;
+      }
+      // correcciones a mitad de camino: rehacer el arco con la misma llegada y un punto de espera fuera del objetivo
+      const due = !burn && brake && ((ai.tcm === 0 && tRem < 0.55 * ai.tof && tRem > 3600) || (ai.tcm === 1 && tRem < Math.max(0.2 * ai.tof, 5400) && tRem > 2700));
+      if (due) correct(isStation ? 2500 : 1500, 300);
+      ai.note = burn
+        ? (sim.t < burn.tStart ? `Encendido en ${fmtDuration(burn.tStart - sim.t)} (${burn.label}).` : `Encendido en curso: faltan ${len(burn.dvRemaining).toFixed(1)} m/s.`)
+        : `Crucero hacia ${name}: llegada en ${fmtDuration(tRem)}, ${fmtKm(d)}. Proa al objetivo para seguirlo con la cámara.`;
+      break;
+    }
+    case 'igualar': {
+      if (burn) { ai.note = `Anulando la velocidad relativa con el motor principal: faltan ${len(burn.dvRemaining).toFixed(1)} m/s.`; break; }
+      if (vrel > VMATCH) {
+        ap.burn = { active: true, dvRemaining: { ...nav.target.vRel }, tStart: sim.t, label: `igualar ${vrel.toFixed(1)} m/s` };
+        ap.point = 'node';
+        ai.note = `Velocidad relativa ${fmtSpeed(vrel)}: giro para anularla con el motor principal.`;
+        break;
+      }
+      if (d > FAR) { setPhase(sim, 'plan'); break; }
+      if (d < finalRange) { setPhase(sim, 'aproximacion'); sim.say('asistente', `Piloto IA: aproximación final a ${name} con RCS y lidar.`); break; }
+      if (ai.hops >= 3) { setPhase(sim, 'aproximacion'); break; }
+      setPhase(sim, 'acercamiento');
+      break;
+    }
+    case 'acercamiento': {
+      if (burn) { ai.note = sim.t < burn.tStart ? `Salto corto: encendido en ${fmtDuration(burn.tStart - sim.t)}.` : `Salto corto: encendiendo, faltan ${len(burn.dvRemaining).toFixed(1)} m/s.`; break; }
+      if (ai.tArrive === 0) {
+        // salto corto (Clohessy-Wiltshire) hasta un punto de espera: 1,2 km sobre el eje cenital del puerto, o 300 m
+        // detrás de la sonda sobre su órbita (aproximación por la "barra V", la clásica de los encuentros reales)
+        const hop = planHop(d / 6);
+        if (!hop) { sim.say('asistente', 'Piloto IA: sin salto posible desde acá; sigo con RCS.'); setPhase(sim, 'aproximacion'); break; }
+        ai.hops++; ai.tArrive = hop.tArr; ai.tof = hop.tArr - sim.t; ai.tcm = 0;
+        sim.say('asistente', `Piloto IA: salto corto de ${len(hop.dv1).toFixed(1)} m/s hacia ${name}, llegada en ${fmtDuration(ai.tof)}; frenado previsto ${hop.dv2.toFixed(1)} m/s.`);
+        break;
+      }
+      const tRem = ai.tArrive - sim.t;
+      // una corrección a mitad del salto: el motor enciende con ~5° de tolerancia de apuntado y eso son km en saltos largos
+      if (ai.tcm === 0 && tRem < 0.5 * ai.tof && tRem > 900) {
+        ai.tcm++;
+        const c = planHop(tRem - 120, ai.tArrive);
+        if (c && len(c.dv1) > 0.3) sim.say('asistente', `Piloto IA: corrección del salto de ${len(c.dv1).toFixed(1)} m/s.`);
+        else sim.maneuvers = [];
+        break;
+      }
+      // frenado al llegar: la proa se adelanta contra la velocidad relativa medida y el encendido queda centrado
+      if (tRem < 900) { ap.customDir = norm(nav.target.vRel); ap.point = 'custom'; }
+      if (tRem <= burnDuration(s, vrel) / 2 + 2) { setPhase(sim, 'igualar'); break; }
+      ai.note = `Acercamiento a ${name}: ${fmtKm(d)}, frenado en ${fmtDuration(Math.max(0, tRem))}.`;
+      break;
+    }
+    case 'aproximacion':
+    case 'estacion': {
+      if (burn) break;
+      if (vrel > 3 || d > NEAR) { ap.trans = 'off'; setPhase(sim, 'igualar'); break; }
+      ap.point = 'target';
+      if (isStation) {
+        ap.trans = 'approach';
+        ai.note = `Aproximación final por el corredor del puerto: ${ap.status.split('· ')[1] ?? fmtKm(d)}`;
+      } else {
+        ap.trans = 'station';
+        if (ai.phase === 'aproximacion' && d < 60 && vrel < 0.2) {
+          setPhase(sim, 'estacion');
+          sim.say('asistente', `Piloto IA: en estación a ${d.toFixed(0)} m de ${name}. Mantengo la posición${tr?.id === 'petrel' ? ': el dron puede salir a capturarla (CIENCIA)' : ''}.`);
+        }
+        ai.note = ai.phase === 'estacion' ? `Manteniendo la estación junto a ${name} (${d.toFixed(0)} m, ${vrel.toFixed(2)} m/s).` : `Aproximación a ${name}: ${fmtKm(d)}, ${vrel.toFixed(2)} m/s.`;
+      }
+      break;
+    }
+  }
+}

@@ -519,6 +519,10 @@ export function buildCockpit(): CockpitModel {
     const trans: [string, string][] = [['matchvel', 'IGUALAR VELOCIDAD'], ['approach', 'APROXIMACIÓN'], ['off', 'TRASLACIÓN MANUAL']];
     const tw = 2 * kw + gap;
     trans.forEach(([v, t], i) => keys.push({ id: 'tr_' + v, act: 'trans', v, label: t, color: '#59d8ff', group: 'TRASLACIÓN', x: L0 + i * (tw + gap), y: y2, w: tw, h: kh }));
+    // objetivo siguiente y piloto IA, entre la traslación y el tiempo
+    const xN = L0 + 3 * (tw + gap);
+    keys.push({ id: 'tgt_next', act: 'tgt', v: '1', label: 'OBJETIVO ▶', color: '#ffbf5c', x: xN, y: y2, w: kw, h: kh, hint: 'Tab' });
+    keys.push({ id: 'ai_toggle', act: 'ai', v: 'toggle', label: 'PILOTO IA', color: '#6fe39a', x: xN + kw + gap, y: y2, w: kw, h: kh, hint: 'Y' });
     const warp: [string, string, string, string][] = [['warp_dn', '-1', 'MÁS LENTO', ','], ['warp_1', '0', 'TIEMPO REAL', '/'], ['warp_up', '1', 'MÁS RÁPIDO', '.']];
     const x3 = PW - gap - 3 * (kw + gap) + gap;
     warp.forEach(([id, v, t, h], i) => keys.push({ id, act: 'warp', v, label: t, color: '#eef6ff', group: 'TIEMPO', x: x3 + i * (kw + gap), y: y2, w: kw, h: kh, hint: h }));

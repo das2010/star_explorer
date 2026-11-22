@@ -115,6 +115,8 @@ export class SettingsMenu {
             <span class="k">Traslación RCS</span><span>H/N adelante/atrás · J/L izq./der. · I/K arriba/abajo</span>
             <span class="k">Motor principal</span><span>Shift/Ctrl acelerador · Z máximo · X corte · o arrastrar la palanca del apoyabrazos izquierdo</span>
             <span class="k">Asistentes</span><span>T mantener · R anular rotación · B prógrado · G retrógrado · panel táctil bajo las pantallas</span>
+            <span class="k">Objetivo</span><span>Tab el siguiente (del más cercano al más lejano) · clic sobre un contacto en el cielo · lista en la consola NAV</span>
+            <span class="k">Piloto IA</span><span>Y conecta o desconecta: va hasta una estación o una sonda (encuentro, correcciones, aproximación y acople) u orienta la proa a un planeta o luna · un mando manual lo desconecta</span>
             <span class="k">Tiempo</span><span>, más lento · . más rápido · / ×1</span>
             <span class="k">Mirar</span><span>arrastrar con el ratón (o botón derecho) · rueda: inclinarse · C vista libre · Esc: al frente</span>
             <span class="k">Consolas</span><span>1 navegación · 2 sistemas · 3 ciencia · 4 bitácora · clic en una pantalla para acercarte</span>

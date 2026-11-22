@@ -1,0 +1,109 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { Simulation } from '../src/sim/simulation.ts';
+import { engageAi } from '../src/sim/aipilot.ts';
+import { qLookAt, qRotate } from '../src/core/quat.ts';
+import { v3, sub, norm, add, scale, dot } from '../src/core/vec3.ts';
+
+/** Nave libre cerca de Umbral: `behind` m detrás en la órbita, `below` m hacia Ceniza, con velocidad relativa `dv` (m/s, a lo largo). */
+function nearUmbral(seed: number, behind: number, below: number, dv: number) {
+  const sim = new Simulation(null, seed);
+  const home = sim.u.sys('hr7703');
+  const um = home.stateOf('umbral', 0), cz = home.stateOf('ceniza', 0);
+  const along = norm(sub(um.v, cz.v)), up = norm(sub(um.r, cz.r));
+  sim.ship.docked = null; sim.ship.radDeployed = true; sim.ship.reactorSet = 0.6;
+  sim.ship.r = add(um.r, add(scale(along, -behind), scale(up, -below)));
+  sim.ship.v = add(um.v, scale(along, dv));
+  sim.ship.q = qLookAt(scale(up, -1), along);
+  sim.navFix();
+  sim.ship.instruments.lidar = true;
+  return sim;
+}
+
+function run(sim: Simulation, maxSimS: number, warpIdx: number) {
+  const t0 = sim.t;
+  let docked = false;
+  while (!docked && sim.t - t0 < maxSimS && sim.ai.active) {
+    sim.warpIdx = warpIdx; sim.advance(0.1); docked = sim.tryDock();
+    assert.ok(!sim.flags.crashed, 'la nave se estrelló');
+  }
+  return docked;
+}
+
+test('Objetivo: Tab recorre los contactos por distancia y el objetivo elegido queda fijado', () => {
+  const sim = nearUmbral(5, 3000, 0, 0);
+  sim.setTarget(null);
+  sim.cycleTarget(1);
+  const list = sim.targetCandidates();
+  assert.equal(sim.targetId, list[0].tr.id, 'el primero es el más cercano');
+  assert.equal(sim.targetId, 'umbral');
+  sim.cycleTarget(1); assert.equal(sim.targetId, list[1].tr.id);
+  sim.cycleTarget(-1); sim.cycleTarget(-1); assert.equal(sim.targetId, list[list.length - 1].tr.id, 'da la vuelta');
+  assert.ok(list.every(x => x.tr.kind !== 'star'));
+});
+
+test('Piloto IA · orientar: gira la proa al objetivo sin RCS', () => {
+  const sim = nearUmbral(6, 60_000, 0, 0);
+  sim.setTarget('bruma');
+  const n0 = sim.ship.n2h4;
+  engageAi(sim, 'orient');
+  assert.equal(sim.ai.active, true);
+  for (let k = 0; k < 9000; k++) { sim.warpIdx = 3; sim.advance(0.1); }
+  const nav = sim.computeNav();
+  const err = Math.acos(dot(qRotate(sim.ship.q, v3(1, 0, 0)), norm(nav.target!.rRel))) * 57.3;
+  assert.ok(err < 1, `error de apuntado ${err.toFixed(2)}°`);
+  assert.ok(n0 - sim.ship.n2h4 < 5, `hidracina ${(n0 - sim.ship.n2h4).toFixed(1)} kg`);
+});
+
+test('Piloto IA · ir a un cuerpo masivo: cae a orientar y lo explica', () => {
+  const sim = nearUmbral(7, 60_000, 0, 0);
+  sim.setTarget('ceniza');
+  engageAi(sim, 'goto');
+  assert.equal(sim.ai.goal, 'orient');
+  assert.ok(sim.log.some(l => l.text.includes('cuerpo masivo')));
+});
+
+test('Piloto IA · ir a Umbral desde 3 km: aproximación final y acople', () => {
+  const sim = nearUmbral(12, 3000, 500, 0.1);
+  sim.setTarget('umbral');
+  const n0 = sim.ship.n2h4;
+  engageAi(sim, 'goto');
+  const docked = run(sim, 6 * 3600, 3);
+  assert.ok(docked, `no acopló: fase ${sim.ai.phase} · ${sim.ai.note} · ${sim.ap.status}`);
+  assert.equal(sim.ai.active, false, 'devuelve el mando al acoplar');
+  assert.ok(n0 - sim.ship.n2h4 < 300, `hidracina ${(n0 - sim.ship.n2h4).toFixed(0)} kg`);
+});
+
+test('Piloto IA · ir a Umbral desde 40 km con 15 m/s: iguala con el motor, salta y acopla', () => {
+  const sim = nearUmbral(13, 40_000, 2000, 15);
+  sim.setTarget('umbral');
+  const lh0 = sim.ship.lh2, n0 = sim.ship.n2h4;
+  engageAi(sim, 'goto');
+  const docked = run(sim, 14 * 3600, 3);
+  const phases = sim.log.filter(l => l.text.startsWith('Piloto IA')).map(l => l.text);
+  if (process.env.VERBOSE) console.log(phases.join('\n'), `\nLH2 ${(lh0 - sim.ship.lh2).toFixed(0)} kg, N2H4 ${(n0 - sim.ship.n2h4).toFixed(0)} kg, ${(sim.t / 3600).toFixed(1)} h`);
+  assert.ok(docked, `no acopló: fase ${sim.ai.phase} · ${sim.ai.note}\n${phases.join('\n')}`);
+  assert.ok(lh0 - sim.ship.lh2 > 0, 'usó el motor principal');
+  assert.ok(n0 - sim.ship.n2h4 < 500, `hidracina ${(n0 - sim.ship.n2h4).toFixed(0)} kg`);
+});
+
+test('Piloto IA · ir a Umbral desde 600 km: transferencia, corrección, salto CW y acople', () => {
+  const sim = nearUmbral(21, 600_000, 80_000, 0);
+  sim.setTarget('umbral');
+  engageAi(sim, 'goto');
+  const docked = run(sim, 48 * 3600, 6);
+  const said = sim.log.filter(l => l.text.startsWith('Piloto IA')).map(l => l.text);
+  assert.ok(docked, `no acopló: fase ${sim.ai.phase} · ${sim.ai.note}\n${said.join('\n')}`);
+  assert.ok(said.some(t => t.includes('corrección de trayectoria')), 'hizo una corrección a mitad de camino');
+  assert.ok(said.some(t => t.includes('salto corto')), 'terminó con un salto corto');
+});
+
+test('Piloto IA: una orden manual de actitud lo desconecta', () => {
+  const sim = nearUmbral(14, 40_000, 0, 0);
+  sim.setTarget('umbral');
+  engageAi(sim, 'goto');
+  assert.equal(sim.ai.active, true);
+  sim.manualOverride('actitud manual');
+  assert.equal(sim.ai.active, false);
+  assert.equal(sim.ap.burn, null);
+});

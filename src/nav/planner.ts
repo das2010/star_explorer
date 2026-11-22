@@ -322,3 +322,63 @@ export function planRendezvous(kb: KnowledgeBase, sid: string, targetId: string,
   b.dvTotal = len(b.dv1) + len(b.dv2);
   return b;
 }
+
+export interface InterceptPlan { ok: boolean; reason?: string; refId: string; tBurn: number; tArrive: number; dv1: Vec3; dv2: Vec3 }
+
+/**
+ * Un solo arco de Lambert (modelo kepleriano alrededor del cuerpo de referencia): encender en tBurn para llegar en
+ * tArrive al objetivo desplazado en `aim` (marco inercial). Sirve para correcciones a mitad de camino (misma llegada)
+ * y para los saltos cortos de acercamiento. dv1: Δv inercial del encendido; dv2: el que iguala la velocidad al llegar.
+ */
+export function planIntercept(kb: KnowledgeBase, sid: string, targetId: string, shipR: Vec3, shipV: Vec3, t: number, tBurn: number, tArrive: number, aim: Vec3 = v3()): InterceptPlan {
+  const fail = (reason: string): InterceptPlan => ({ ok: false, reason, refId: '', tBurn, tArrive, dv1: v3(), dv2: v3() });
+  const tgt = kb.tracks.get(targetId);
+  if (!tgt || tgt.systemId !== sid || !tgt.parent) return fail('El objetivo no tiene órbita conocida en este sistema.');
+  const ref = modelReference(kb, sid, shipR, t);
+  if (ref.id !== tgt.parent) return fail(`fuera de la esfera de influencia de ${kb.tracks.get(tgt.parent)?.name ?? tgt.parent}`);
+  const p = kb.predict(targetId, tArrive), q = kb.predict(ref.id, tArrive);
+  if (!p || !q || tArrive <= tBurn) return fail('Sin predicción del objetivo.');
+  const s1 = propagate({ r: sub(shipR, ref.p), v: sub(shipV, ref.v) }, ref.mu, tBurn - t);
+  const r2 = add(sub(p.r, q.r), aim);
+  const sol = lambert(s1.r, r2, tArrive - tBurn, ref.mu, cross(s1.r, s1.v));
+  if (!sol) return fail('Geometría degenerada.');
+  const refR = kb.tracks.get(ref.id)?.radius?.v ?? 0;
+  // el arco no debe cruzar el cuerpo de referencia (muestreo del tramo recorrido)
+  for (let k = 1; k < 8; k++) if (len(propagate({ r: s1.r, v: sol.v1 }, ref.mu, ((tArrive - tBurn) * k) / 8).r) < refR * 1.03) return fail('El arco cruza el cuerpo de referencia.');
+  return { ok: true, refId: ref.id, tBurn, tArrive, dv1: sub(sol.v1, s1.v), dv2: sub(sub(p.v, q.v), sol.v2) };
+}
+
+/**
+ * Salto corto de encuentro con las ecuaciones de Clohessy-Wiltshire (marco orbital local del objetivo: x radial hacia
+ * afuera, y a lo largo de la órbita, z normal). Robusto a pocos km, donde Lambert queda casi degenerado.
+ * Estados absolutos en el mismo marco que `ref`; se propagan (dos cuerpos) hasta tB y desde ahí se resuelve el arco
+ * que llega en tArr al punto `aimLvlh` relativo al objetivo. dv1: Δv inercial en tB; dv2: frenado (módulo) al llegar.
+ */
+export function planHopCW(ship: { r: Vec3; v: Vec3 }, tgt: { r: Vec3; v: Vec3 }, ref: { p: Vec3; v: Vec3; mu: number }, t: number, tB: number, tArr: number, aimLvlh: Vec3): { dv1: Vec3; dv2: number; period: number } | null {
+  const s1 = propagate({ r: sub(ship.r, ref.p), v: sub(ship.v, ref.v) }, ref.mu, tB - t);
+  const g1 = propagate({ r: sub(tgt.r, ref.p), v: sub(tgt.v, ref.v) }, ref.mu, tB - t);
+  const rT = len(g1.r);
+  const h = cross(g1.r, g1.v);
+  const n = len(h) / (rT * rT);
+  const X = norm(g1.r), Z = norm(h), Y = cross(Z, X);
+  const rr = sub(s1.r, g1.r);
+  const vRot = sub(sub(s1.v, g1.v), cross(scale(Z, n), rr));
+  const x0 = dot(rr, X), y0 = dot(rr, Y), z0 = dot(rr, Z);
+  const vx0 = dot(vRot, X), vy0 = dot(vRot, Y), vz0 = dot(vRot, Z);
+  const T = tArr - tB, nt = n * T, c = Math.cos(nt), s = Math.sin(nt);
+  // en el plano: [xf, yf] = Φrr·[x0, y0] + M·[vx, vy]
+  const ax = aimLvlh.x - (4 - 3 * c) * x0;
+  const ay = aimLvlh.y - (6 * (s - nt) * x0 + y0);
+  const m11 = s / n, m12 = (2 * (1 - c)) / n, m21 = (2 * (c - 1)) / n, m22 = (4 * s - 3 * nt) / n;
+  const det = m11 * m22 - m12 * m21;
+  if (Math.abs(det) < 1e-9 * T * T || Math.abs(s) < 1e-6) return null;
+  const vx = (m22 * ax - m12 * ay) / det, vy = (-m21 * ax + m11 * ay) / det;
+  const vz = ((aimLvlh.z - c * z0) * n) / s;
+  const dvL = v3(vx - vx0, vy - vy0, vz - vz0);
+  const dv1 = add(add(scale(X, dvL.x), scale(Y, dvL.y)), scale(Z, dvL.z));
+  // velocidad relativa al llegar (marco rotante) = lo que hay que frenar
+  const vxf = 3 * n * s * x0 + c * vx + 2 * s * vy;
+  const vyf = -6 * n * (1 - c) * x0 - 2 * s * vx + (4 * c - 3) * vy;
+  const vzf = -n * s * z0 + c * vz;
+  return { dv1, dv2: Math.hypot(vxf, vyf, vzf), period: (2 * Math.PI) / n };
+}

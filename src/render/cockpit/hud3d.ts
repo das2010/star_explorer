@@ -2,6 +2,7 @@
 // Por defecto sólo: retícula, objetivo, dirección del movimiento, referencias de aproximación y avisos.
 // El modo técnico agrega todas las etiquetas de contactos y los vectores orbitales.
 import * as THREE from 'three';
+import { PHASE_LABEL } from '../../sim/aipilot.ts';
 import type { Simulation } from '../../sim/simulation.ts';
 import { fmtKm, WARP_LEVELS } from '../../sim/simulation.ts';
 import { sub, len, norm, scale, cross, v3, dot } from '../../core/vec3.ts';
@@ -129,6 +130,7 @@ export class HudLayer {
     let t = this.texts[this.usedT];
     if (!t) { t = new TextSprite(); this.texts.push(t); this.group.add(t.sprite); }
     t.sprite.visible = true;
+    t.sprite.center.set(0.5, 0.5); (t.sprite.material as THREE.SpriteMaterial).opacity = 1; // el pool se reutiliza
     this.usedT++;
     return t;
   }
@@ -258,9 +260,13 @@ export class HudLayer {
       const t = this.text(); this.place(t.sprite, eye, qRotate(s.q, norm(v3(1, 0, 0.27))));
       t.set([{ t: last.text.length > 110 ? last.text.slice(0, 108) + '…' : last.text, c: C_RED }], 'center'); t.height(0.034);
     }
-    if (!technical) return;
+    // piloto IA: fase y lo que está haciendo, arriba del parabrisas
+    if (sim.ai.active) {
+      const t = this.text(); this.place(t.sprite, eye, qRotate(s.q, norm(v3(1, 0, 0.215))));
+      t.set([{ t: `PILOTO IA · ${PHASE_LABEL[sim.ai.phase]}`, c: C_NAV, size: 0.85 }, { t: sim.ai.note.length > 120 ? sim.ai.note.slice(0, 118) + '…' : sim.ai.note, c: C_WHITE, size: 0.75 }], 'center'); t.height(0.05);
+    }
     // ── modo técnico: vectores orbitales y todos los contactos con incertidumbre y antigüedad ──
-    if (ref) {
+    if (ref && technical) {
       const vr = sub(est.v, ref.v), rr = sub(est.r, ref.p);
       if (len(vr) > 1e-3) {
         const nrm = norm(cross(rr, vr));
@@ -278,6 +284,13 @@ export class HudLayer {
       if (d < 1) continue;
       const dir = norm(rel);
       const col = tr.status === 'observado' ? C_DIM : C_VIO;
+      if (!technical) {
+        // modo normal: sólo un rombo tenue con el nombre (clic sobre él para elegirlo como objetivo)
+        const m = this.sprite('diamond', col); this.place(m, eye, dir); m.scale.set(0.016, 0.016, 1); (m.material as THREE.SpriteMaterial).opacity = 0.55;
+        const t = this.text(); this.place(t.sprite, eye, dir);
+        t.set([{ t: tr.name, c: col, size: 0.8 }]); t.height(0.026); t.sprite.center.set(-0.1, 0.5); (t.sprite.material as THREE.SpriteMaterial).opacity = 0.6;
+        continue;
+      }
       const m = this.sprite('diamond', col); this.place(m, eye, dir); m.scale.set(0.022, 0.022, 1);
       if (p.sigma / d > 0.01) { const r = this.sprite('ring', col); this.place(r, eye, dir); const k = Math.min(1.5, 2 * p.sigma / d * 128 / 112); r.scale.set(k, k, 1); (r.material as THREE.SpriteMaterial).opacity = 0.4; }
       const age = sim.t - tr.lastEmit;
