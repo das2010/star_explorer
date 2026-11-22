@@ -33,12 +33,28 @@ export interface ConsoleHost {
 }
 
 /** Preferencias de presentación (por espectador; no son estado de la simulación). */
-export interface Prefs { effects: number; technical: boolean; sensitivity: number }
+export type GfxPreset = 'baja' | 'media' | 'alta' | 'ultra' | 'custom';
+export interface Prefs {
+  effects: number; technical: boolean; sensitivity: number; sound: boolean; volume: number; invertDrag: boolean;
+  // gráficos
+  gfxPreset: GfxPreset; renderScale: number; shadows: number; particles: number; glassFx: boolean; glow: boolean;
+  exposure: number; fovScale: number; fpsCap: number; showFps: boolean; msaa: boolean;
+}
+/** Niveles de calidad: fijan resolución, sombras, partículas y efectos del cristal. */
+export const GFX_PRESETS: Record<Exclude<GfxPreset, 'custom'>, Pick<Prefs, 'renderScale' | 'shadows' | 'particles' | 'glassFx' | 'glow'>> = {
+  baja: { renderScale: 0.6, shadows: 0, particles: 0.35, glassFx: false, glow: true },
+  media: { renderScale: 0.8, shadows: 1024, particles: 0.6, glassFx: true, glow: true },
+  alta: { renderScale: 1, shadows: 2048, particles: 1, glassFx: true, glow: true },
+  ultra: { renderScale: 1.25, shadows: 4096, particles: 1, glassFx: true, glow: true },
+};
 
 export class Panels {
   sim: Simulation;
   hosts: ConsoleHost[] = [];
-  prefs: Prefs = { effects: 0.6, technical: false, sensitivity: 1 };
+  prefs: Prefs = {
+    effects: 0.6, technical: false, sensitivity: 1, sound: true, volume: 1, invertDrag: true,
+    gfxPreset: 'alta', ...GFX_PRESETS.alta, exposure: 1, fovScale: 1, fpsCap: 0, showFps: false, msaa: true,
+  };
   // estado de formularios
   nav = { zoom: 0, center: 'ref' as 'ref' | 'ship', when: 'apo' as 'now' | 'apo' | 'peri' | 'min', minutes: 10, dv: v3(0, 0, 0), traj: null as ReturnType<typeof predictTrajectory> | null, trajT: -1e9 };
   wp = { dest: 'gj784', center: 'gj784', az: 180, el: 0, vEff: 400, reserve: true, alt: true, zoom: 0, sol: null as WarpSolution | null, alts: null as WarpSolution | null, solT: -1e9, key: '' };
@@ -49,6 +65,8 @@ export class Panels {
   audioToggle: () => void = () => {};
   sonifyToggle: () => void = () => {};
   onPrefs: () => void = () => {};
+  /** Abre o cierra el panel de ajustes del juego (pulsador AJUSTES del tablero). */
+  onSettings: () => void = () => {};
   /** Las consolas avisan qué pantallas están sin energía (bus de la nave). */
   powered: (id: string) => boolean = () => true;
 
@@ -643,25 +661,12 @@ export class Panels {
     const debrief = m.finished ? this.debrief() : '';
     const lvl: Record<string, string> = { alarma: 'bad', aviso: 'warnc', ciencia: 'vio', mision: '', asistente: 'cy', info: 'dim' };
     const log = s.log.slice(-40).reverse().map(l => `<div class="logl ${lvl[l.level] ?? ''}"><span class="dim">${fmtDuration(l.t)}</span> ${esc(l.text)}</div>`).join('');
-    const p = this.prefs;
     return `${debrief}<h3>Expedición Golondrina — HR 7703 → GJ 784 → HR 7703</h3>${steps}
       <h3>Opcional</h3><div class="hyp ${m.optional.petrel !== undefined ? 'apoyada' : ''}">Rescatar la Petrel y su registrador ${m.optional.petrel !== undefined ? '<span class="ok">✓</span>' : ''}<div class="note">Su RTG debería seguir tibio: el infrarrojo puede encontrarla aunque no transmita.</div></div>
       <h3>Registro de a bordo</h3><div class="logbox">${log}</div>
-      <h3>Controles</h3>
-      <div class="kv"><span class="k">Rotación</span><span>W/S cabeceo · A/D guiñada · Q/E rolido · o arrastrar el controlador del apoyabrazos derecho (arriba/abajo cabeceo, lados guiñada, Alt + lados rolido)</span>
-      <span class="k">Traslación RCS</span><span>H/N adelante/atrás · J/L izq./der. · I/K arriba/abajo</span>
-      <span class="k">Motor principal</span><span>Shift/Ctrl acelerador · Z máximo · X corte (o arrastrar la palanca)</span>
-      <span class="k">Asistentes</span><span>T mantener · R anular rotación · B prógrado · G retrógrado · botonera bajo las pantallas</span>
-      <span class="k">Tiempo</span><span>, más lento · . más rápido · / ×1</span>
-      <span class="k">Mirar</span><span>arrastrar con el ratón (o botón derecho) · rueda: inclinarse hacia donde mirás · C vista libre · doble clic o Esc: al frente</span>
-      <span class="k">Consolas</span><span>1 navegación · 2 sistemas · 3 ciencia · 4 bitácora · clic en una pantalla para consultarla</span>
-      <span class="k">Vista</span><span>V cabina/exterior · F/+/− campo visual (telescopio) · M (o º) modo técnico</span></div>
-      <p class="note">Mientras operás una consola, los mandos de vuelo del teclado quedan bloqueados (Esc para volver).</p>
-      <h3>Opciones</h3>
-      <div class="row"><button data-act="mode">${s.settings.assisted ? 'Modo Asistido (explicaciones y sugerencias)' : 'Modo Experto (datos crudos)'}</button><button data-act="audio">Sonido</button><button data-act="sonify">Sonificación de partículas</button></div>
-      <div class="row"><button data-act="effects">Movimiento de cámara: ${p.effects >= 1 ? 'intenso' : p.effects > 0 ? 'moderado' : 'apagado'}</button><button data-act="technical" class="${p.technical ? 'on' : ''}">Modo técnico ${p.technical ? 'activo' : 'apagado'}</button></div>
-      <div class="row"><button data-act="save">Guardar expedición</button><button data-act="load">Cargar</button></div>
-      <p class="note">Ambos niveles usan exactamente la misma física.</p>`;
+      <h3>Ajustes y controles</h3>
+      <div class="row"><button data-act="settings">⚙ Abrir ajustes</button><span class="note">También con el pulsador ⚙ AJUSTES del tablero (a la derecha de la alarma) o la tecla O.</span></div>
+      <p class="note">Mientras operás una consola, los mandos de vuelo del teclado quedan bloqueados (Esc para volver).</p>`;
   }
 
   private debrief(): string {
@@ -730,6 +735,7 @@ export class Panels {
       case 'effects': this.prefs.effects = this.prefs.effects >= 1 ? 0 : this.prefs.effects >= 0.6 ? 1 : 0.6; this.onPrefs(); break;
       case 'technical': this.prefs.technical = !this.prefs.technical; this.onPrefs(); break;
       case 'mode': s.settings.assisted = !s.settings.assisted; break;
+      case 'settings': this.onSettings(); break;
       case 'save': this.onSave(); break;
       case 'load': this.onLoad(); break;
       case 'audio': this.audioToggle(); break;

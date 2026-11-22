@@ -20,6 +20,8 @@ export class ShipEffects {
   private vel: THREE.Vector3[] = []; private life = new Float32Array(N); private maxLife = new Float32Array(N);
   private next = 0; private jit = new Float32Array(N); private acc: Record<string, number> = {};
   private puffs: THREE.Points;
+  /** Densidad de partículas elegida en los ajustes (0 apagadas … 1 completas). */
+  density = 1;
   private streaks: THREE.LineSegments; private streakPos: Float32Array; private streakState: { r: number; a: number; z: number; v: number }[] = [];
 
   constructor() {
@@ -61,7 +63,7 @@ export class ShipEffects {
       for (const nz of NOZZLES) {
         const k = Math.min(1, fire[nz.id]);
         if (k <= 0.02) continue;
-        this.acc[nz.id] = (this.acc[nz.id] ?? 0) + dt * 260 * k;
+        this.acc[nz.id] = (this.acc[nz.id] ?? 0) + dt * 260 * k * this.density;
         while (this.acc[nz.id] >= 1) { this.acc[nz.id] -= 1; this.spawn(nz.p, nz.d, shipQ); }
       }
     }
@@ -78,7 +80,8 @@ export class ShipEffects {
     const ga = this.puffs.geometry.attributes;
     (ga.position as THREE.BufferAttribute).needsUpdate = true; (ga.alpha as THREE.BufferAttribute).needsUpdate = true; (ga.psize as THREE.BufferAttribute).needsUpdate = true;
     // ── túnel de pliegue: estelas que corren hacia atrás a lo largo del eje de avance ──
-    this.streaks.visible = transit;
+    this.streaks.visible = transit && this.density > 0;
+    this.streaks.geometry.setDrawRange(0, Math.round(this.streakState.length * this.density) * 2);
     if (transit) {
       const fwd = new THREE.Vector3(1, 0, 0).applyQuaternion(shipQ), up = new THREE.Vector3(0, 0, 1).applyQuaternion(shipQ);
       const side = new THREE.Vector3().crossVectors(up, fwd);

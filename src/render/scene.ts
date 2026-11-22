@@ -45,9 +45,17 @@ export class CockpitScene {
   private planetShine = new THREE.DirectionalLight(0xffffff, 0);
   private interiorAmbient = new THREE.AmbientLight(0x26303f, 0.09);
 
-  constructor(canvas: HTMLCanvasElement, cockpit: Cockpit) {
+  /** Escala de resolución de render (1 = nativa hasta 2× de densidad; > 1 sobremuestreo). */
+  renderScale = 1;
+  /** Factor del campo visual de base elegido en los ajustes. */
+  fovScale = 1;
+  /** Halo amplio alrededor de la estrella (resplandor en el ojo y el cristal). */
+  glow = true;
+  private vw = 1; private vh = 1;
+
+  constructor(canvas: HTMLCanvasElement, cockpit: Cockpit, opts: { antialias?: boolean } = {}) {
     // en desarrollo se conserva el búfer para poder capturar la imagen aunque la pestaña esté oculta
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true, preserveDrawingBuffer: import.meta.env.DEV });
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: opts.antialias ?? true, logarithmicDepthBuffer: true, preserveDrawingBuffer: import.meta.env.DEV });
     this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
     // exposición fija y mapeo tonal: el exterior y la cabina comparten luz; las pantallas no se mapean (legibles siempre)
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -89,12 +97,30 @@ export class CockpitScene {
   }
 
   resize(w: number, h: number) {
+    this.vw = w; this.vh = h;
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     const wasBase = Math.abs(this.fovDeg - this.baseFov) < 0.01;
-    this.baseFov = Math.min(88, Math.max(66, 2 * Math.atan(Math.tan(32 * Math.PI / 180) / (w / h)) * 180 / Math.PI));
+    this.baseFov = Math.min(110, Math.max(40, Math.min(88, Math.max(66, 2 * Math.atan(Math.tan(32 * Math.PI / 180) / (w / h)) * 180 / Math.PI)) * this.fovScale));
     if (wasBase) this.fovDeg = this.baseFov;
     this.camera.updateProjectionMatrix();
+  }
+
+  /** Tamaño real del búfer de render (px). */
+  bufferSize() { const v = this.renderer.getDrawingBufferSize(new THREE.Vector2()); return { w: v.x, h: v.y }; }
+
+  /** Ajustes gráficos (se aplican en caliente, salvo el suavizado MSAA que exige recrear el contexto). */
+  setGraphics(o: { renderScale: number; shadows: number; exposure: number; glow: boolean; fovScale: number; particles: number }) {
+    this.renderScale = o.renderScale;
+    this.renderer.setPixelRatio(Math.min(2.5, Math.min(2, window.devicePixelRatio) * o.renderScale));
+    const sl = this.sunLight, want = o.shadows > 0;
+    sl.castShadow = want;
+    if (want && sl.shadow.mapSize.x !== o.shadows) { sl.shadow.mapSize.set(o.shadows, o.shadows); sl.shadow.map?.dispose(); sl.shadow.map = null; }
+    this.renderer.toneMappingExposure = o.exposure;
+    this.glow = o.glow;
+    this.fx.density = o.particles;
+    this.fovScale = o.fovScale;
+    this.resize(this.vw, this.vh);
   }
 
   /** Vector relativo a la nave → posición de escena (comprimida). */
@@ -295,7 +321,7 @@ export class CockpitScene {
         this.starGlow.scale.set(gl, gl, 1);
         (this.starGlow.material as THREE.SpriteMaterial).color.setRGB(...blackbodyRGB(b.teff ?? 5000));
         // halo amplio y tenue (dispersión en el ojo y en el cristal): se nota sin encandilar
-        this.sunHalo.visible = true;
+        this.sunHalo.visible = this.glow;
         this.sunHalo.position.copy(o.position);
         this.sunHalo.scale.set(gl * 6, gl * 6, 1);
         (this.sunHalo.material as THREE.SpriteMaterial).color.setRGB(...blackbodyRGB(b.teff ?? 5000));

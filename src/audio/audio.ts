@@ -10,6 +10,8 @@ export class ShipAudio {
   ctx: AudioContext | null = null;
   enabled = true;
   sonifyParticles = true;
+  /** Volumen general (1 = nominal). */
+  volume = 1;
   private master!: GainNode;
   private noiseBuf!: AudioBuffer;
   private humGain!: GainNode; private hum!: OscillatorNode;
@@ -160,7 +162,7 @@ export class ShipAudio {
 
   update(sim: Simulation, dt: number, started: boolean) {
     if (!this.ctx) return;
-    this.master.gain.setTargetAtTime(this.enabled ? 0.4 : 0, this.ctx.currentTime, 0.05);
+    this.master.gain.setTargetAtTime(this.enabled ? 0.4 * this.volume : 0, this.ctx.currentTime, 0.05);
     if (!this.enabled) return;
     const s = sim.ship, now = this.ctx.currentTime;
     const powered = started && (!!s.docked || s.tel.powerGen > 0 || s.battery > 0);

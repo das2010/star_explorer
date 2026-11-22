@@ -11,6 +11,7 @@ import type { Prefs } from './ui/panels.ts';
 import { ConsoleLayer } from './ui/consoles.ts';
 import type { ConsoleDef } from './ui/consoles.ts';
 import { ShipAudio } from './audio/audio.ts';
+import { SettingsMenu } from './ui/settings.ts';
 import { tipFor, tipForScreen, tipForConsole } from './ui/tooltips.ts';
 import type { TipInfo } from './ui/tooltips.ts';
 import { v3, len, sub } from './core/vec3.ts';
@@ -21,8 +22,13 @@ const view = document.getElementById('view')!;
 const glCanvas = document.getElementById('gl') as HTMLCanvasElement;
 const techCanvas = document.getElementById('tech') as HTMLCanvasElement;
 const techCtx = techCanvas.getContext('2d')!;
+const fpsEl = document.createElement('div'); fpsEl.id = 'fps'; view.appendChild(fpsEl);
 const cockpit = new Cockpit();
-const scene = new CockpitScene(glCanvas, cockpit);
+// el suavizado MSAA se fija al crear el contexto WebGL: se lee de las preferencias guardadas antes de crearlo
+const PREF_KEY = 'star-explorer-prefs';
+let msaaBoot = true;
+try { msaaBoot = (JSON.parse(localStorage.getItem(PREF_KEY) ?? '{}') as Partial<Prefs>).msaa ?? true; } catch { /* sin preferencias */ }
+const scene = new CockpitScene(glCanvas, cockpit, { antialias: msaaBoot });
 const audio = new ShipAudio();
 
 // ── consolas (las antiguas pestañas, ahora en la cabina) ──
@@ -52,10 +58,14 @@ consoles.onPose = (id, a, t) => {
 const panels = new Panels(sim, DEFS.map(d => ({ id: d.id, title: d.title, key: `[${d.key}]`, tabs: d.tabs, root: consoles.items.get(d.id)!.el })));
 panels.powered = id => cockpit.consolePowered(sim, id);
 
-const PREF_KEY = 'star-explorer-prefs';
 try { Object.assign(panels.prefs, JSON.parse(localStorage.getItem(PREF_KEY) ?? '{}') as Partial<Prefs>); } catch { /* sin preferencias guardadas */ }
 const applyPrefs = () => {
   cockpit.view.effects = panels.prefs.effects;
+  audio.enabled = panels.prefs.sound; audio.volume = panels.prefs.volume;
+  const P = panels.prefs;
+  scene.setGraphics({ renderScale: P.renderScale, shadows: P.shadows, exposure: P.exposure, glow: P.glow, fovScale: P.fovScale, particles: P.particles });
+  cockpit.glassFx = P.glassFx;
+  fpsEl.style.display = P.showFps ? 'block' : 'none';
   techCanvas.style.display = panels.prefs.technical ? 'block' : 'none';
   try { localStorage.setItem(PREF_KEY, JSON.stringify(panels.prefs)); } catch { /* almacenamiento no disponible */ }
 };
@@ -74,7 +84,10 @@ panels.onLoad = () => {
   panels.sim = sim;
   sim.say('info', 'Expedición restaurada.');
 };
-panels.audioToggle = () => { audio.start(); audio.enabled = !audio.enabled; };
+panels.audioToggle = () => { audio.start(); panels.prefs.sound = !panels.prefs.sound; applyPrefs(); };
+// ajustes del juego: pulsador AJUSTES del tablero, tecla O o la bitácora; la simulación queda en pausa mientras está abierto
+const settings = new SettingsMenu({ panels, audio, applyPrefs, gfxInfo: () => ({ ...scene.bufferSize(), fov: scene.baseFov, msaaActive: msaaBoot }), onToggle: open => { cockpit.settingsOpen = open; if (open) { keys.clear(); focusConsole(null); } } });
+panels.onSettings = () => settings.toggle();
 panels.sonifyToggle = () => { audio.sonifyParticles = !audio.sonifyParticles; sim.say('info', `Sonificación del detector de partículas ${audio.sonifyParticles ? 'activada' : 'desactivada'} (cuentas convertidas en clics).`); };
 if (import.meta.env.DEV) Object.assign(window, { __se: () => sim, __pn: () => panels, __ck: () => cockpit, __sc: () => scene, __au: () => audio });
 
@@ -104,6 +117,11 @@ const flightLocked = () => !!consoles.focused;
 const keys = new Set<string>();
 window.addEventListener('keydown', e => {
   const tag = (e.target as HTMLElement).tagName;
+  if (settings.open) {
+    // con los ajustes abiertos sólo valen Esc y O (cerrar); el resto del teclado es del panel
+    if ((e.code === 'Escape' || e.code === 'KeyO') && !e.repeat) { e.preventDefault(); settings.close(); }
+    return;
+  }
   if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') { if (e.code === 'Escape') (e.target as HTMLElement).blur(); return; }
   if (!started) return;
   if (e.code === 'Escape') {
@@ -121,6 +139,7 @@ window.addEventListener('keydown', e => {
     case 'Backquote': case 'IntlBackslash': case 'KeyM': panels.runAction('technical'); return;
     case 'KeyC': if (document.pointerLockElement) document.exitPointerLock(); else { focusConsole(null); void glCanvas.requestPointerLock(); } return;
     case 'KeyV': scene.external = !scene.external; return;
+    case 'KeyO': if (!e.repeat) settings.toggle(); return;
     case 'KeyF': scene.fovDeg = scene.fovDeg > 40 ? 8 : scene.baseFov; return;
     case 'Equal': case 'NumpadAdd': scene.fovDeg = Math.max(1, scene.fovDeg * 0.7); return;
     case 'Minus': case 'NumpadSubtract': scene.fovDeg = Math.min(90, scene.fovDeg / 0.7); return;
@@ -255,7 +274,7 @@ window.addEventListener('pointermove', e => {
   if (looking) {
     const dx = e.clientX - lx, dy = e.clientY - ly; lx = e.clientX; ly = e.clientY;
     if (scene.external) { scene.extYaw -= dx * 0.006; scene.extPitch = Math.max(-1.4, Math.min(1.4, scene.extPitch + dy * 0.006)); }
-    else { consoles.setFocused(null); for (const h of panels.hosts) h.focused = false; cockpit.view.look(-dx, -dy, panels.prefs.sensitivity); } // arrastre invertido: se "toma" la escena (la vista libre C sigue como ratón normal)
+    else { consoles.setFocused(null); for (const h of panels.hosts) h.focused = false; const k = panels.prefs.invertDrag ? -1 : 1; cockpit.view.look(k * dx, k * dy, panels.prefs.sensitivity); } // por omisión se "toma" la escena (la vista libre C sigue como ratón normal)
     return;
   }
   hoverX = e.clientX; hoverY = e.clientY;
@@ -327,7 +346,7 @@ function frame(nowMs: number) {
   const dt = Math.min(0.1, Math.max(0, (nowMs - last) / 1000));
   last = nowMs;
   const now = nowMs / 1000;
-  if (started) { readPilot(dt); sim.advance(dt); sim.tryDock(); }
+  if (started && !settings.open) { readPilot(dt); sim.advance(dt); sim.tryDock(); }
   // efectos de presencia: aceleración propia en el marco de la nave
   const act = sim.lastAct;
   const mass = sim.ship.tel.mass || 72_000;
@@ -376,7 +395,22 @@ function frame(nowMs: number) {
   if (gk !== guideKey) { if (guideKey && gk) audio.guideChanged(); guideKey = gk; }
   drawTechnical();
 }
-function loop(nowMs: number) { frame(nowMs); requestAnimationFrame(loop); }
+// límite de cuadros opcional (ahorro de energía) y contador de rendimiento
+let lastShown = 0, fpsN = 0, fpsT = performance.now(), fpsWork = 0;
+function loop(nowMs: number) {
+  requestAnimationFrame(loop);
+  const cap = panels.prefs.fpsCap;
+  if (cap > 0 && nowMs - lastShown < 1000 / cap - 2) return;
+  lastShown = nowMs;
+  const t0 = performance.now();
+  frame(nowMs);
+  fpsWork += performance.now() - t0; fpsN++;
+  if (panels.prefs.showFps && nowMs - fpsT > 500) {
+    const b = scene.bufferSize();
+    fpsEl.textContent = `${Math.round(fpsN * 1000 / (nowMs - fpsT))} FPS · ${(fpsWork / fpsN).toFixed(1)} ms · ${b.w}×${b.h}`;
+    fpsN = 0; fpsWork = 0; fpsT = nowMs;
+  } else if (!panels.prefs.showFps) { fpsN = 0; fpsWork = 0; fpsT = nowMs; }
+}
 // verificación en desarrollo: avanzar cuadros aunque el navegador frene la animación de una pestaña oculta
 if (import.meta.env.DEV) Object.assign(window, { __frames: (n: number, dtMs = 33) => { last = Math.max(last, performance.now() - dtMs); for (let i = 0; i < n; i++) frame(last + dtMs); } });
 let prevDocked: string | null = sim.ship.docked;

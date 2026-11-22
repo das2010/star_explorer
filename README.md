@@ -36,7 +36,8 @@ Se juega sentado en la cabina, a pantalla completa: parabrisas panorámico, cons
 * **Frente derecho:** estado de la nave (potencia, energía, propulsante, temperaturas, advertencias).
 * **Fascia:** empuje solicitado y aplicado, modo de propulsión, asistentes, preparación del pliegue, misión o mensajes y cronómetro.
 * **Botonera y pedestal:** asistentes de actitud y traslación, aceleración temporal, radiadores, lidar, radar, fijación de posición y pulsadores protegidos de desacople, formación del campo y aborto.
-* **Consolas:** 1 navegación (NAV, PLIEGUE, CARTA) · 2 sistemas · 3 ciencia · 4 bitácora (misión, registro, opciones, guardar y cargar).
+* **Consolas:** 1 navegación (NAV, PLIEGUE, CARTA) · 2 sistemas · 3 ciencia · 4 bitácora (misión y registro).
+* **Ajustes del juego:** pulsador ⚙ AJUSTES del tablero, a la derecha de la alarma maestra (o tecla O). Abre un panel con nivel de ayuda, sonido y volumen, sonificación, movimiento de cámara, sensibilidad y sentido del arrastre para mirar, modo técnico, gráficos (niveles de calidad Baja/Media/Alta/Ultra, resolución de render 50–150 %, sombras, partículas, polvo y reflejos del vidrio, resplandor del sol, brillo, campo visual, límite de cuadros, suavizado MSAA y contador de rendimiento), guardar o cargar la expedición y la lista de controles. La simulación queda en pausa mientras está abierto.
 
 ## Controles
 
@@ -51,7 +52,8 @@ Se juega sentado en la cabina, a pantalla completa: parabrisas panorámico, cons
 | Consolas | se iluminan al mirarlas; 1–4 o clic simple para abrirlas; la misma tecla o Esc vuelve al frente |
 | Operar | clic en botones, interruptores, pantallas y lámpara de ALARMA (reconoce la alarma) |
 | Vista | V cabina/exterior · F, +, − campo visual (telescopio) · M modo técnico |
+| Ajustes | O (o el pulsador ⚙ AJUSTES del tablero) · Esc para cerrar |
 
 En modo Asistido, la cabina señala en cian el control que pide el paso actual de la misión, y la pantalla de misión dice qué hacer y dónde. Al pasar el cursor por cualquier control aparece una ayuda con su efecto y su atajo. El HUD muestra el horizonte local de la referencia con el rumbo y el cabeceo.
 
-Mientras se opera una consola, los mandos de vuelo del teclado quedan bloqueados (Esc para volver). El movimiento de cámara (respuesta al empuje, vibración) se ajusta en la bitácora.
+Mientras se opera una consola, los mandos de vuelo del teclado quedan bloqueados (Esc para volver). El movimiento de cámara (respuesta al empuje, vibración) se ajusta en el panel de ajustes.

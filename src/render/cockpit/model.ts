@@ -26,7 +26,7 @@ export interface Control {
   capMat: THREE.MeshStandardMaterial | null; legMat?: THREE.MeshBasicMaterial; kind: 'button' | 'toggle' | 'guarded' | 'lever' | 'stick';
   lit: boolean; color: THREE.Color; lever?: THREE.Object3D; cover?: THREE.Object3D; pos: V;
 }
-export interface Lamp { id: string; mat: THREE.MeshBasicMaterial; color: THREE.Color; on: boolean; blink: boolean; pos: V }
+export interface Lamp { id: string; mat: THREE.MeshBasicMaterial; color: THREE.Color; on: boolean; blink: boolean; pos: V; /** Brillo apagado (retroiluminación de la leyenda); por omisión 0,1 con energía. */ idle?: number }
 export interface ConsoleAnchor { id: string; pos: V; right: V; up: V; normal: V; widthM: number; heightM: number }
 
 export interface CockpitModel {
@@ -441,6 +441,13 @@ export function buildCockpit(): CockpitModel {
     controls.push({ id: 'master', act: 'master', v: '', label: 'ALARMA', mesh: mm, cap: null, capMat: null, kind: 'button', lit: false, color: new THREE.Color(0xff3b30), pos: at(FF, 0.485, 0) });
   }
   lamp('caution', 'PRECAUCIÓN', at(FF, -0.525, 0), FF.r, FF.u, FF.n, 0xffb347, 0.05, 0.03);
+  { // ajustes del juego: pulsador iluminado junto a la alarma maestra (retroiluminación tenue siempre; plena con el panel abierto)
+    const sp = at(FF, 0.534, 0);
+    const sb = lamp('settings', '⚙ AJUSTES', sp, FF.r, FF.u, FF.n, 0xd8ecff, 0.046, 0.03);
+    lamps.get('settings')!.idle = 0.42;
+    sb.userData.control = 'settings'; pickables.push(sb);
+    controls.push({ id: 'settings', act: 'settings', v: '', label: 'AJUSTES', mesh: sb, cap: null, capMat: null, kind: 'button', lit: false, color: new THREE.Color(0xd8ecff), pos: sp });
+  }
   // Panel inferior: asistentes de actitud y traslación, aceleración temporal
   {
     // vidrio táctil a ras: 0,84 × 0,068 m en dos filas de teclas de ~3 cm (3072 px: leyendas nítidas al inclinarse)

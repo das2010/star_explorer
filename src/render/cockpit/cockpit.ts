@@ -24,6 +24,10 @@ export class Cockpit {
   started = false;
   tactical: TacticalView = { range: 2e9 };
   masterActive = false;
+  /** Panel de ajustes abierto (enciende el pulsador AJUSTES). */
+  settingsOpen = false;
+  /** Polvo y reflejos del parabrisas (ajuste gráfico). */
+  glassFx = true;
   private alarmCount = 0;
   private lastMsg: { text: string; level: string; at: number } | null = null;
   private msgCount = 0;
@@ -186,6 +190,7 @@ export class Cockpit {
     const tau = s.systemId === 'transito' ? 0 : sim.u.tau(s.systemId, s.r, sim.t);
     const set = (id: string, on: boolean, blink = false) => { const l = M.lamps.get(id); if (l) { l.on = on && powered; l.blink = blink; } this.ann.set(id, { on: on && powered, blink }); };
     set('master', this.masterActive, true);
+    { const l = M.lamps.get('settings'); if (l) { l.on = this.settingsOpen; l.blink = false; } } // control del juego: no depende del bus de la nave
     set('caution', ws.some(w => w.level === 'amber'));
     set('docked', !!s.docked);
     set('free', !s.docked && s.systemId !== 'transito');
@@ -202,7 +207,7 @@ export class Cockpit {
     const blinkOn = this.blinkOn;
     for (const l of M.lamps.values()) {
       const lit = l.on && (!l.blink || blinkOn);
-      const goal = lit ? 1 : powered ? 0.1 : 0;
+      const goal = lit ? 1 : l.idle ?? (powered ? 0.1 : 0);
       const cur = l.mat.userData.k ?? 0;
       const k = cur + (goal - cur) * Math.min(1, dt * 18);
       l.mat.userData.k = k;
@@ -249,8 +254,8 @@ export class Cockpit {
     // ── cristal: el polvo se enciende a contraluz; el reflejo de las pantallas sigue a su brillo ──
     const look = this.view.lookDir();
     const glare = this.sunDirLocal ? Math.pow(Math.max(0, look.dot(this.sunDirLocal)), 5) * Math.max(0, this.sunDirLocal.x + 0.3) : 0;
-    M.glassFx.dust.opacity = 0.012 + 0.26 * glare;
-    M.glassFx.refl.opacity = 0.075 * scrArr[1].power;
+    M.glassFx.dust.opacity = this.glassFx ? 0.012 + 0.26 * glare : 0;
+    M.glassFx.refl.opacity = this.glassFx ? 0.075 * scrArr[1].power : 0;
 
     // ── simbología del parabrisas ──
     const eye = new THREE.Vector3(); this.rig.getWorldPosition(eye);

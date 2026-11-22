@@ -35,6 +35,7 @@ export function tipFor(id: string, act: string, v: string): TipInfo | null {
     case 'g_undock': return { title: 'Desacople', body: 'Suelta los anclajes del puerto de Umbral (protegido por tapa).' };
     case 'g_form': return { title: 'Formar el campo', body: 'Inicia los 90 s de formación del pliegue con el plan cargado. Requiere nave quieta, motor apagado y fuera de la zona de marea.' };
     case 'g_abort': return { title: 'Abortar tránsito', body: 'Invierte el campo hacia la superficie de partida (consume 4 GJ).' };
+    case 'settings': return { title: 'Ajustes del juego', body: 'Ayuda, sonido, cámara, sensibilidad, guardar o cargar la expedición y la lista de controles. La simulación se pausa mientras está abierto. Atajo: O.' };
     case 'master': return { title: 'Alarma maestra', body: 'Clic para reconocer la alarma. El detalle está en el anunciador y en la bitácora.' };
     case 'throttle': return { title: 'Mando de empuje', body: 'Arrastrá hacia arriba para acelerar el motor principal.', key: 'Shift / Ctrl · Z máx · X corte' };
     case 'stick': return { title: 'Controlador de rotación', body: 'Arrastrá: arriba/abajo cabeceo, lados guiñada; con Alt, rolido. Vuelve al centro al soltar.', key: 'W/S · A/D · Q/E' };
