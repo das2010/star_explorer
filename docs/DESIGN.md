@@ -352,6 +352,11 @@ La estación se construye en su propio marco: +Z es el eje del puerto, hacia el 
   * **Igualar.** Por encima de 2 m/s anula la velocidad relativa con el motor principal.
   * **Acercamiento.** Saltos cortos con Clohessy-Wiltshire desde el estado relativo medido, con un tramo de como mucho ~1/3 de órbita. A pocos km Lambert queda casi degenerado y el error de las efemérides pesa más que el arco. El punto de espera es 1,2 km sobre el eje cenital del puerto o 300 m detrás de la sonda, en su órbita (barra V). Hace una corrección a mitad del salto, porque el motor enciende con ~5° de tolerancia de apuntado. Al llegar, la proa se adelanta contra la velocidad relativa y el frenado queda centrado.
   * **Aproximación final.** Con RCS y lidar: el corredor del puerto hasta el acople, o la estación a 30 m de la sonda.
+    * **Orientación:** en los últimos 150 m la proa se alinea paralela al eje del puerto, con el balanceo de la nave acoplada, y no apunta al puerto: así la nariz, a 15,5 m del centro de masa, no se desplaza al corregir.
+    * **Espera a 12 m:** no entra hasta estar centrada (< 0,3 m) y alineada (< 2°); el contacto final es a 0,1 m/s.
+    * **Retirada:** si llega al plano del puerto sin captura, retrocede al punto de espera en vez de atravesarlo.
+    * **Resultado:** las capturas quedan a 0,11 m/s y < 1°; antes podían entrar al límite de 10° y fallar.
+    * **Giro urgente:** con un encendido ya debido, gira con ayuda del RCS a ≈ 2 °/s, para no derivar minutos lejos del objetivo.
 * **Mando del piloto.**
   * Cualquier orden manual de actitud, traslación, empuje o maniobra desconecta al piloto IA.
   * Rotar con los mandos sólo interviene mientras se mueven.

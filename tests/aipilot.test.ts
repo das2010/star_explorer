@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { Simulation } from '../src/sim/simulation.ts';
 import { engageAi } from '../src/sim/aipilot.ts';
 import { qLookAt, qRotate } from '../src/core/quat.ts';
-import { v3, sub, norm, add, scale, dot } from '../src/core/vec3.ts';
+import { v3, sub, norm, add, scale, dot, cross } from '../src/core/vec3.ts';
 
 /** Nave libre cerca de Umbral: `behind` m detrás en la órbita, `below` m hacia Ceniza, con velocidad relativa `dv` (m/s, a lo largo). */
 function nearUmbral(seed: number, behind: number, below: number, dv: number) {
@@ -106,4 +106,30 @@ test('Piloto IA: una orden manual de actitud lo desconecta', () => {
   sim.manualOverride('actitud manual');
   assert.equal(sim.ai.active, false);
   assert.equal(sim.ap.burn, null);
+});
+
+test('Piloto IA · ir a Umbral alejándose a 84 m/s desde 20 km: gira rápido, frena, vuelve y acopla', () => {
+  const sim = nearUmbral(7, -20_000, 0, 84);   // 20 km por delante en la órbita, alejándose
+  sim.setTarget('umbral');
+  engageAi(sim, 'goto');
+  const docked = run(sim, 3 * 3600, 3);
+  const said = sim.log.filter(l => l.text.startsWith('Piloto IA')).map(l => l.text);
+  assert.ok(docked, `no acopló: fase ${sim.ai.phase} · ${sim.ai.note}\n${said.join('\n')}`);
+  assert.ok(sim.t < 1.6 * 3600, `tardó ${(sim.t / 60).toFixed(0)} min`);
+});
+
+test('Aproximación final: desde 8 m, desviada 1,2 m e inclinada 12°, espera, se alinea al eje y acopla derecha', () => {
+  const sim = new Simulation(null, 22);
+  const home = sim.u.sys('hr7703'); const um = home.stateOf('umbral', 0); const ax = sim.portAxis(0);
+  const side = norm(cross(v3(0, 0, 1), ax)), tilt = 12 / 57.3;
+  const fwd = norm(add(scale(ax, -Math.cos(tilt)), scale(side, Math.sin(tilt))));
+  const nose = add(add(um.r, scale(ax, 68)), scale(side, 1.2));
+  sim.ship.docked = null; sim.ship.radDeployed = true;
+  sim.ship.r = sub(nose, scale(fwd, 15.5)); sim.ship.v = add(um.v, scale(ax, -0.3));
+  sim.ship.q = qLookAt(fwd, v3(0, 0, 1)); sim.navFix(); sim.ship.instruments.lidar = true; sim.flags.dockArmed = true;
+  sim.setTarget('umbral'); engageAi(sim, 'goto');
+  const docked = run(sim, 3600, 3);
+  assert.ok(docked, `no acopló: ${sim.ap.status}`);
+  const m = sim.log.find(l => l.text.startsWith('Contacto'))!.text.match(/, ([\d.]+)°\)/);
+  assert.ok(m && +m[1] < 2, `ángulo de captura ${m?.[1]}°`);
 });

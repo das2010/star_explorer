@@ -156,6 +156,14 @@ export function tickAi(sim: Simulation, force = false) {
   const brake = sim.maneuvers.find(m => m.auto && m.matchTarget && !m.armed);
   const isStation = tr?.kind === 'station';
   const finalRange = isStation ? 3500 : 2500;
+  /** Qué hace con un encendido: girando (grados y tiempo que faltan) o encendiendo (Δv y tiempo que faltan). */
+  const burnNote = (b: { dvRemaining: Vec3; tStart: number }, what: string) => {
+    const dv = len(b.dvRemaining), ang = Math.acos(Math.max(-1, Math.min(1, dot(fwd, norm(b.dvRemaining))))) * 57.2958;
+    const tBurn = burnDuration(s, dv);
+    if (sim.t < b.tStart) return `Encendido de ${what} en ${fmtDuration(b.tStart - sim.t)} (${dv.toFixed(1)} m/s).`;
+    if (ang > 5) return `Girando la proa hacia el vector de ${what}: faltan ${ang.toFixed(0)}° (≈ ${fmtDuration(ang / 1.6 + 8)}); después, ${fmtDuration(tBurn)} de motor para ${dv.toFixed(0)} m/s. Mientras gira, la nave sigue derivando.`;
+    return `Encendiendo el motor principal (${what}): faltan ${dv.toFixed(1)} m/s, ≈ ${fmtDuration(tBurn)}.`;
+  };
   /** Salto corto (CW) desde el estado relativo medido; arma el encendido. Sin frenado programado: lo hace IGUALAR. */
   const planHop = (tofWanted: number, tArrFixed?: number) => {
     const ref = modelReference(sim.kb, sid, est.r, sim.t);
@@ -209,16 +217,16 @@ export function tickAi(sim: Simulation, force = false) {
       const due = !burn && brake && ((ai.tcm === 0 && tRem < 0.55 * ai.tof && tRem > 3600) || (ai.tcm === 1 && tRem < Math.max(0.2 * ai.tof, 5400) && tRem > 2700));
       if (due) correct(isStation ? 2500 : 1500, 300);
       ai.note = burn
-        ? (sim.t < burn.tStart ? `Encendido en ${fmtDuration(burn.tStart - sim.t)} (${burn.label}).` : `Encendido en curso: faltan ${len(burn.dvRemaining).toFixed(1)} m/s.`)
+        ? burnNote(burn, 'la transferencia')
         : `Crucero hacia ${name}: llegada en ${fmtDuration(tRem)}, ${fmtKm(d)}. Proa al objetivo para seguirlo con la cámara.`;
       break;
     }
     case 'igualar': {
-      if (burn) { ai.note = `Anulando la velocidad relativa con el motor principal: faltan ${len(burn.dvRemaining).toFixed(1)} m/s.`; break; }
+      if (burn) { ai.note = burnNote(burn, 'frenado'); break; }
       if (vrel > VMATCH) {
         ap.burn = { active: true, dvRemaining: { ...nav.target.vRel }, tStart: sim.t, label: `igualar ${vrel.toFixed(1)} m/s` };
         ap.point = 'node';
-        ai.note = `Velocidad relativa ${fmtSpeed(vrel)}: giro para anularla con el motor principal.`;
+        ai.note = burnNote(ap.burn, 'frenado');
         break;
       }
       if (d > FAR) { setPhase(sim, 'plan'); break; }
@@ -228,11 +236,11 @@ export function tickAi(sim: Simulation, force = false) {
       break;
     }
     case 'acercamiento': {
-      if (burn) { ai.note = sim.t < burn.tStart ? `Salto corto: encendido en ${fmtDuration(burn.tStart - sim.t)}.` : `Salto corto: encendiendo, faltan ${len(burn.dvRemaining).toFixed(1)} m/s.`; break; }
+      if (burn) { ai.note = burnNote(burn, 'salto corto'); break; }
       if (ai.tArrive === 0) {
         // salto corto (Clohessy-Wiltshire) hasta un punto de espera: 1,2 km sobre el eje cenital del puerto, o 300 m
         // detrás de la sonda sobre su órbita (aproximación por la "barra V", la clásica de los encuentros reales)
-        const hop = planHop(d / 6);
+        const hop = planHop(d > 8000 ? d / 12 : d / 6);   // lejos, ≈ 12 m/s de crucero (frenado mayor al llegar); cerca, ≈ 6 m/s
         if (!hop) { sim.say('asistente', 'Piloto IA: sin salto posible desde acá; sigo con RCS.'); setPhase(sim, 'aproximacion'); break; }
         ai.hops++; ai.tArrive = hop.tArr; ai.tof = hop.tArr - sim.t; ai.tcm = 0;
         sim.say('asistente', `Piloto IA: salto corto de ${len(hop.dv1).toFixed(1)} m/s hacia ${name}, llegada en ${fmtDuration(ai.tof)}; frenado previsto ${hop.dv2.toFixed(1)} m/s.`);
