@@ -126,6 +126,7 @@ window.addEventListener('keydown', e => {
   }
   if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') { if (e.code === 'Escape') (e.target as HTMLElement).blur(); return; }
   if (!started) return;
+  if (e.code === 'Escape' && scene.external) { scene.extTarget.set(0, 0, 0); scene.extDist = 52; return; }
   if (e.code === 'Escape') {
     if (document.pointerLockElement) document.exitPointerLock();
     focusConsole(null); cockpit.view.recenter(); return;
@@ -318,10 +319,20 @@ function showTip(t: TipInfo | null, lit: boolean) {
   const x = Math.min(hoverX + 18, r.width - tipEl.offsetWidth - 8), y = Math.min(hoverY + 20, r.height - tipEl.offsetHeight - 8);
   tipEl.style.transform = `translate(${x}px, ${y}px)`;
 }
-glCanvas.addEventListener('dblclick', () => { if (started && !scene.external) { focusConsole(null); cockpit.view.recenter(); } });
+glCanvas.addEventListener('dblclick', e => {
+  if (!started) return;
+  if (scene.external) {
+    // vista externa: centrar la órbita en la parte de la nave bajo el puntero (y acercarse un poco)
+    const r = glCanvas.getBoundingClientRect();
+    const hit = scene.pickShip(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    if (hit) { scene.extTarget.copy(hit); scene.extDist = Math.max(9, Math.min(scene.extDist, 24)); }
+    return;
+  }
+  focusConsole(null); cockpit.view.recenter();
+});
 // rueda: en cabina, inclinar el torso hacia donde se mira (acercarse a leer un panel); en vista exterior, distancia
 glCanvas.addEventListener('wheel', e => {
-  if (scene.external) scene.extDist = Math.max(30, Math.min(2000, scene.extDist * (e.deltaY > 0 ? 1.12 : 0.89)));
+  if (scene.external) scene.extDist = Math.max(9, Math.min(2000, scene.extDist * (e.deltaY > 0 ? 1.12 : 0.89)));
   else if (started) cockpit.view.leanBy(Math.max(-0.12, Math.min(0.12, -e.deltaY * (e.deltaMode === 1 ? 0.013 : 0.0004))));
   e.preventDefault();
 }, { passive: false });

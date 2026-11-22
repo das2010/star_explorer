@@ -8,7 +8,7 @@ export const SHIP = {
   hydrazineMax: 600,          // kg para RCS
   length: 31,                 // m
   main: { thrust: 60_000, isp: 900, gimbal: 0 },                     // NTR bimodal
-  rcs: { thrust: 450, isp: 220, armPitchYaw: 12, armRoll: 2.6, perAxis: 2, perAxisFwd: 4 },
+  rcs: { thrust: 2250, isp: 220, armPitchYaw: 12, armRoll: 2.6, perAxis: 2, perAxisFwd: 4 },
   wheels: { torque: 800, hMax: 25_000, powerBase: 120, powerPerNm: 1.5 },   // 4 giróscopos de control de momento (CMG)
   // tensor de inercia (diagonal) kg·m²: [rollo X, cabeceo Y, guiñada Z]
   inertiaDry: [1.4e5, 3.2e6, 3.3e6] as [number, number, number],
@@ -41,7 +41,7 @@ export const RCS_VE = SHIP.rcs.isp * G0;
 
 /** Motor de pliegue — POSTULADOS FICTICIOS (ver docs/DESIGN.md §5). */
 export const WARP = {
-  tauMax: 1e-10,              // s⁻²
+  tauMax: 1e-9,               // s⁻² (≈ 44 000 km de Ceniza; con 1e-10 eran ≈ 96 000 km y ≈ 33 h de escape)
   formationTime: 90,          // s
   formationEnergy: 4e9,       // J
   formationHeatFrac: 0.15,

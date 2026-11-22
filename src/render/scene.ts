@@ -14,6 +14,8 @@ import type { Cockpit } from './cockpit/cockpit.ts';
 import { COCKPIT_LAYER } from './cockpit/cockpit.ts';
 const AMB_DAY = new THREE.Color(0x26303f), AMB_NIGHT = new THREE.Color(0x3a0c08);
 import { ShipEffects } from './effects.ts';
+import { buildShipExterior } from './exterior.ts';
+import type { ShipExterior } from './exterior.ts';
 
 const NEAR_LIMIT = 2e4;      // m: hasta acá, escala real
 const COMPRESS = 2e4;        // posición comprimida: r' = NEAR·(1 + ln(r/NEAR))
@@ -25,7 +27,12 @@ export class CockpitScene {
   scene = new THREE.Scene();
   camera: THREE.PerspectiveCamera;
   external = false;
-  extYaw = 2.4; extPitch = 0.35; extDist = 90;
+  extYaw = 2.5; extPitch = 0.3; extDist = 52;
+  /** Punto de la nave (marco propio) alrededor del cual orbita la cámara externa (doble clic sobre una parte). */
+  extTarget = new THREE.Vector3();
+  // valores suavizados que sigue la cámara (los de arriba son los pedidos por el ratón)
+  private extS = { yaw: 2.5, pitch: 0.3, dist: 52, target: new THREE.Vector3() };
+  private extRay = new THREE.Raycaster();
   fovDeg = 66;
   /** Campo visual de cabina: 66° vertical; en ventanas angostas se abre para conservar ≥ 64° horizontales. */
   baseFov = 66;
@@ -33,8 +40,7 @@ export class CockpitScene {
   private starsSys = '';
   private bodies = new Map<string, THREE.Object3D>();
   private shipMesh: THREE.Group;
-  private flame: THREE.Mesh;
-  private rcsPuffs: THREE.Points;
+  private exterior: ShipExterior;
   private sunLight = new THREE.DirectionalLight(0xffffff, 2.2);
   private ambient = new THREE.AmbientLight(0x223040, 0.18);
   private starGlow: THREE.Sprite;
@@ -95,9 +101,8 @@ export class CockpitScene {
     this.sky.frustumCulled = false;
     this.scene.add(this.sky);
     this.scene.add(this.fx.group);
-    this.shipMesh = buildShip();
-    this.flame = this.shipMesh.getObjectByName('flame') as THREE.Mesh;
-    this.rcsPuffs = this.shipMesh.getObjectByName('rcs') as THREE.Points;
+    this.exterior = buildShipExterior();
+    this.shipMesh = this.exterior.group;
     this.scene.add(this.shipMesh);
   }
 
@@ -109,6 +114,14 @@ export class CockpitScene {
     this.baseFov = Math.min(110, Math.max(40, Math.min(88, Math.max(66, 2 * Math.atan(Math.tan(32 * Math.PI / 180) / (w / h)) * 180 / Math.PI)) * this.fovScale));
     if (wasBase) this.fovDeg = this.baseFov;
     this.camera.updateProjectionMatrix();
+  }
+
+  /** Doble clic en la vista externa: el punto de la nave bajo el puntero (marco propio) o null. */
+  pickShip(ndcX: number, ndcY: number): THREE.Vector3 | null {
+    this.extRay.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
+    this.extRay.layers.set(0);
+    const hit = this.extRay.intersectObject(this.shipMesh, true).find(h => (h.object as THREE.Mesh).isMesh && h.object.visible);
+    return hit ? this.shipMesh.worldToLocal(hit.point.clone()) : null;
   }
 
   /** Tamaño real del búfer de render (px). */
@@ -230,12 +243,19 @@ export class CockpitScene {
     rig.visible = !this.external;
     this.cockpit.view.fovDeg = this.fovDeg;
     if (this.external) {
-      const cy = Math.cos(this.extYaw), sy = Math.sin(this.extYaw), cp = Math.cos(this.extPitch), sp = Math.sin(this.extPitch);
-      const offLocal = v3(cp * cy * this.extDist, cp * sy * this.extDist, sp * this.extDist);
+      // cámara orbital suave alrededor de un punto de la nave
+      const E = this.extS, k = Math.min(1, dtReal * 7);
+      let dy = this.extYaw - E.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+      E.yaw += dy * k; E.pitch += (this.extPitch - E.pitch) * k;
+      E.dist *= Math.pow(this.extDist / E.dist, k);
+      E.target.lerp(this.extTarget, Math.min(1, dtReal * 4));
+      const cy = Math.cos(E.yaw), sy = Math.sin(E.yaw), cp = Math.cos(E.pitch), sp = Math.sin(E.pitch);
+      const offLocal = v3(cp * cy * E.dist, cp * sy * E.dist, sp * E.dist);
       const off = qRotate(s.q, offLocal);
-      this.camera.position.set(off.x, off.y, off.z);
+      const tgt = qRotate(s.q, { x: E.target.x, y: E.target.y, z: E.target.z });
+      this.camera.position.set(tgt.x + off.x, tgt.y + off.y, tgt.z + off.z);
       this.camera.up.set(up.x, up.y, up.z);
-      this.camera.lookAt(0, 0, 0);
+      this.camera.lookAt(tgt.x, tgt.y, tgt.z);
     } else {
       // cabeza del piloto: posición y orientación propias en el marco de la nave (separadas de la actitud)
       const lp = this.cockpit.view.localPos().applyQuaternion(shipQ);
@@ -244,13 +264,11 @@ export class CockpitScene {
     }
     this.camera.updateMatrixWorld(true);
     this.fx.update(sim, Math.min(0.05, dtReal), shipQ);
-    if (Math.abs(this.camera.fov - this.fovDeg) > 0.01) { this.camera.fov = this.fovDeg; this.camera.updateProjectionMatrix(); }
-    // llama y RCS
-    const act = sim.lastAct;
-    const thr = act ? act.thrustMain / SHIP.main.thrust : 0;
-    this.flame.visible = thr > 0.001;
-    this.flame.scale.set(1, 0.4 + thr * (0.8 + Math.random() * 0.2), 1);
-    (this.rcsPuffs.material as THREE.PointsMaterial).opacity = act && (act.mdotRcs > 1e-4) ? 0.8 : 0;
+    // vista externa: lente de 42° (menos distorsión que el gran angular de la cabina)
+    const fovNow = this.external ? 42 : this.fovDeg;
+    if (Math.abs(this.camera.fov - fovNow) > 0.01) { this.camera.fov = fovNow; this.camera.updateProjectionMatrix(); }
+    // exterior de la nave: radiadores, anillo, tobera y pluma, antena, luces (sólo se ve en la vista externa)
+    if (this.external) this.exterior.update(sim, Math.min(0.1, dtReal), performance.now() / 1000);
 
     for (const o of this.bodies.values()) o.visible = false;
     this.starGlow.visible = false;
@@ -275,8 +293,19 @@ export class CockpitScene {
     const dStar = len(toStar);
     const sd = norm(toStar);
     // luz direccional centrada en la cabina (la dirección es la que importa; la sombra cubre ±1,6 m)
-    this.sunLight.target.position.copy(rig.position);
-    this.sunLight.position.set(rig.position.x + sd.x * 4, rig.position.y + sd.y * 4, rig.position.z + sd.z * 4);
+    // sombras del sol: en cabina, ±1,6 m alrededor del piloto; en la vista externa, toda la nave (±24 m)
+    const sc = this.sunLight.shadow.camera as THREE.OrthographicCamera;
+    const ext = this.external;
+    const half = ext ? 24 : 1.6, reach = ext ? 60 : 4;
+    if (sc.right !== half) {
+      sc.left = -half; sc.right = half; sc.top = half; sc.bottom = -half; sc.near = 0.1; sc.far = reach * 2;
+      sc.layers.set(ext ? 0 : COCKPIT_LAYER);
+      this.sunLight.shadow.bias = ext ? -0.0006 : -0.0004; this.sunLight.shadow.normalBias = ext ? 0.04 : 0.01;
+      sc.updateProjectionMatrix();
+    }
+    const focus = ext ? new THREE.Vector3(0, 0, 0) : rig.position;
+    this.sunLight.target.position.copy(focus);
+    this.sunLight.position.set(focus.x + sd.x * reach, focus.y + sd.y * reach, focus.z + sd.z * reach);
     this.sunLight.target.updateMatrixWorld();
     let shine = { k: 0, dir: v3(1, 0, 0), col: [1, 1, 1] as [number, number, number] };
     this.cockpit.sunDirLocal = new THREE.Vector3(sd.x, sd.y, sd.z).applyQuaternion(shipQ.clone().invert());
@@ -366,6 +395,7 @@ export class CockpitScene {
     const r = this.renderer;
     r.clear();
     this.camera.layers.set(0);
+    if (this.external) r.shadowMap.needsUpdate = true;
     r.render(this.scene, this.camera);
     if (this.external) return;
     r.clearDepth();
@@ -389,35 +419,6 @@ export class CockpitScene {
 }
 
 // ── Modelos ──────────────────────────────────────────────────────────────────────
-function buildShip(): THREE.Group {
-  const g = new THREE.Group();
-  const hullMat = new THREE.MeshStandardMaterial({ color: 0xc8ccd2, roughness: 0.6, metalness: 0.4 });
-  const darkMat = new THREE.MeshStandardMaterial({ color: 0x40464f, roughness: 0.8, metalness: 0.3 });
-  const radMat = new THREE.MeshStandardMaterial({ color: 0xdedfe2, roughness: 0.35, metalness: 0.1, side: THREE.DoubleSide });
-  const ringMat = new THREE.MeshStandardMaterial({ color: 0x6b4fd0, emissive: 0x1a0f40, roughness: 0.4, metalness: 0.8 });
-  // cabina adelante (+X), tanque al medio, reactor y tobera atrás
-  const cab = new THREE.Mesh(new THREE.CylinderGeometry(1.6, 2.1, 6, 20), hullMat); cab.rotation.z = -Math.PI / 2; cab.position.x = 12; g.add(cab);
-  const nose = new THREE.Mesh(new THREE.SphereGeometry(1.6, 20, 12, 0, Math.PI * 2, 0, Math.PI / 2), hullMat); nose.rotation.z = -Math.PI / 2; nose.position.x = 15; g.add(nose);
-  const tank = new THREE.Mesh(new THREE.CylinderGeometry(3.1, 3.1, 13, 24), new THREE.MeshStandardMaterial({ color: 0xe8d9b5, roughness: 0.9 })); tank.rotation.z = -Math.PI / 2; tank.position.x = 1.5; g.add(tank);
-  const truss = new THREE.Mesh(new THREE.BoxGeometry(8, 1.2, 1.2), darkMat); truss.position.x = -9; g.add(truss);
-  const reactor = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.4, 3, 16), darkMat); reactor.rotation.z = -Math.PI / 2; reactor.position.x = -13.5; g.add(reactor);
-  const bell = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 1.5, 2.4, 20, 1, true), new THREE.MeshStandardMaterial({ color: 0x777777, metalness: 0.9, roughness: 0.3, side: THREE.DoubleSide })); bell.rotation.z = -Math.PI / 2; bell.position.x = -16; g.add(bell);
-  const ring = new THREE.Mesh(new THREE.TorusGeometry(5.6, 0.45, 12, 48), ringMat); ring.rotation.y = Math.PI / 2; ring.position.x = 4; g.add(ring);
-  for (const s of [-1, 1]) {
-    const rad = new THREE.Mesh(new THREE.PlaneGeometry(9.5, 5.8), radMat); rad.position.set(-8, s * 7.4, 0); g.add(rad);
-    const rad2 = new THREE.Mesh(new THREE.PlaneGeometry(9.5, 5.8), radMat); rad2.position.set(-8, s * 13.4, 0); g.add(rad2);
-  }
-  const flame = new THREE.Mesh(new THREE.ConeGeometry(1.3, 14, 20, 1, true), new THREE.MeshBasicMaterial({ color: 0x9fc8ff, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false }));
-  flame.name = 'flame'; flame.rotation.z = Math.PI / 2; flame.position.x = -24; g.add(flame);
-  const pg = new THREE.BufferGeometry();
-  const pts: number[] = [];
-  for (const x of [13, -6]) for (const [y, z] of [[2.3, 0], [-2.3, 0], [0, 2.3], [0, -2.3]]) pts.push(x, y, z);
-  pg.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-  const puffs = new THREE.Points(pg, new THREE.PointsMaterial({ color: 0xffffff, size: 2.2, transparent: true, opacity: 0, depthWrite: false }));
-  puffs.name = 'rcs'; g.add(puffs);
-  return g;
-}
-
 function buildStation(): THREE.Group {
   const g = new THREE.Group();
   const m = new THREE.MeshStandardMaterial({ color: 0xb8bec8, roughness: 0.55, metalness: 0.5 });

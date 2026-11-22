@@ -27,7 +27,7 @@ Cada sistema del juego declara en qué categoría vive. La interfaz respeta esta
 | Inercia, 6 grados de libertad | Traslación y rotación independientes; cuerpo rígido con tensor de inercia diagonal, ecuaciones de Euler, cuaterniones. |
 | Gravitación newtoniana | La nave siente la suma de todos los cuerpos del sistema (estrella, planetas, lunas). |
 | Masa variable | `ṁ = −F/(Isp·g₀)` por cada propulsor; el centro de masa se asume fijo. Tsiolkovsky se cumple por construcción (test). |
-| Límites de empuje | Motor principal 60 kN, RCS 16 × 450 N, ruedas de reacción con saturación de momento angular. |
+| Límites de empuje | Motor principal 60 kN, RCS 16 × 2250 N, ruedas de reacción con saturación de momento angular. |
 | Balance energético | Bus eléctrico: reactor (potencia) + batería y acumulador (energía). Cada carga consume potencia; toda potencia eléctrica termina como calor. |
 | Disipación térmica | Radiadores Stefan-Boltzmann `Q = εσA(T⁴ − T_amb⁴)` menos absorción solar según orientación e iluminación (eclipses incluidos). |
 | Propagación de señales | Toda observación usa tiempo de luz (posición retardada iterada). Las balizas emiten a c. |
@@ -95,7 +95,7 @@ Todas las reglas de esta sección son **postulados ficticios**. Los números son
 |---|---|---|
 | R1 | **Marco de Tránsito (MT).** Los pliegues ocurren en el marco de reposo del Estándar Local de Reposo galáctico. Toda llegada ocurre después de su partida en tiempo MT: `t_lleg = t_part + t_formación + D / v_ef`. Como el orden MT es global y todo pliegue lo respeta, no existen trayectorias que regresen al propio pasado. Las señales sólo viajan a c o dentro de naves. | — |
 | R2 | **Tiempo a bordo.** Dentro de la burbuja el reloj avanza igual que el tiempo MT. **No se aplican las fórmulas relativistas de un objeto ordinario a `v_ef`.** | — |
-| R3 | **Condiciones de formación.** (a) gradiente de marea local `τ = Σ 2GMᵢ/rᵢ³ < τ_max`; (b) motor principal apagado y `‖ω‖ < 0,1 °/s` durante toda la formación; (c) acumulador ≥ energía de formación; (d) anillo bajo su temperatura de formación; (e) solución de salida válida a distancia ≤ `D_max`. | `τ_max = 10⁻¹⁰ s⁻²` (≈ 0,09 UA de una estrella solar, 200 000 km de la Tierra, 1,4 M km de Júpiter); formación 90 s; `E_form = 4 GJ`; anillo < 420 K; `D_max = 12 ly` |
+| R3 | **Condiciones de formación.** (a) gradiente de marea local `τ = Σ 2GMᵢ/rᵢ³ < τ_max`; (b) motor principal apagado y `‖ω‖ < 0,1 °/s` durante toda la formación; (c) acumulador ≥ energía de formación; (d) anillo bajo su temperatura de formación; (e) solución de salida válida a distancia ≤ `D_max`. | `τ_max = 10⁻⁹ s⁻²` (≈ 0,043 UA de una estrella solar, 93 000 km de la Tierra, 630 000 km de Júpiter; se subió desde 10⁻¹⁰ para acortar el escape inicial de ≈ 33 h a ≈ 13 h); formación 90 s; `E_form = 4 GJ`; anillo < 420 K; `D_max = 12 ly` |
 | R4 | **Isopotencial.** El campo sólo conecta puntos de igual potencial gravitatorio Φ (estrella + planetas + lunas + término galáctico). Se admite un desajuste `|ΔΦ| ≤ ΔΦ_max` que se nivela en el lugar: subir cuesta `m·ΔΦ` del acumulador; bajar descarga `m·|ΔΦ|` como calor en el anillo. Si el desajuste real supera la tolerancia (modelo erróneo), la salida **se desliza a lo largo del gradiente** hasta el nivel exacto (*deriva isopotencial*), sin costo de nivelación. | `ΔΦ_max = 2·10⁴ J/kg` (≈ 1,4 GJ para 70 t) |
 | R5 | **Correspondencia de estados.** La velocidad relativa al cuerpo de referencia de salida es igual, como vector en la orientación MT, a la velocidad relativa al cuerpo de referencia de entrada. El cuerpo de referencia es el menor cuerpo cuya esfera de influencia de Laplace contiene el punto. Orientación y rotación de la nave se conservan. | — |
 | R6 | **Energía, potencia y calor.** Formación: `E_form` del acumulador, 15 % como calor inmediato en el anillo. Sostén: `P = P_ref·(v_ef / v_ref)²` desde el bus (reactor y acumulador); el 100 % vuelve como calor que el intercambiador del anillo vuelca al circuito primario, por eso la capacidad de los radiadores limita `v_ef`. El anillo, además, se enfría radiando por su propia superficie (≈ 100 m²). Colapso planificado: 0,4 GJ de calor. Colapso forzado: 1,6 GJ de calor y daño al anillo. | `P_ref = 250 kW`, `v_ref = 400 c`, `50 c ≤ v_ef ≤ 2 000 c` |
@@ -134,7 +134,7 @@ El caso clásico de abuso —caer hasta el periastro y saltar hacia afuera conse
 |---|---|---|
 | Masa | 42 t en seco (anillo 9 t) + 30 t LH₂ + 0,6 t hidracina | Δv total ≈ 4,8 km/s |
 | Propulsión principal | Cohete térmico nuclear bimodal, 60 kN, Isp 900 s | Durante el empuje, el reactor entrega menos potencia eléctrica; calor de decaimiento posterior al circuito primario |
-| Control de actitud | 4 giróscopos de control de momento (800 N·m, 25 000 N·m·s) + 16 RCS de hidracina (450 N, Isp 220 s) | Los asistentes giran con los CMG (≈0,46 °/s, sin propulsante); el RCS traslada y desatura. Girar 70 t sólo con RCS costaría 10–18 kg de hidracina por maniobra |
+| Control de actitud | 4 giróscopos de control de momento (800 N·m, 25 000 N·m·s) + 16 RCS de hidracina (2250 N, Isp 220 s) | Los asistentes giran con los CMG (≈0,46 °/s, sin propulsante); el RCS traslada y desatura. Con el RCS (×5 respecto del diseño original, a pedido de jugabilidad) la nave gira ≈ 1 °/s² en cabeceo; el consumo por impulso no cambia, pero a pleno gasta ≈ 2 kg/s de hidracina |
 | Energía | Reactor en modo potencia 600 kWe (eficiencia 25 %); batería 1,5 GJ; acumulador de campo 10 GJ | Potencia ≠ energía: el reactor limita lo sostenible y las baterías permiten picos |
 | Térmico | Circuito primario (reactor + anillo), circuito de cabina, 2 alas de radiadores de 55 m² (ε 0,88) | Radiadores iluminados rechazan menos; el eclipse enfría |
 | Soporte vital | 15 kW; reserva de O₂ y agua; refugio blindado contra tormentas | Dosis acumulada del piloto |
@@ -213,7 +213,7 @@ Modos de observación: *medir* (una integración), *barrido* (mosaico sobre la r
 * **El regreso limpio son dos saltos.** A 3,2 ly la dispersión de salida (`k·D` ≈ ±600 000 km) supera la esfera de influencia de Ceniza (≈ 380 000 km): ningún salto largo cae con seguridad dentro de ella, y fuera de ella la referencia es la estrella, así que la nave aparece casi quieta respecto de HR 7703 mientras Ceniza pasa a 28 km/s. Las propias reglas dan la salida: un salto corto (600 000 km → dispersión de metros) hacia la esfera de Ceniza conserva la velocidad respecto de la referencia (R5), y la nave llega casi quieta respecto de Ceniza (~20 m/s). Luego, encuentro de dos encendidos con Umbral (≈ 0,9 km/s, ≈ 7 t LH₂, ~4 días), dos o tres correcciones cortas hasta ~3 km y aproximación con RCS (≈ 150–220 kg de hidracina). Verificado de punta a punta en `tests/return.test.ts` y en un recorrido scriptado.
 * **El nivel de casa respira.** Ceniza tiene e ≈ 0,02: el potencial de la estrella en su vecindad cambia ≈ 0,15 MJ/kg por día. La ventana de salida dentro de su esfera abarca ≈ ±2 MJ/kg según el acimut (hacia la estrella los pozos se suman; del lado opuesto se restan), así que un viaje de días sigue teniendo salida, pero de otro lado del planeta.
 * **Precisión que exige el regreso.** Φ ≈ −8·10⁸ J/kg y el pozo de Ceniza en la ventana vale ~10⁵ J/kg: el GM del sistema propio debe conocerse a ~10⁻⁴ o mejor. Umbral lo conoce a 2·10⁻⁷ (décadas de telemetría); con el ±0,3 % inicial del prototipo, todo salto de regreso caía a 500 000 km.
-* Recorrido de referencia verificado: desacople (12 min), escape de marea (≈ 33 h), tránsito de 3,22 ly (≈ 3 d), medición de la masa real de GJ 784 (−9 %), salto corto a 1,5 M km de Cierzo, radiociencia (Cierzo 0,340 M♃), órbita de Ámbar (a = 239 982 km, e = 0,0115 ± 0,0018 vs. 240 000 km / 0,0115 reales), eclipse, serie térmica, sonda en la pluma: H1 y H2 descartadas, H3 y H4 fuertemente apoyadas.
+* Recorrido de referencia verificado: desacople (12 min), escape de marea (≈ 33 h con τ_max = 10⁻¹⁰; ≈ 13 h con el valor actual), tránsito de 3,22 ly (≈ 3 d), medición de la masa real de GJ 784 (−9 %), salto corto a 1,5 M km de Cierzo, radiociencia (Cierzo 0,340 M♃), órbita de Ámbar (a = 239 982 km, e = 0,0115 ± 0,0018 vs. 240 000 km / 0,0115 reales), eclipse, serie térmica, sonda en la pluma: H1 y H2 descartadas, H3 y H4 fuertemente apoyadas.
 
 ---
 
@@ -284,6 +284,30 @@ La presentación se organiza alrededor de una cabina tridimensional (`render/coc
 * **Exterior vivo:** bocanadas del RCS en toberas de la nariz visibles por el parabrisas, según la fuerza y el par reales de los propulsores. Durante el tránsito, un túnel de estelas en el eje de avance (ficción del motor).
 * **Interior usado:** panel superior de disyuntores por sistema con leyendas retroiluminadas, asideros sobre los umbrales, rotulación de seguridad y esclusa con anillo de advertencia y panel de presión.
 * **Audio espacial interior (HRTF):** reactor detrás, ventilación según la carga térmica de la cabina, motor, RCS, CMG bajo el piso, relés en la posición de cada control, anclajes en el puerto y alarmas en la lámpara maestra. El oyente sigue la cabeza. Las teclas táctiles suenan como un blip electrónico, distinto del relé de los pulsadores físicos. Hay un acorde al completar un paso de la misión, dos tonos de precaución para los avisos, ignición y corte del motor, y un aviso breve cuando la guía cambia de control.
+
+### 10.2 La nave por fuera (vista V, `exterior.ts`)
+
+El exterior de la *Golondrina* sigue la especificación de `config.ts` y coincide con el interior:
+
+* **Arquitectura (proa → popa):**
+  * Módulo de tripulación: casco "lofteado" de secciones elípticas que se afina hacia la proa. La cabina vidriada usa las mismas esquinas de ventanas que la cabina interior, y los carenados bajan hasta el casco.
+  * Adaptador de acople en el punto lógico de la proa (x = L/2), con pétalos guía, blanco de acople, franjas y luces.
+  * Módulo habitable con tela beta acolchada, rótulo «ECV-7 GOLONDRINA» con el emblema, escotilla de EVA y asideros.
+  * Anillo de pliegue (toroide de 5,6 m con 24 bobinas y 6 brazos dobles).
+  * Tanque de LH₂ (≈ 424 m³) con mantas MLI, flejes, costuras, bandeja de cables, líneas de alimentación y rótulo.
+  * Escudo de sombra, celosía de grafito, reactor NTR con turbobombas y tobera de campana.
+* **Materiales procedurales:** paneles del casco con juntas, tapas y remaches; MLI arrugada con baja metalicidad, porque una lámina arrugada dispersa el sol y un metal puro sin entorno se vería negro; tela beta; radiadores con tubos de calor; tobera con tubos de refrigeración regenerativa.
+* **Partes vivas:**
+  * **Radiadores:** 2 alas × 2 segmentos de 2,8 × 9,8 m (110 m²) que se despliegan en acordeón siguiendo el estado real.
+  * **Anillo:** brilla en la costura interior y el halo durante la formación y el tránsito.
+  * **Tobera:** se calienta en degradé, de la garganta a la salida, al rojo y naranja, y se enfría despacio después de apagar.
+  * **Pluma de hidrógeno:** casi invisible, con diamantes de choque tenues.
+  * **Antena de alta ganancia:** sobre un cardán, apunta a Umbral, o al sistema de origen fuera de él.
+  * **Luces:** de navegación (roja a babor, verde a estribor), estroboscópicas blancas y de acople.
+* **RCS:** 16 toberas en 8 cuádruples (4 a proa, junto a la cabina, y 4 en la celosía). Las bocanadas visibles (`effects.ts`) salen de las toberas de proa.
+* **Instrumentos fijos al casco** bajo la proa (cámara, IR, espectrómetro, lidar), radar en la panza, rastreadores estelares, mástil del magnetómetro, detector de partículas y antenas de baja ganancia.
+* **Luz:** en la vista externa el mapa de sombras del sol cubre toda la nave (±24 m), así que radiadores, anillo y antena dan sombra sobre el casco. La cara no iluminada queda casi negra, como en el espacio.
+* **Cámara externa:** órbita suave con un lente de 42°, rueda para la distancia (desde 9 m) y doble clic sobre una parte para orbitar alrededor de ella. Esc vuelve a la vista completa.
 
 ## 12. Accesibilidad y niveles
 

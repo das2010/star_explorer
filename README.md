@@ -52,6 +52,7 @@ Se juega sentado en la cabina, a pantalla completa: parabrisas panorámico, cons
 | Consolas | se iluminan al mirarlas; 1–4 o clic simple para abrirlas; la misma tecla o Esc vuelve al frente |
 | Operar | clic en botones, interruptores, pantallas y lámpara de ALARMA (reconoce la alarma) |
 | Vista | V cabina/exterior · F, +, − campo visual (telescopio) · M modo técnico |
+| Vista exterior | arrastrar: orbitar · rueda: distancia · doble clic en una parte: centrarla · Esc: vista completa |
 | Ajustes | O (o el pulsador ⚙ AJUSTES del tablero) · Esc para cerrar |
 | Parasol | P, o arrastrar la barra del parasol enrollable del parabrisas |
 

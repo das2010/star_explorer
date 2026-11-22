@@ -64,6 +64,8 @@ export interface Telemetry {
   mass: number;
   thrustN: number;
   powerGen: number; powerLoad: number; powerShed: string[];
+  /** Potencia que realmente entra al acumulador (limitada al excedente de generación). */
+  accChargeActual: number;
   heatPrimaryIn: number; heatPrimaryOut: number; heatCabinIn: number; heatCabinOut: number;
   radArea: number;
   irradiance: number;          // W/m² estelar en la nave
@@ -107,7 +109,7 @@ export function newShip(systemId: string, r: Vec3, v: Vec3, mt: number): ShipSta
 }
 
 export function emptyTel(): Telemetry {
-  return { mass: 0, thrustN: 0, powerGen: 0, powerLoad: 0, powerShed: [], heatPrimaryIn: 0, heatPrimaryOut: 0, heatCabinIn: 0, heatCabinOut: 0,
+  return { mass: 0, thrustN: 0, powerGen: 0, powerLoad: 0, powerShed: [], accChargeActual: 0, heatPrimaryIn: 0, heatPrimaryOut: 0, heatCabinIn: 0, heatCabinOut: 0,
     radArea: 0, irradiance: 0, illuminated: 1, accel: 0, wheelSat: 0, rcsUse: 0, mainUse: 0, tankHeat: 0, dustFlux: 0, particleRate: 0, bField: v3() };
 }
 
@@ -286,6 +288,13 @@ export function stepSystems(s: ShipState, env: Environment, inp: SystemsInput, d
   const served: Load[] = [];
   for (const ld of loads) {
     if (ld.p <= 0) continue;
+    // el acumulador se carga sólo con el excedente de generación (o el umbilical), nunca con la batería; recortar su
+    // carga es regulación normal, no una desconexión: no dispara el aviso de ENERGÍA
+    if (ld.id === 'Carga acumulador') {
+      const room = Math.max(0, Math.min(ld.p, supply - used));
+      if (room > 0) { served.push({ ...ld, p: room }); used += room; }
+      continue;
+    }
     if (used + ld.p <= supply + batAvail) { used += ld.p; served.push(ld); }
     else {
       // la carga del acumulador y laboratorio se recortan parcialmente
@@ -384,7 +393,7 @@ export function stepSystems(s: ShipState, env: Environment, inp: SystemsInput, d
   const m = shipMass(s);
   s.tel = {
     mass: m, thrustN: inp.act.thrustMain,
-    powerGen: pGen, powerLoad: used, powerShed: shed,
+    powerGen: pGen, powerLoad: used, powerShed: shed, accChargeActual: served.find(l => l.id === 'Carga acumulador')?.p ?? 0,
     heatPrimaryIn: heatPrimary + qRadSun + Math.max(0, qRingXfer), heatPrimaryOut: qRadOut,
     heatCabinIn: heatCabin + qCabSun, heatCabinOut: qCabOut * bypass,
     radArea: area, irradiance: env.irradiance, illuminated: env.illuminated,

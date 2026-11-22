@@ -28,8 +28,8 @@ export const STEPS: MissionStep[] = [
   },
   {
     id: 'tidal', title: '2 · Salir de la zona de marea',
-    brief: 'El campo de pliegue no se forma donde el gradiente de marea supera 10⁻¹⁰ s⁻² (≈ 96 000 km de Ceniza). Desde Umbral (20 000 km) hay que subir.',
-    hint: 'NAV → Maniobra: un encendido prógrado de ≈ 490 m/s eleva el apoastro a ~150 000 km. Usá “Ejecutar con asistente” y acelerá el tiempo hasta salir de la zona roja (τ < 1·10⁻¹⁰).',
+    brief: 'El campo de pliegue no se forma donde el gradiente de marea supera 10⁻⁹ s⁻² (≈ 44 000 km de Ceniza). Desde Umbral (20 000 km) hay que subir.',
+    hint: 'NAV → Maniobra: un encendido prógrado de ≈ 360 m/s eleva el apoastro a ~70 000 km. Usá “Ejecutar con asistente” y acelerá el tiempo: vuelve solo a ×1 al salir de la zona roja (τ < 1·10⁻⁹).',
   },
   {
     id: 'plan', title: '3 · Planificar el tránsito',

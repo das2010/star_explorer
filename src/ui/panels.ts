@@ -557,11 +557,11 @@ export class Panels {
     return `${s.docked ? `<div class="row"><button data-act="undock" class="warn">Desacoplar de Umbral</button><span class="note">También con el pulsador protegido DESACOPLE del pedestal.</span></div>` : ''}
       <h3>Energía y potencia</h3>
       <div class="row"><span class="lbl">Reactor ${fmt(s.reactorSet * 100, 0)} %</span><input type="range" min="0" max="1" step="0.01" data-bind="reactor" value="${s.reactorSet}"></div>
-      <div class="row"><span class="lbl">Carga acumulador ${fmtPower(s.accChargeSet)}</span><input type="range" min="0" max="${SHIP.accumulator.maxCharge}" step="10000" data-bind="accset" value="${s.accChargeSet}"></div>
+      <div class="row"><span class="lbl">Carga acumulador ${fmtPower(s.accChargeSet)}${s.accChargeSet > 0 && s.tel.accChargeActual < s.accChargeSet * 0.98 && s.accumulator < SHIP.accumulator.capacity ? ` <span class="warnc">(entra ${fmtPower(s.tel.accChargeActual)}: falta generación)</span>` : ''}</span><input type="range" min="0" max="${SHIP.accumulator.maxCharge}" step="10000" data-bind="accset" value="${s.accChargeSet}"></div>
       <div class="kv"><span class="k">Generación</span><span>${fmtPower(t.powerGen)} eléctricos (${fmtPower(t.powerGen / 0.25)} térmicos)</span>
       <span class="k">Consumo</span><span>${fmtPower(t.powerLoad)}</span>
       <span class="k">Batería</span><span>${fmtEnergy(s.battery)} / ${fmtEnergy(SHIP.battery.capacity)}</span>
-      <span class="k">Acumulador</span><span>${fmtEnergy(s.accumulator)} / ${fmtEnergy(SHIP.accumulator.capacity)}${s.accChargeSet > 0 && s.accumulator < SHIP.accumulator.capacity ? ` · lleno en ${fmtDuration((SHIP.accumulator.capacity - s.accumulator) / Math.max(1, s.accChargeSet * 0.92))}` : ''}</span></div>
+      <span class="k">Acumulador</span><span>${fmtEnergy(s.accumulator)} / ${fmtEnergy(SHIP.accumulator.capacity)}${s.accChargeSet > 0 && s.accumulator < SHIP.accumulator.capacity ? ` · lleno en ${fmtDuration((SHIP.accumulator.capacity - s.accumulator) / Math.max(1, Math.min(s.accChargeSet, s.tel.accChargeActual || s.accChargeSet) * 0.92))}` : ''}</span></div>
       <p class="note">Energía (J) ≠ potencia (W): el reactor limita lo sostenible; batería y acumulador permiten picos. Todo watt consumido termina como calor.</p>
       <h3>Térmico</h3>
       <div class="row"><button data-act="raddeploy" class="${s.radDeployed ? 'on' : ''}">${s.radDeployed ? 'Radiadores desplegados' : 'Desplegar radiadores'}</button></div>

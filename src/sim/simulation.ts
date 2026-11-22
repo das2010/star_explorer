@@ -395,7 +395,11 @@ export class Simulation {
     if (inTidal !== !!this.flags.inTidal && !s.docked) {
       this.flags.inTidal = inTidal;
       if (inTidal && this.t > 1) this.say('alarma', `Entrando en zona de marea (τ = ${tauNow.toExponential(1)} s⁻²): desde acá el pliegue no puede formarse. Para saltar habrá que salir con el motor.`);
-      else if (!inTidal && this.t > 1) this.say('aviso', 'Fuera de la zona de marea: el pliegue vuelve a ser posible.');
+      else if (!inTidal && this.t > 1) {
+        this.say('aviso', 'Fuera de la zona de marea: el pliegue vuelve a ser posible.');
+        // la aceleración temporal vuelve a ×1 justo al salir: se puede subir el tiempo sin pasarse
+        if (this.warpIdx > 0) this.stopRequested = true;
+      }
     }
     const doseH = s.doseRate * 3600;
     if (doseH > 2e-3 && !this.flags.radAlarm && !s.shelter) { this.flags.radAlarm = true; this.say('alarma', `Radiación alta: ${(doseH * 1e3).toFixed(1)} mSv/h. Al refugio de tormentas (SIS) o alejate de los cinturones.`); }
