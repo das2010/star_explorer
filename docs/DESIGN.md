@@ -322,6 +322,23 @@ El exterior de la *Golondrina* sigue la especificación de `config.ts` y coincid
     * **Destello de lente:** con «resplandor» activo, fantasmas de colores a lo largo de la línea sol → centro. Desaparece si la nave tapa el sol.
 * **Cámara externa:** órbita suave con un lente de 42°, rueda para la distancia (desde 9 m) y doble clic sobre una parte para orbitar alrededor de ella. Esc vuelve a la vista completa.
 
+### 10.2b Estación Umbral (`station.ts`)
+
+La estación se construye en su propio marco: +Z es el eje del puerto, hacia el cenit y lejos de Ceniza.
+
+* **Escala de acople exacta:** la simulación acopla la nariz de la nave a 60 m del centro. El anillo de captura del puerto está en z = 59,42 m, donde apoya el anillo del adaptador de la Golondrina; los tres pétalos de la estación (30°, 150° y 270°) se intercalan con los de la nave. El modelo anterior dejaba el puerto a 40 m y la nave acoplada flotaba a 20 m. El balanceo de la estación usa el mismo «arriba» que la nave acoplada.
+* **Arquitectura, de cenit a nadir:**
+  * **Adaptador de acople:** túnel con escotilla cerrada, pestillos, franja de peligro, blanco con separador y luces de alineación (verdes fijas y blancas pulsantes), más dos focos reales que iluminan el puerto.
+  * **Nodo:** cúpula de seis ventanas iluminadas por dentro, esclusa de EVA con asideros, nave de carga *Albatros* acoplada en un puerto lateral y brazo robótico plegado.
+  * **Tres módulos presurizados:** blindaje antimicrometeoritos con rótulos de servicio, asideros con patas, palés de experimentos, cámaras en postes y focos.
+  * **Cubo no giratorio:** con su cojinete y el rótulo UMBRAL.
+  * **Anillo habitable giratorio:** 12 módulos poligonales con nodos de tela beta, hileras de ojos de buey iluminados (algunos a oscuras) y tres rayos con ascensor. Gira a 0,25 rad/s (≈ 0,3 g en el piso).
+  * **Celosía:** con equipos y radiadores de canto.
+  * **Articulación alfa y alas solares:** cuatro alas que siguen a la estrella en dos ejes (alfa y beta) y antena en el extremo.
+* **Escala humana:** un astronauta en EVA, amarrado a un asidero junto a la esclusa.
+* **Rendimiento:** la geometría estática se fusiona por material, así que toda la estación cuesta ≈ 47 llamadas de dibujo.
+* **Reflejos y sombras:** usa el mismo mapa de entorno que la nave. Proyecta sombra sobre la nave acoplada, y la sombra del sol cubre hasta ±70 m cuando la cámara se aleja.
+
 ### 10.3 Objetivo y piloto IA (`sim/aipilot.ts`)
 
 **Elegir el objetivo.** Tab recorre los contactos del sistema del más cercano al más lejano; un clic sobre un contacto en el cielo lo elige, en la cabina o en la vista exterior (el contacto más cercano al puntero, a menos de 30 px). La consola NAV tiene la lista con tipo, estado y distancia. En modo normal el HUD muestra todos los contactos como rombos tenues con su nombre; el modo técnico agrega incertidumbre y antigüedad.

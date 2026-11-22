@@ -17,15 +17,15 @@ const fromCockpit = (x: number, y: number, z: number) => V3(x, y, z).add(EYE);
 
 // ═══════════════════════════════ TEXTURAS PROCEDURALES ═══════════════════════════════
 
-function canvas(w: number, h: number) { const c = document.createElement('canvas'); c.width = w; c.height = h; return { c, x: c.getContext('2d')! }; }
-function rng(seed: number) { return () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }; }
-function tex(c: HTMLCanvasElement, rx = 1, ry = 1, srgb = true) {
+export function canvas(w: number, h: number) { const c = document.createElement('canvas'); c.width = w; c.height = h; return { c, x: c.getContext('2d')! }; }
+export function rng(seed: number) { return () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }; }
+export function tex(c: HTMLCanvasElement, rx = 1, ry = 1, srgb = true) {
   const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rx, ry); t.anisotropy = 16;
   if (srgb) t.colorSpace = THREE.SRGBColorSpace; return t;
 }
 
 /** Paneles del casco: pintura térmica blanca con juntas, tapas de acceso, remaches y desgaste leve. */
-function hullTextures() {
+export function hullTextures() {
   const W = 1024, H = 512, r = rng(31);
   const col = canvas(W, H), bump = canvas(W, H);
   col.x.fillStyle = '#d9dcdf'; col.x.fillRect(0, 0, W, H);
@@ -63,7 +63,7 @@ function hullTextures() {
 }
 
 /** Aislamiento multicapa (MLI): lámina arrugada con costuras acolchadas. */
-function mliTextures(seed: number, quilt = 128) {
+export function mliTextures(seed: number, quilt = 128) {
   const W = 512, H = 512, r = rng(seed);
   const bump = canvas(W, H), rough = canvas(W, H);
   bump.x.fillStyle = '#808080'; bump.x.fillRect(0, 0, W, H);
@@ -86,7 +86,7 @@ function mliTextures(seed: number, quilt = 128) {
 }
 
 /** Tela beta blanca con acolchado en rombos (módulo habitable). */
-function betaClothTextures() {
+export function betaClothTextures() {
   const W = 512, H = 512;
   const col = canvas(W, H), bump = canvas(W, H);
   col.x.fillStyle = '#ecebe6'; col.x.fillRect(0, 0, W, H);
@@ -104,7 +104,7 @@ function betaClothTextures() {
 }
 
 /** Radiador: panel blanco con tubos de calor y colector en la raíz. */
-function radiatorTextures() {
+export function radiatorTextures() {
   const W = 512, H = 512;
   const col = canvas(W, H), bump = canvas(W, H);
   col.x.fillStyle = '#e9ecef'; col.x.fillRect(0, 0, W, H);
@@ -132,7 +132,7 @@ function nozzleTextures() {
 }
 
 /** Rótulo pintado (nombre, matrícula, advertencias) sobre fondo transparente. */
-function decalTexture(lines: { text: string; size: number; color: string; weight?: number }[], w = 1024, h = 256, emblem = false) {
+export function decalTexture(lines: { text: string; size: number; color: string; weight?: number }[], w = 1024, h = 256, emblem = false) {
   const { c, x } = canvas(w, h);
   x.clearRect(0, 0, w, h);
   let y = 0;
@@ -207,7 +207,7 @@ function quad(a: V, b: V, c: V, d: V): THREE.BufferGeometry {
   g.computeVertexNormals(); return g;
 }
 /** Barra (tubo o perfil) entre dos puntos. */
-function strut(a: V, b: V, r: number, mat: THREE.Material, seg = 8): THREE.Mesh {
+export function strut(a: V, b: V, r: number, mat: THREE.Material, seg = 8): THREE.Mesh {
   const d = new THREE.Vector3().subVectors(b, a);
   const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, d.length(), seg), mat);
   m.position.copy(a).addScaledVector(d, 0.5);

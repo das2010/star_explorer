@@ -15,6 +15,8 @@ import { COCKPIT_LAYER } from './cockpit/cockpit.ts';
 const AMB_DAY = new THREE.Color(0x26303f), AMB_NIGHT = new THREE.Color(0x3a0c08);
 import { ShipEffects } from './effects.ts';
 import { buildShipExterior } from './exterior.ts';
+import { buildStationModel } from './station.ts';
+import type { StationModel } from './station.ts';
 import type { ShipExterior } from './exterior.ts';
 
 const NEAR_LIMIT = 2e4;      // m: hasta acá, escala real
@@ -69,6 +71,8 @@ export class CockpitScene {
   private envT = -1e9;
   /** Dirección a la estrella (mundo) en el cuadro actual; null en tránsito o en eclipse. */
   private sunWorld: THREE.Vector3 | null = null;
+  /** Modelo de la Estación Umbral (se crea la primera vez que se ve). */
+  private station: StationModel | null = null;
   /** Destello de lente de la cámara externa (fantasmas a lo largo de la línea sol → centro). */
   private flare: { s: THREE.Sprite; t: number; size: number; a: number }[] = [];
   private flareRay = new THREE.Raycaster();
@@ -239,7 +243,7 @@ export class CockpitScene {
   private bodyMesh(b: BodyDef): THREE.Object3D {
     let o = this.bodies.get(b.id);
     if (o) return o;
-    if (b.kind === 'station') o = buildStation();
+    if (b.kind === 'station') { this.station = buildStationModel(); o = this.station.group; o.up.set(0, 0, 1); if (this.envRT) this.station.setEnv(this.envRT.texture, 1); }
     else if (b.kind === 'probe') o = buildProbe();
     else {
       const tex = planetTexture(b);
@@ -334,7 +338,7 @@ export class CockpitScene {
     const sc = this.sunLight.shadow.camera as THREE.OrthographicCamera;
     const ext = this.external;
     // vista externa: el encuadre de la sombra sigue a la cámara (de cerca, más resolución sobre lo que se mira)
-    const half = ext ? Math.round(Math.max(7, Math.min(24, this.extS.dist * 0.7 + this.extS.target.length() * 0.3))) : 1.6, reach = ext ? 60 : 4;
+    const half = ext ? Math.round(Math.max(7, Math.min(70, this.extS.dist * 0.7 + this.extS.target.length() * 0.3))) : 1.6, reach = ext ? 60 : 4;
     if (sc.right !== half || sc.layers.mask !== (ext ? 1 : 1 << COCKPIT_LAYER)) {
       sc.left = -half; sc.right = half; sc.top = half; sc.bottom = -half; sc.near = 0.1; sc.far = reach * 2;
       sc.layers.set(ext ? 0 : COCKPIT_LAYER);
@@ -384,7 +388,12 @@ export class CockpitScene {
         // marea: rotación sincrónica aproximada (cara hacia el padre)
         if (b.parent) { const pp = sys.posOf(b.parent, ret.tEmit); const dirP = norm(sub(pp, ret.r)); o.lookAt(o.position.x + dirP.x, o.position.y + dirP.y, o.position.z + dirP.z); o.rotateX(Math.PI / 2); }
       }
-      if (b.kind === 'station') { const ax = sim.portAxis(t); o.lookAt(o.position.x + ax.x, o.position.y + ax.y, o.position.z + ax.z); }
+      if (b.kind === 'station' && this.station) {
+        // +Z del modelo = eje del puerto; el balanceo usa el mismo "arriba" (Z del mundo) que la nave acoplada
+        const ax = sim.portAxis(t); o.lookAt(o.position.x + ax.x, o.position.y + ax.y, o.position.z + ax.z);
+        const sunL = this.sunWorld ? this.sunWorld.clone().applyQuaternion(o.quaternion.clone().invert()) : null;
+        this.station.update(t, performance.now() / 1000, sunL);
+      }
       if (b.id === 'ambar' && this.plume) {
         const phase = Math.acos(Math.max(-1, Math.min(1, (sd.x * -rel.x + sd.y * -rel.y + sd.z * -rel.z) / d)));
         // dispersión frontal: la pluma brilla a contraluz
@@ -477,6 +486,7 @@ export class CockpitScene {
     this.renderer.toneMappingExposure = exp;
     hide.forEach((o, i) => { o.visible = was[i]; });
     this.exterior.setEnv(this.envRT.texture, sim.ship.systemId === 'transito' ? 0.4 : 1);
+    this.station?.setEnv(this.envRT.texture, 1);
     old?.dispose();
   }
 
@@ -534,22 +544,6 @@ export class CockpitScene {
 }
 
 // ── Modelos ──────────────────────────────────────────────────────────────────────
-function buildStation(): THREE.Group {
-  const g = new THREE.Group();
-  const m = new THREE.MeshStandardMaterial({ color: 0xb8bec8, roughness: 0.55, metalness: 0.5 });
-  const d = new THREE.MeshStandardMaterial({ color: 0x3a4250, roughness: 0.8 });
-  const hub = new THREE.Mesh(new THREE.CylinderGeometry(9, 9, 40, 24), m); hub.rotation.x = Math.PI / 2; g.add(hub);
-  const ringG = new THREE.Mesh(new THREE.TorusGeometry(45, 4, 12, 64), m); g.add(ringG);
-  for (let i = 0; i < 4; i++) { const sp = new THREE.Mesh(new THREE.BoxGeometry(2, 90, 2), d); sp.rotation.z = (i * Math.PI) / 4; g.add(sp); }
-  const port = new THREE.Mesh(new THREE.CylinderGeometry(2.5, 2.5, 20, 16), d); port.rotation.x = Math.PI / 2; port.position.z = 30; g.add(port);
-  const light = new THREE.Mesh(new THREE.SphereGeometry(0.25, 8, 8), new THREE.MeshBasicMaterial({ color: 0x66ff99 })); light.position.z = 40.5; g.add(light);
-  const panels = new THREE.Mesh(new THREE.PlaneGeometry(160, 30), new THREE.MeshStandardMaterial({ color: 0x1b2b55, metalness: 0.6, roughness: 0.4, side: THREE.DoubleSide }));
-  panels.position.z = -30; g.add(panels);
-  // eje +Z del grupo = eje del puerto (se orienta con lookAt)
-  const wrap = new THREE.Group(); wrap.add(g); g.rotation.y = 0;
-  return wrap;
-}
-
 function buildProbe(): THREE.Group {
   const g = new THREE.Group();
   const bus = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.6, 1.2), new THREE.MeshStandardMaterial({ color: 0xc9a227, roughness: 0.5, metalness: 0.6 }));
