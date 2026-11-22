@@ -172,11 +172,10 @@ export class Cockpit {
       if (c.cover) { const open = avail || this.hover === c.id; const a = open ? -1.9 : 0; c.cover.rotation.x += (a - c.cover.rotation.x) * Math.min(1, dt * 8); }
     }
     // palanca de empuje y controlador de rotación siguen los mandos
-    M.throttleLever.rotation.y = -0.35 + sim.pilot.throttle * 0.7;
+    M.throttleLever.rotation.y = -0.4 + sim.pilot.throttle * 0.8;
     // barra del cuadrante: empuje solicitado; el botón del pulgar se enciende con empuje aplicado
-    const thr = Math.max(0.001, sim.pilot.throttle);
-    M.throttleBar.scale.x = thr; M.throttleBar.position.x = 0.45 - 0.055 * (1 - thr);
-    M.throttleBar.visible = powered && sim.pilot.throttle > 0.001;
+    const lit = Math.round(sim.pilot.throttle * 10);
+    M.throttleLeds.forEach((m, i) => { if (!powered) m.color.setRGB(0.02, 0.016, 0.01); else if (i < lit) m.color.setRGB(1, i >= 8 ? 0.45 : 0.7, i >= 8 ? 0.2 : 0.28); else m.color.setRGB(0.1, 0.075, 0.035); });
     const applied = sim.lastAct ? sim.lastAct.thrustMain / SHIP.main.thrust : 0;
     M.thumbMat.color.setRGB(applied > 0 ? 1 : 0.23, applied > 0 ? 0.7 : 0.1, applied > 0 ? 0.28 : 0.03);
     M.stick.rotation.y += ((sim.pilot.rot.y * 0.22) - M.stick.rotation.y) * Math.min(1, dt * 12);

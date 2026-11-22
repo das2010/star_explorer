@@ -37,8 +37,8 @@ export interface CockpitModel {
   anchors: Map<string, ConsoleAnchor>;
   interiorLights: { flood: THREE.PointLight[]; warn: THREE.PointLight; warp: THREE.PointLight; screenGlow: THREE.PointLight[] };
   throttleLever: THREE.Object3D; stick: THREE.Object3D;
-  /** Barra luminosa del cuadrante (escala x = empuje solicitado) y botón del pulgar. */
-  throttleBar: THREE.Mesh; thumbMat: THREE.MeshBasicMaterial;
+  /** Segmentos luminosos del módulo de empuje (empuje solicitado) y anillo del botón del pulgar. */
+  throttleLeds: THREE.MeshBasicMaterial[]; thumbMat: THREE.MeshBasicMaterial;
   mats: CockpitMaterials;
   pickables: THREE.Object3D[];
 }
@@ -441,9 +441,9 @@ export function buildCockpit(): CockpitModel {
     hit.userData.console = id; g.add(hit); pickables.push(hit);
     anchors.set(id, { id, pos: pos.clone(), right: rr, up, normal: n, widthM: w, heightM: h });
   };
-  anchor('nav', V3(0.20, 0.62, -0.28), 0.34, 0.41, DL);
-  anchor('sys', V3(0.28, -0.62, -0.28), 0.32, 0.39, DR);
-  anchor('log', V3(-0.12, -0.63, -0.27), 0.29, 0.35, DR);
+  anchor('nav', V3(-0.03, 0.63, -0.225), 0.32, 0.34, DL); // junto a la cadera: deja libre el mando de empuje del apoyabrazos
+  anchor('sys', V3(0.04, -0.64, -0.215), 0.32, 0.36, DR);
+  anchor('log', V3(-0.3, -0.6, -0.215), 0.29, 0.34, DR);
   // ciencia: pantalla desplegable en el pedestal
   {
     const pos = atP(0, -0.075);
@@ -455,50 +455,94 @@ export function buildCockpit(): CockpitModel {
   }
   void DL; void DR;
 
-  // Palanca de empuje: cuadrante entre la consola frontal y la lateral izquierda, al alcance de la mano izquierda,
-  // fuera del área de la consola NAV (que se dibuja por encima de la escena) y en el borde de la vista normal.
+  /**
+   * Puño ergonómico (mano izquierda; para la derecha se refleja): sección oval que se ensancha en la palma,
+   * apoyo para el índice al frente y, del lado del pulgar (interior, −Y), selector tipo hat y botón con anillo luminoso.
+   */
+  const softTouch = new THREE.MeshStandardMaterial({ color: 0x33373d, roughness: 0.6, metalness: 0.08, bumpMap: M.fabric.bumpMap, bumpScale: 0.12 });
+  const ergoGrip = (ringMat: THREE.Material) => {
+    const grip = new THREE.Group();
+    const prof: [number, number][] = [[0, 0], [0.015, 0], [0.018, 0.006], [0.021, 0.02], [0.0235, 0.042], [0.0225, 0.062], [0.0195, 0.078], [0.0205, 0.09], [0.022, 0.1], [0.02, 0.11], [0.013, 0.117], [0, 0.12]];
+    const lathe = new THREE.LatheGeometry(prof.map(([r, h]) => new THREE.Vector2(r, h)), 40);
+    lathe.rotateX(Math.PI / 2);
+    const body = new THREE.Mesh(lathe, softTouch);
+    body.scale.set(1.18, 0.9, 1);
+    grip.add(body);
+    // apoyo del índice (frente, +X)
+    const finger = new THREE.Mesh(new THREE.TorusGeometry(0.0095, 0.0036, 10, 20, Math.PI), M.aluminum);
+    finger.rotation.set(Math.PI / 2, 0, -Math.PI / 2); finger.position.set(0.0255, 0, 0.066);
+    grip.add(finger);
+    // cabeza: placa del pulgar inclinada hacia el interior y arriba
+    const thumbN = V3(0, -0.72, 0.7).normalize();
+    const plate = new THREE.Mesh(new RoundedBoxGeometry(0.03, 0.026, 0.006, 2, 0.003), M.metalDark);
+    plate.position.set(0.002, -0.014, 0.104); plate.quaternion.setFromUnitVectors(V3(0, 0, 1), thumbN);
+    grip.add(plate);
+    const hat = new THREE.Group();
+    const hatBase = new THREE.Mesh(new THREE.CylinderGeometry(0.0062, 0.007, 0.004, 16), M.aluminum); hatBase.rotation.x = Math.PI / 2;
+    const hatCap = new THREE.Mesh(new THREE.BoxGeometry(0.009, 0.0028, 0.003), M.aluminum); hatCap.position.z = 0.003;
+    const hatCap2 = hatCap.clone(); hatCap2.rotation.z = Math.PI / 2;
+    hat.add(hatBase, hatCap, hatCap2);
+    hat.position.set(0.008, -0.018, 0.107); hat.quaternion.setFromUnitVectors(V3(0, 0, 1), thumbN);
+    grip.add(hat);
+    const btn = new THREE.Mesh(new THREE.CylinderGeometry(0.0048, 0.0048, 0.003, 16), M.metalDark); btn.rotation.x = Math.PI / 2;
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.0056, 0.0012, 8, 24), ringMat);
+    const button = new THREE.Group(); button.add(btn, ring);
+    button.position.set(-0.007, -0.0175, 0.1005); button.quaternion.setFromUnitVectors(V3(0, 0, 1), thumbN);
+    grip.add(button);
+    // ligera inclinación natural: cabeza hacia afuera y adelante
+    grip.rotation.set(-0.14, 0.12, 0);
+    return grip;
+  };
+
+  // Mando de empuje en el apoyabrazos izquierdo: el antebrazo apoya y la mano cae sobre el puño.
   const throttleLever = new THREE.Group();
-  const TQ = V3(0.45, 0.50, -0.395);                  // centro del cuadrante
-  const throttleBarMat = new THREE.MeshBasicMaterial({ color: 0xffb347, toneMapped: false });
-  const throttleBar = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 0.006), throttleBarMat);
+  const TQ = V3(0.17, 0.31, -0.42);                   // centro del módulo
   const thumbMat = new THREE.MeshBasicMaterial({ color: 0x3a1a08, toneMapped: false });
+  const throttleLeds: THREE.MeshBasicMaterial[] = [];
   {
-    const housing = new THREE.Mesh(new RoundedBoxGeometry(0.15, 0.075, 0.05, 3, 0.012), M.metalDark);
+    const housing = new THREE.Mesh(new RoundedBoxGeometry(0.15, 0.09, 0.05, 4, 0.018), M.metalDark);
     housing.position.copy(TQ); add(housing);
-    // compuerta: ranura a lo largo de la nave (adelante = más empuje)
-    const slot = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.012, 0.004), M.matteBlack);
-    slot.position.copy(TQ).add(V3(0, 0, 0.0255)); add(slot);
-    // barra luminosa con el empuje solicitado (junto a la ranura, del lado del piloto)
-    throttleBar.position.copy(TQ).add(V3(0, -0.022, 0.0258));
-    g.add(throttleBar);
-    const track = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 0.006), new THREE.MeshBasicMaterial({ color: 0x1a1408, toneMapped: false }));
-    track.position.copy(TQ).add(V3(0, -0.022, 0.0256)); g.add(track);
-    // escala grabada en la cara que mira al piloto
-    label('EMPUJE   0 · · · 50 · · · 100 %', TQ.clone().add(V3(0, -0.0378, 0.004)), V3(1, 0, 0), V3(0, 0, 1), V3(0, -1, 0), 0.14, 0.016);
-    throttleLever.position.copy(TQ).add(V3(0, 0, 0.025));
-    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.0065, 0.009, 0.10, 12), M.aluminum);
-    shaft.rotation.x = Math.PI / 2; shaft.position.z = 0.05;
-    const grip = new THREE.Mesh(new RoundedBoxGeometry(0.042, 0.058, 0.08, 4, 0.016), M.rubber);
-    grip.position.z = 0.125;
-    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.008, 16), M.aluminum);
-    collar.rotation.x = Math.PI / 2; collar.position.z = 0.084;
-    // botón del pulgar (lado del piloto), iluminado cuando hay empuje
-    const thumb = new THREE.Mesh(new THREE.CylinderGeometry(0.0075, 0.0075, 0.006, 14), thumbMat);
-    thumb.position.set(0.004, -0.031, 0.14); thumb.rotation.x = 0;
-    throttleLever.add(shaft, collar, grip, thumb);
+    const top = new THREE.Mesh(new RoundedBoxGeometry(0.13, 0.07, 0.004, 3, 0.0018), softTouch);
+    top.position.copy(TQ).add(V3(0, 0, 0.0255)); add(top);
+    // compuerta y escala de segmentos luminosos (del lado del pulgar)
+    const gate = new THREE.Mesh(new RoundedBoxGeometry(0.108, 0.014, 0.003, 2, 0.0012), M.matteBlack);
+    gate.position.copy(TQ).add(V3(0, 0, 0.0276)); add(gate);
+    for (let i = 0; i < 10; i++) {
+      const m = new THREE.MeshBasicMaterial({ color: 0x1a1408, toneMapped: false });
+      const seg = new THREE.Mesh(new THREE.BoxGeometry(0.0078, 0.0036, 0.0016), m);
+      seg.position.copy(TQ).add(V3(-0.0495 + i * 0.011, -0.022, 0.0282));
+      g.add(seg); throttleLeds.push(m);
+    }
+    label('EMPUJE      0    ·    50    ·    100 %', TQ.clone().add(V3(0, -0.0452, 0.002)), V3(1, 0, 0), V3(0, 0, 1), V3(0, -1, 0), 0.13, 0.012);
+    // palanca: pivote dentro del módulo; vástago con collar, fuelle de goma y puño
+    throttleLever.position.copy(TQ).add(V3(0, 0, -0.02));
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.0075, 0.0095, 0.09, 14), M.metalDark);
+    shaft.rotation.x = Math.PI / 2; shaft.position.z = 0.045;
+    const bellowsProf: THREE.Vector2[] = [];
+    for (let k = 0; k <= 12; k++) bellowsProf.push(new THREE.Vector2(k % 2 ? 0.0105 : 0.0155, 0.042 + k * 0.0018));
+    const bellows = new THREE.Mesh(new THREE.LatheGeometry(bellowsProf, 24), M.rubber);
+    bellows.rotation.x = Math.PI / 2;
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.0125, 0.0125, 0.007, 20), M.aluminum);
+    collar.rotation.x = Math.PI / 2; collar.position.z = 0.086;
+    const grip = ergoGrip(thumbMat);
+    grip.position.z = 0.089;
+    throttleLever.add(shaft, bellows, collar, grip);
     throttleLever.traverse(c => { c.userData.control = 'throttle'; if ((c as THREE.Mesh).isMesh) { c.castShadow = true; pickables.push(c); } });
     g.add(throttleLever);
-    controls.push({ id: 'throttle', act: 'throttle', v: '', label: 'EMPUJE', mesh: throttleLever, cap: null, capMat: null, kind: 'lever', lit: false, color: new THREE.Color(0xffffff), pos: throttleLever.position.clone() });
+    controls.push({ id: 'throttle', act: 'throttle', v: '', label: 'EMPUJE', mesh: throttleLever, cap: null, capMat: null, kind: 'lever', lit: false, color: new THREE.Color(0xffffff), pos: TQ.clone() });
   }
-  // Controlador de rotación (apoyabrazos derecho)
+  // Controlador de rotación (apoyabrazos derecho): mismo puño, reflejado para la mano derecha
   const stick = new THREE.Group();
   {
+    const base = new THREE.Mesh(new RoundedBoxGeometry(0.11, 0.09, 0.04, 4, 0.016), M.metalDark);
+    base.position.set(0.13, -0.31, -0.44); add(base);
     stick.position.set(0.13, -0.31, -0.42);
-    const boot = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.04, 0.03, 16), M.rubber); boot.rotation.x = Math.PI / 2;
-    const sh = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.011, 0.08, 10), M.aluminum); sh.rotation.x = Math.PI / 2; sh.position.z = 0.05;
-    const grip = new THREE.Mesh(new RoundedBoxGeometry(0.04, 0.045, 0.1, 3, 0.016), M.rubber); grip.position.z = 0.12; grip.rotation.y = -0.15;
-    const hat = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.01, 8), M.aluminum); hat.position.set(0.01, 0, 0.175); hat.rotation.x = Math.PI / 2;
-    stick.add(boot, sh, grip, hat);
+    const boot = new THREE.Mesh(new THREE.SphereGeometry(0.024, 20, 12, 0, Math.PI * 2, 0, Math.PI / 2), M.rubber); boot.rotation.x = Math.PI / 2;
+    const sh = new THREE.Mesh(new THREE.CylinderGeometry(0.0085, 0.0105, 0.05, 12), M.metalDark); sh.rotation.x = Math.PI / 2; sh.position.z = 0.03;
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.006, 20), M.aluminum); collar.rotation.x = Math.PI / 2; collar.position.z = 0.054;
+    const grip = ergoGrip(new THREE.MeshBasicMaterial({ color: 0x0f3a48, toneMapped: false }));
+    grip.position.z = 0.057; grip.scale.y = -1;
+    stick.add(boot, sh, collar, grip);
     add(stick);
   }
   // Asiento: apoyabrazos, almohadones laterales y cabezal (periferia inferior y trasera)
@@ -526,6 +570,8 @@ export function buildCockpit(): CockpitModel {
     l.position.set(0.5, s * 0.42, -0.36); g.add(l); flood.push(l);
   }
   const dome = new THREE.PointLight(0xd8e4ff, 0.03, 2.5, 2); dome.position.set(-0.4, 0, 0.55); g.add(dome); flood.push(dome);
+  // luces de cortesía sobre los apoyabrazos (mandos de empuje y de rotación)
+  for (const s of [1, -1]) { const l = new THREE.PointLight(0xdfe7f2, 0.05, 0.6, 2); l.position.set(0.12, s * 0.42, -0.22); g.add(l); flood.push(l); }
   const warn = new THREE.PointLight(0xff2a1a, 0, 0.75, 2); warn.position.set(0.58, -0.3, -0.27); g.add(warn);
   const warp = new THREE.PointLight(0xa58aff, 0, 3, 2); warp.position.set(-0.3, 0, 0.2); g.add(warp);
   const screenGlow: THREE.PointLight[] = [];
@@ -539,5 +585,5 @@ export function buildCockpit(): CockpitModel {
   bolts.forEach((b, i) => { tmp.position.copy(b.p); tmp.lookAt(b.p.clone().add(b.n)); tmp.updateMatrix(); inst.setMatrixAt(i, tmp.matrix); });
   g.add(inst);
 
-  return { group: g, screens, controls, lamps, anchors, interiorLights: { flood, warn, warp, screenGlow }, throttleLever, stick, throttleBar, thumbMat, mats: M, pickables };
+  return { group: g, screens, controls, lamps, anchors, interiorLights: { flood, warn, warp, screenGlow }, throttleLever, stick, throttleLeds, thumbMat, mats: M, pickables };
 }
