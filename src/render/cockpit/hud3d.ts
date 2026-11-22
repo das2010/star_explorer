@@ -85,11 +85,28 @@ class TextSprite {
 
 export class HudLayer {
   group = new THREE.Group();
+  private camRight = new THREE.Vector3(1, 0, 0); private camUp = new THREE.Vector3(0, 1, 0);
+  /** Horizonte local de la referencia y marcas de rumbo (líneas colimadas, ocluidas por los marcos). */
+  private horizon: THREE.LineSegments;
+  private horizonPos = new Float32Array(2 * 3 * 400);
   private tex = new Map<string, THREE.CanvasTexture>();
   private pool: THREE.Sprite[] = []; private used = 0;
   private texts: TextSprite[] = []; private usedT = 0;
 
-  constructor() { this.group.name = 'hud'; }
+  constructor() {
+    this.group.name = 'hud';
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(this.horizonPos, 3));
+    this.horizon = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x7fe7ff, transparent: true, opacity: 0.32, depthWrite: false, toneMapped: false }));
+    this.horizon.frustumCulled = false; this.horizon.layers.set(HUD_LAYER); this.horizon.renderOrder = 19;
+    this.group.add(this.horizon);
+  }
+
+  /** Coloca un objeto en una dirección desplazada en el plano de la pantalla (unidades de tangente). */
+  private placeOff(o: THREE.Object3D, eye: THREE.Vector3, dir: Vec3, ox: number, oy: number) {
+    const d = new THREE.Vector3(dir.x, dir.y, dir.z).normalize().add(this.camRight.clone().multiplyScalar(ox)).add(this.camUp.clone().multiplyScalar(oy)).normalize();
+    o.position.copy(eye).addScaledVector(d, DIST);
+  }
 
   private sprite(shape: Shape, col: string): THREE.Sprite {
     const key = shape + col;
@@ -119,16 +136,60 @@ export class HudLayer {
   private place(o: THREE.Object3D, eye: THREE.Vector3, dir: Vec3, dist = DIST) { o.position.set(eye.x + dir.x * dist, eye.y + dir.y * dist, eye.z + dir.z * dist); }
 
   /** Actualiza la simbología. `eye`: posición de diseño de los ojos (mundo). */
-  update(sim: Simulation, eye: THREE.Vector3, technical: boolean, fovDeg: number, visible: boolean) {
+  update(sim: Simulation, eye: THREE.Vector3, technical: boolean, fovDeg: number, visible: boolean, camQ?: THREE.Quaternion) {
     this.used = 0; this.usedT = 0;
+    if (camQ) { this.camRight.set(1, 0, 0).applyQuaternion(camQ); this.camUp.set(0, 1, 0).applyQuaternion(camQ); }
+    this.horizon.visible = false;
     const s = sim.ship;
     if (visible && s.systemId !== 'transito') this.build(sim, eye, technical, fovDeg);
     else if (visible) {
       const t = this.text(); this.place(t.sprite, eye, qRotate(s.q, norm(v3(1, 0, 0.28))));
-      t.set([{ t: 'EN TRÁNSITO — sensores convencionales ciegos', c: C_VIO }], 'center'); t.height(0.094);
+      t.set([{ t: 'EN TRÁNSITO — sensores convencionales ciegos', c: C_VIO }], 'center'); t.height(0.03);
     }
     for (let i = this.used; i < this.pool.length; i++) this.pool[i].visible = false;
     for (let i = this.usedT; i < this.texts.length; i++) this.texts[i].sprite.visible = false;
+  }
+
+  /**
+   * Horizonte local de la referencia (plano perpendicular a la vertical del cuerpo) con rumbo medido desde el
+   * prógrado horizontal: 0° PRO, 90° NOR (normal a la órbita), 180° RET, 270° A-NOR. Da orientación sin ocupar el centro.
+   */
+  private drawHorizon(sim: Simulation, eye: THREE.Vector3, fwd: Vec3, est: { r: Vec3; v: Vec3 }, ref: { p: Vec3; v: Vec3; name: string }) {
+    const R = sub(est.r, ref.p), Vr = sub(est.v, ref.v);
+    if (len(R) < 1) return;
+    const up = norm(R);
+    let P = sub(Vr, scale(up, dot(Vr, up)));
+    if (len(P) < 1e-3) P = cross(up, Math.abs(up.z) < 0.9 ? v3(0, 0, 1) : v3(1, 0, 0));
+    P = norm(P);
+    const A = norm(cross(up, P));
+    const dirAt = (psi: number, e = 0) => { const c = Math.cos(e); return v3(c * (Math.cos(psi) * P.x + Math.sin(psi) * A.x) + Math.sin(e) * up.x, c * (Math.cos(psi) * P.y + Math.sin(psi) * A.y) + Math.sin(e) * up.y, c * (Math.cos(psi) * P.z + Math.sin(psi) * A.z) + Math.sin(e) * up.z); };
+    const pos = this.horizonPos;
+    let k = 0;
+    const seg = (a: Vec3, b: Vec3) => {
+      if (k + 6 > pos.length) return;
+      pos[k++] = eye.x + a.x * DIST; pos[k++] = eye.y + a.y * DIST; pos[k++] = eye.z + a.z * DIST;
+      pos[k++] = eye.x + b.x * DIST; pos[k++] = eye.y + b.y * DIST; pos[k++] = eye.z + b.z * DIST;
+    };
+    const D = Math.PI / 180;
+    for (let a = 0; a < 360; a += 4) seg(dirAt(a * D), dirAt((a + 2) * D));            // línea discontinua
+    for (let a = 0; a < 360; a += 10) seg(dirAt(a * D), dirAt(a * D, (a % 30 === 0 ? 1.4 : 0.7) * D));
+    this.horizon.geometry.setDrawRange(0, k / 3);
+    (this.horizon.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    this.horizon.visible = true;
+    const names: Record<number, string> = { 0: 'PRO', 90: 'NOR', 180: 'RET', 270: 'A-NOR' };
+    for (let a = 0; a < 360; a += 30) {
+      const dir = dirAt(a * D, 2.6 * D);
+      if (dot(dir, fwd) < 0.2) continue;                                                   // sólo los que están adelante
+      const t = this.text(); t.set([{ t: names[a] ?? String(a).padStart(3, '0'), c: names[a] ? C_NAV : 'rgba(127,231,255,0.7)', size: names[a] ? 1 : 0.85 }], 'center'); t.height(0.027);
+      this.place(t.sprite, eye, dir);
+    }
+    // lectura bajo la retícula
+    const pitch = Math.asin(Math.max(-1, Math.min(1, dot(fwd, up)))) / D;
+    let hdg = Math.atan2(dot(fwd, A), dot(fwd, P)) / D; if (hdg < 0) hdg += 360;
+    const t = this.text();
+    t.set([{ t: `CAB ${pitch >= 0 ? '+' : ''}${pitch.toFixed(0)}° · RUMBO ${Math.round(hdg).toString().padStart(3, '0')}° · ${ref.name}`, c: 'rgba(127,231,255,0.8)', size: 0.9 }], 'center'); t.height(0.027);
+    this.placeOff(t.sprite, eye, fwd, 0, -0.07);
+    void sim;
   }
 
   private build(sim: Simulation, eye: THREE.Vector3, technical: boolean, fovDeg: number) {
@@ -146,6 +207,7 @@ export class HudLayer {
     }
     const est = sim.shipEst();
     const ref = sim.reference();
+    if (ref) this.drawHorizon(sim, eye, fwd, est, ref);
     // dirección del movimiento (respecto de la referencia; con un objetivo cercano, respecto del objetivo)
     const nav = sim.navCtx;
     let vMove: Vec3 | null = null, moveLbl = '';
@@ -155,10 +217,9 @@ export class HudLayer {
       const d = norm(vMove);
       const p = this.sprite('pro', C_NAV); this.place(p, eye, d); p.scale.set(0.05, 0.05, 1);
       const r = this.sprite('retro', C_NAV); this.place(r, eye, scale(d, -1)); r.scale.set(0.05, 0.05, 1);
-      const t = this.text(); this.place(t.sprite, eye, rotateToward(d, fwd, 0.035));
-      t.set([{ t: `${fmtSpeed(len(vMove))} ${moveLbl === 'obj' ? 'rel. objetivo' : ''}`, c: C_NAV }]); t.height(0.04);
-      t.sprite.position.copy(p.position).add(new THREE.Vector3(0, 0, 0));
-      t.sprite.center.set(-0.18, 1.6);
+      const t = this.text();
+      t.set([{ t: `${fmtSpeed(len(vMove))}${moveLbl === 'obj' ? ' rel. objetivo' : ''}`, c: C_NAV }]); t.height(0.032);
+      this.placeOff(t.sprite, eye, d, 0.032, -0.03);
     }
     // marcador del objetivo
     if (sim.targetId && nav?.target) {
@@ -170,8 +231,8 @@ export class HudLayer {
       if (pr && d > 500 && pr.sigma / d > 0.01) { const r = this.sprite('ring', C_AMB); this.place(r, eye, dir); const k = Math.min(1.5, 2 * pr.sigma / d * 128 / 112); r.scale.set(k, k, 1); (r.material as THREE.SpriteMaterial).opacity = 0.6; }
       const t = this.text(); this.place(t.sprite, eye, dir);
       const cl = dot(scale(nav.target.vRel, -1), dir);
-      t.set([{ t: tr.name, c: C_AMB }, { t: `${fmtKm(d)} · ${cl >= 0 ? '▼' : '▲'}${fmtSpeed(Math.abs(cl))}`, c: C_WHITE, size: 0.85 }]); t.height(0.056);
-      t.sprite.center.set(-0.12, 0.5);
+      t.set([{ t: tr.name, c: C_AMB }, { t: `${fmtKm(d)} · ${cl >= 0 ? '▼' : '▲'}${fmtSpeed(Math.abs(cl))}`, c: C_WHITE, size: 0.85 }]); t.height(0.05);
+      this.placeOff(t.sprite, eye, dir, 0.036, 0);
       // fuera del campo: flecha en el borde de la retícula señalando hacia el objetivo
       const off = Math.acos(Math.max(-1, Math.min(1, dot(dir, fwd))));
       if (off > 0.45) {
@@ -229,4 +290,3 @@ export class HudLayer {
 }
 
 function add3(a: Vec3, b: Vec3): Vec3 { return v3(a.x + b.x, a.y + b.y, a.z + b.z); }
-function rotateToward(a: Vec3, b: Vec3, k: number): Vec3 { return norm(add3(a, scale(sub(b, a), k))); }

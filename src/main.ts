@@ -11,6 +11,8 @@ import type { Prefs } from './ui/panels.ts';
 import { ConsoleLayer } from './ui/consoles.ts';
 import type { ConsoleDef } from './ui/consoles.ts';
 import { ShipAudio } from './audio/audio.ts';
+import { tipFor, tipForScreen, tipForConsole } from './ui/tooltips.ts';
+import type { TipInfo } from './ui/tooltips.ts';
 import { v3, len, sub } from './core/vec3.ts';
 
 const catalog = catalogJson as unknown as Catalog;
@@ -58,7 +60,7 @@ panels.onLoad = () => {
 };
 panels.audioToggle = () => { audio.start(); audio.enabled = !audio.enabled; };
 panels.sonifyToggle = () => { audio.sonifyParticles = !audio.sonifyParticles; sim.say('info', `Sonificación del detector de partículas ${audio.sonifyParticles ? 'activada' : 'desactivada'} (cuentas convertidas en clics).`); };
-if (import.meta.env.DEV) Object.assign(window, { __se: () => sim, __pn: () => panels, __ck: () => cockpit, __sc: () => scene });
+if (import.meta.env.DEV) Object.assign(window, { __se: () => sim, __pn: () => panels, __ck: () => cockpit, __sc: () => scene, __au: () => audio });
 
 // ── consulta de consolas y pantallas ──
 let started = false;
@@ -182,7 +184,7 @@ function clickAction(clientX: number, clientY: number): (() => void) | null {
     if (scr?.kind === 'touch') {
       const k = touchKeyAt(scr.id);
       const pt = lastHit ? cockpit.rig.worldToLocal(lastHit.point.clone()) : null;
-      return k ? () => { if (pt) audio.relay(pt); panels.runAction(k.act, k.v); scr.lastDraw = -1; } : null;
+      return k ? () => { if (pt) audio.touch(pt); panels.runAction(k.act, k.v); scr.lastDraw = -1; } : null;
     }
     const id = ud.screen as string;
     return () => focusScreen(id);
@@ -243,6 +245,29 @@ window.addEventListener('pointermove', e => {
   hoverX = e.clientX; hoverY = e.clientY;
 });
 let hoverX = -1, hoverY = -1, hoverT = 0;
+let hoverConsole: string | null = null;
+// las consolas en reposo también muestran su ayuda
+for (const [id, it] of consoles.items) {
+  it.el.addEventListener('pointerenter', () => { hoverConsole = consoles.focused === id ? null : id; });
+  it.el.addEventListener('pointerleave', () => { hoverConsole = null; });
+  it.el.addEventListener('pointermove', e => { hoverX = e.clientX; hoverY = e.clientY; });
+}
+const tipEl = document.createElement('div');
+tipEl.id = 'tip';
+view.appendChild(tipEl);
+let tipKey = '';
+function showTip(t: TipInfo | null, lit: boolean) {
+  if (!t) { tipEl.style.display = 'none'; tipKey = ''; return; }
+  const key = t.title + lit;
+  if (key !== tipKey) {
+    tipKey = key;
+    tipEl.innerHTML = `<b>${t.title}</b>${lit ? ' <span class="on">· activo</span>' : ''}<div>${t.body}</div>${t.key ? `<span class="k">${t.key}</span>` : ''}`;
+  }
+  tipEl.style.display = 'block';
+  const r = view.getBoundingClientRect();
+  const x = Math.min(hoverX + 18, r.width - tipEl.offsetWidth - 8), y = Math.min(hoverY + 20, r.height - tipEl.offsetHeight - 8);
+  tipEl.style.transform = `translate(${x}px, ${y}px)`;
+}
 glCanvas.addEventListener('dblclick', () => { if (started && !scene.external) { focusConsole(null); cockpit.view.recenter(); } });
 // rueda: en cabina, inclinar el torso hacia donde se mira (acercarse a leer un panel); en vista exterior, distancia
 glCanvas.addEventListener('wheel', e => {
@@ -304,6 +329,10 @@ function frame(nowMs: number) {
   scene.render(sim, dt);
   consoles.render(scene.camera, cockpit.rig.matrixWorld, started && !scene.external, id => cockpit.consolePowered(sim, id));
   consoles.markLooked(cockpit.view.localPos(), cockpit.view.lookDir());
+  for (const [id, it] of consoles.items) it.el.classList.toggle('guide', cockpit.guide?.where === 'console' && cockpit.guide.id === id && consoles.focused !== id);
+  // dentro de la consola abierta, resaltar el control exacto que pide el paso
+  for (const el of document.querySelectorAll('.guide-el')) el.classList.remove('guide-el');
+  if (cockpit.guide?.where === 'console' && cockpit.guide.sel && consoles.focused === cockpit.guide.id) for (const el of consoles.items.get(cockpit.guide.id)!.el.querySelectorAll(cockpit.guide.sel)) el.classList.add('guide-el');
   panels.render();
   // controles bajo el cursor (descubrimiento)
   if (started && now - hoverT > 0.08 && !looking && !press && !document.pointerLockElement) {
@@ -314,16 +343,28 @@ function frame(nowMs: number) {
     const tk = tscr?.kind === 'touch' ? touchKeyAt(tscr.id) : null;
     cockpit.setHoverKey(tk ? tscr!.id : null, tk?.id ?? null);
     glCanvas.style.cursor = ud && (tscr?.kind !== 'touch' || tk) ? 'pointer' : 'grab';
-  }
+    // ayuda contextual: nombre, efecto, atajo y estado
+    let tip: TipInfo | null = null, lit = false;
+    if (tk) { tip = tipFor(tk.id, tk.act, tk.v); lit = cockpit.keyLit(sim, tk.act, tk.v); }
+    else if (ud?.control) { const c = cockpit.model.controls.find(q => q.id === ud.control); if (c) { tip = tipFor(c.id, c.act, c.v); lit = c.lit; } }
+    else if (ud?.screen && tscr?.kind !== 'touch') tip = tipForScreen(ud.screen as string);
+    else if (ud?.console) tip = tipForConsole(ud.console as string);
+    else if (hoverConsole) tip = tipForConsole(hoverConsole);
+    showTip(tip, lit);
+  } else if (looking || press || document.pointerLockElement) showTip(null, false);
   const lf = cockpit.view.lookDir();
   audio.setHead({ x: lf.x, y: lf.y, z: lf.z }, { x: 0, y: 0, z: 1 });
   audio.update(sim, dt, started);
+  // la guía cambió de control: aviso sonoro breve
+  const gk = cockpit.guide ? cockpit.guide.id + cockpit.guide.text : '';
+  if (gk !== guideKey) { if (guideKey && gk) audio.guideChanged(); guideKey = gk; }
   drawTechnical();
 }
 function loop(nowMs: number) { frame(nowMs); requestAnimationFrame(loop); }
 // verificación en desarrollo: avanzar cuadros aunque el navegador frene la animación de una pestaña oculta
 if (import.meta.env.DEV) Object.assign(window, { __frames: (n: number, dtMs = 33) => { last = Math.max(last, performance.now() - dtMs); for (let i = 0; i < n; i++) frame(last + dtMs); } });
 let prevDocked: string | null = sim.ship.docked;
+let guideKey = '';
 
 /** Modo técnico opcional: telemetría extensa en un recuadro discreto. */
 function drawTechnical() {
@@ -338,3 +379,19 @@ function drawTechnical() {
   lines.forEach((l, i) => techCtx.fillText(l, 24, 32 + i * 16));
 }
 requestAnimationFrame(loop);
+// verificación en desarrollo: escenas de prueba reproducibles (nave libre cerca de Ceniza, mirando una dirección galáctica)
+if (import.meta.env.DEV) Object.assign(window, {
+  __testScene: (dir: [number, number, number] = [1, 0, 0], opts: { docked?: boolean } = {}) => {
+    if (!started) (document.getElementById('start-a') as HTMLButtonElement).click();
+    if (!opts.docked && sim.ship.docked) { panels.runAction('raddeploy'); sim.undock(); }
+    const c = sim.u.sys('hr7703').stateOf('ceniza', sim.t);
+    if (!opts.docked) { sim.ship.r = { x: c.r.x + 40e6, y: c.r.y + 150e6, z: c.r.z + 20e6 }; sim.ship.v = { ...c.v }; }
+    const f = new THREE.Vector3(...dir).normalize(), up = new THREE.Vector3(0, 0, 1);
+    const yv = new THREE.Vector3().crossVectors(up, f).normalize(), zv = new THREE.Vector3().crossVectors(f, yv);
+    const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(f, yv, zv));
+    if (!opts.docked) { sim.ship.q = { x: q.x, y: q.y, z: q.z, w: q.w }; sim.ship.w = v3(); sim.ap.point = 'hold'; sim.ap.holdQ = null; }
+    cockpit.masterActive = false; cockpit.view.recenter();
+    sim.log.push({ t: sim.t - 100, level: 'info', text: '·' });
+    for (let i = 0; i < 40; i++) frame(Math.max(last, performance.now()) + 50);
+  },
+});

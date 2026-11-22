@@ -1,0 +1,60 @@
+// Ayudas al pasar el cursor por los controles de la cabina: qué es, qué hace, su atajo y su estado actual.
+export interface TipInfo { title: string; body: string; key?: string }
+
+const POINT: Record<string, [string, string, string?]> = {
+  off: ['Manual', 'Sin asistente de actitud: la nave gira sólo con tus mandos.'],
+  hold: ['Mantener actitud', 'Las ruedas sostienen la orientación actual.', 'T'],
+  killrot: ['Anular rotación', 'Frena cualquier giro de la nave.', 'R'],
+  prograde: ['Prógrado', 'Apunta la proa en la dirección del movimiento respecto de la referencia.', 'B'],
+  retrograde: ['Retrógrado', 'Apunta la proa contra el movimiento (para frenar con el motor).', 'G'],
+  normal: ['Normal', 'Apunta perpendicular al plano de la órbita (cambios de plano).'],
+  antinormal: ['Antinormal', 'Opuesto a la normal de la órbita.'],
+  radialout: ['Radial +', 'Apunta hacia afuera del cuerpo de referencia.'],
+  radialin: ['Radial −', 'Apunta hacia el cuerpo de referencia.'],
+  target: ['Objetivo', 'Apunta la proa al objetivo seleccionado.'],
+  antitarget: ['Opuesto al objetivo', 'Apunta la proa en sentido contrario al objetivo.'],
+};
+const TRANS: Record<string, [string, string]> = {
+  matchvel: ['Igualar velocidad', 'El RCS anula la velocidad relativa al objetivo.'],
+  approach: ['Aproximación', 'Lleva la nave por el corredor del puerto hasta el acople (usa el lidar).'],
+  off: ['Traslación manual', 'El RCS sólo responde a tus teclas H/N, J/L, I/K.'],
+};
+
+/** Ayuda para un control físico o una tecla táctil (por id y acción). */
+export function tipFor(id: string, act: string, v: string): TipInfo | null {
+  if (act === 'point' && POINT[v]) { const [t, b, k] = POINT[v]; return { title: t, body: b, key: k }; }
+  if (act === 'trans' && TRANS[v]) { const [t, b] = TRANS[v]; return { title: t, body: b }; }
+  switch (id) {
+    case 'warp_dn': return { title: 'Más lento', body: 'Reduce la aceleración temporal.', key: ',' };
+    case 'warp_1': return { title: 'Tiempo real', body: 'Vuelve a ×1.', key: '/' };
+    case 'warp_up': return { title: 'Más rápido', body: 'Aumenta la aceleración temporal (se limita con empuje o cerca de cuerpos).', key: '.' };
+    case 'sw_rad': return { title: 'Radiadores', body: 'Despliega o pliega las alas de radiadores (110 m²). Sin ellas el reactor se recalienta fuera del puerto.' };
+    case 'sw_lidar': return { title: 'Lidar', body: 'Telemetría láser de corto alcance: distancia y velocidad relativas para la aproximación.' };
+    case 'sw_radar': return { title: 'Radar', body: 'Distancia y velocidad radial a un cuerpo; consume 25 kW.' };
+    case 'btn_fix': return { title: 'Fijar posición', body: 'Combina rastreador estelar, balizas y radar para corregir la posición estimada.' };
+    case 'g_undock': return { title: 'Desacople', body: 'Suelta los anclajes del puerto de Umbral (protegido por tapa).' };
+    case 'g_form': return { title: 'Formar el campo', body: 'Inicia los 90 s de formación del pliegue con el plan cargado. Requiere nave quieta, motor apagado y fuera de la zona de marea.' };
+    case 'g_abort': return { title: 'Abortar tránsito', body: 'Invierte el campo hacia la superficie de partida (consume 4 GJ).' };
+    case 'master': return { title: 'Alarma maestra', body: 'Clic para reconocer la alarma. El detalle está en el anunciador y en la bitácora.' };
+    case 'throttle': return { title: 'Mando de empuje', body: 'Arrastrá hacia arriba para acelerar el motor principal.', key: 'Shift / Ctrl · Z máx · X corte' };
+    case 'stick': return { title: 'Controlador de rotación', body: 'Arrastrá: arriba/abajo cabeceo, lados guiñada; con Alt, rolido. Vuelve al centro al soltar.', key: 'W/S · A/D · Q/E' };
+  }
+  return null;
+}
+
+const SCREENS: Record<string, TipInfo> = {
+  target: { title: 'Objetivo', body: 'Distancia, velocidad relativa, cierre y estado del encuentro. Clic para acercarte.' },
+  tactical: { title: 'Táctica', body: 'Contactos del modelo con su incertidumbre, tu trayectoria y vectores. Clic para acercarte.' },
+  status: { title: 'Nave', body: 'Potencia, energía, propulsante, temperaturas y la advertencia prioritaria. Clic para acercarte.' },
+  strip: { title: 'Propulsión y pliegue', body: 'Empuje pedido y aplicado, modo, asistentes y preparación del pliegue.' },
+  mission: { title: 'Misión', body: 'Paso actual o siguiente acción. La bitácora completa está en la consola [4].' },
+  chrono: { title: 'Tiempo de misión', body: 'Fecha MT y desfase del reloj de a bordo por relatividad.' },
+};
+const CONSOLES: Record<string, TipInfo> = {
+  nav: { title: 'Consola NAVEGACIÓN', body: 'Órbita, maniobras, encuentro, plan de pliegue y carta galáctica. Clic para abrir.', key: '1' },
+  sys: { title: 'Consola SISTEMAS', body: 'Reactor, acumulador, térmico, propulsante, tripulación y averías. Clic para abrir.', key: '2' },
+  sci: { title: 'Consola CIENCIA', body: 'Instrumentos, observaciones, sondas y evidencia. Clic para abrir.', key: '3' },
+  log: { title: 'BITÁCORA', body: 'Misión, registro de a bordo, controles y opciones. Clic para abrir.', key: '4' },
+};
+export const tipForScreen = (id: string): TipInfo | null => SCREENS[id] ?? null;
+export const tipForConsole = (id: string): TipInfo | null => CONSOLES[id] ?? null;

@@ -90,3 +90,18 @@ canvas.map { width: 100%; background: #04070b; border: 1px solid var(--line); bo
 .note.off { color: #6b5d40; text-align: center; margin-top: 40%; }
 #consoles { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 #consoles .console { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+
+/* guía del modo Asistido: la consola que pide el paso actual pulsa en cian */
+@keyframes guidePulse { 0%, 100% { box-shadow: inset 0 0 0 1px #1d1a12, 0 0 0 2px rgba(89,216,255,.35), 0 0 10px rgba(89,216,255,.2); } 50% { box-shadow: inset 0 0 0 1px #1d1a12, 0 0 0 4px rgba(89,216,255,.9), 0 0 28px rgba(89,216,255,.55); } }
+.console.guide { animation: guidePulse 1.3s ease-in-out infinite; }
+.console.guide.dim { filter: brightness(.85); }
+.guide-el { outline: 2px solid rgba(89,216,255,.95) !important; outline-offset: 2px; box-shadow: 0 0 14px rgba(89,216,255,.6) !important; border-radius: 4px; }
+
+/* ayuda contextual al pasar el cursor por un control */
+#tip { position: absolute; left: 0; top: 0; display: none; max-width: 300px; pointer-events: none; z-index: 5;
+  background: rgba(6,8,10,.92); border: 1px solid rgba(89,216,255,.35); border-radius: 6px; padding: 7px 10px;
+  font: 12.5px/1.35 var(--sans); color: #d6dde4; box-shadow: 0 6px 24px rgba(0,0,0,.5); }
+#tip b { color: #fff; font-weight: 600; letter-spacing: .02em; }
+#tip .on { color: #59d8ff; font-size: 11px; }
+#tip div { margin-top: 3px; color: #b6c0ca; }
+#tip .k { display: inline-block; margin-top: 5px; font: 11px var(--mono); color: #ffb347; border: 1px solid rgba(255,179,71,.35); border-radius: 3px; padding: 0 5px; }

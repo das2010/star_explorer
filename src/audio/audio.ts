@@ -19,7 +19,8 @@ export class ShipAudio {
   private warpOsc!: OscillatorNode; private warpOsc2!: OscillatorNode; private warpGain!: GainNode;
   private lastAlarm = -1;
   private clickAcc = 0;
-  private prev = { docked: null as string | null, phase: 'idle', started: false };
+  private prev = { docked: null as string | null, phase: 'idle', started: false, burning: false };
+  private logSeen = 0;
 
   start() {
     if (this.ctx) { if (this.ctx.state === 'suspended') void this.ctx.resume(); return; }
@@ -59,12 +60,18 @@ export class ShipAudio {
   }
 
   private noise() { const n = this.ctx!.createBufferSource(); n.buffer = this.noiseBuf; n.loop = true; n.start(); return n; }
+  private panners = new Map<string, AudioNode>();
   private panner(p: P3): AudioNode {
+    // un nodo por posición, reutilizado (los sonidos de evento no acumulan nodos)
+    const key = p.x.toFixed(2) + ',' + p.y.toFixed(2) + ',' + p.z.toFixed(2);
+    const cached = this.panners.get(key);
+    if (cached) return cached;
     const C = this.ctx!;
     const pn = C.createPanner(); pn.panningModel = 'HRTF'; pn.distanceModel = 'inverse'; pn.refDistance = 1; pn.rolloffFactor = 0.6;
     // marco de la nave: x adelante, y izquierda, z arriba
     if (pn.positionX) { pn.positionX.value = p.x; pn.positionY.value = p.y; pn.positionZ.value = p.z; } else pn.setPosition(p.x, p.y, p.z);
     pn.connect(this.master);
+    this.panners.set(key, pn);
     return pn;
   }
 
@@ -87,6 +94,43 @@ export class ShipAudio {
     const n = this.noise(); const f = C.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = 3000;
     const g2 = C.createGain(); g2.gain.setValueAtTime(0.06, t + 0.01); g2.gain.exponentialRampToValueAtTime(0.0005, t + 0.05);
     n.connect(f); f.connect(g2); g2.connect(out); n.stop(t + 0.08);
+  }
+
+  /** Tecla táctil: "blip" electrónico suave (distinto del relé mecánico de los pulsadores físicos). */
+  touch(p: P3) {
+    if (!this.ctx || !this.enabled) return;
+    const C = this.ctx, t = C.currentTime, out = this.panner(p);
+    const o = C.createOscillator(); o.type = 'sine';
+    o.frequency.setValueAtTime(1250, t); o.frequency.exponentialRampToValueAtTime(1900, t + 0.05);
+    const g = C.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.07, t + 0.008); g.gain.exponentialRampToValueAtTime(0.0005, t + 0.09);
+    o.connect(g); g.connect(out); o.start(t); o.stop(t + 0.1);
+  }
+
+  /** Notas con envolvente (acordes de aviso y de logro), desde la fascia. */
+  private notes(freqs: number[], step: number, dur: number, vol: number, type: OscillatorType = 'sine', at: P3 = { x: 0.62, y: 0, z: -0.3 }) {
+    const C = this.ctx!, t0 = C.currentTime, out = this.panner(at);
+    freqs.forEach((f, i) => {
+      const t = t0 + i * step;
+      const o = C.createOscillator(); o.type = type; o.frequency.value = f;
+      const g = C.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(vol, t + 0.015); g.gain.exponentialRampToValueAtTime(0.0005, t + dur);
+      o.connect(g); g.connect(out); o.start(t); o.stop(t + dur + 0.05);
+    });
+  }
+  /** Paso de misión completado: acorde ascendente breve. */
+  success() { if (this.ctx && this.enabled) this.notes([660, 830, 990, 1320], 0.075, 0.45, 0.07); }
+  /** Precaución (aviso): dos tonos descendentes suaves. */
+  caution() { if (this.ctx && this.enabled) this.notes([740, 554], 0.16, 0.22, 0.06, 'triangle'); }
+  /** La guía del modo Asistido pasó a otro control. */
+  guideChanged() { if (this.ctx && this.enabled) this.notes([1046, 1318], 0.06, 0.18, 0.035); }
+
+  /** Encendido (ignición) o corte del motor principal, desde atrás. */
+  private engineEvent(on: boolean) {
+    const C = this.ctx!, t = C.currentTime, out = this.panner({ x: -10, y: 0, z: 0 });
+    const n = this.noise(); const f = C.createBiquadFilter(); f.type = 'lowpass';
+    f.frequency.setValueAtTime(on ? 180 : 600, t); f.frequency.exponentialRampToValueAtTime(on ? 900 : 90, t + (on ? 0.35 : 0.5));
+    const g = C.createGain(); g.gain.setValueAtTime(on ? 0.0001 : 0.5, t); g.gain.linearRampToValueAtTime(on ? 0.6 : 0.3, t + 0.06); g.gain.exponentialRampToValueAtTime(0.001, t + (on ? 0.7 : 0.6));
+    n.connect(f); f.connect(g); g.connect(out); n.stop(t + 0.8);
+    if (!on) { const o = C.createOscillator(); o.type = 'sine'; o.frequency.setValueAtTime(70, t); o.frequency.exponentialRampToValueAtTime(35, t + 0.3); const g2 = C.createGain(); g2.gain.setValueAtTime(0.3, t); g2.gain.exponentialRampToValueAtTime(0.001, t + 0.35); o.connect(g2); g2.connect(out); o.start(t); o.stop(t + 0.4); }
   }
 
   /** Liberación de anclajes: golpe metálico grave y escape de presión de los sellos. */
@@ -147,7 +191,18 @@ export class ShipAudio {
       if (this.prev.phase === 'forming' && ph === 'transit') this.whoomp(true);
       if (this.prev.phase === 'transit' && ph === 'idle') this.whoomp(false);
     }
-    this.prev = { docked: s.docked, phase: ph, started };
+    const burning = !!act && act.thrustMain > 0;
+    if (this.prev.started && burning !== this.prev.burning) this.engineEvent(burning);
+    // mensajes nuevos: logro (misión) o precaución (aviso); las alarmas tienen su propio tono
+    if (sim.log.length < this.logSeen) this.logSeen = 0;
+    for (let i = this.logSeen; i < sim.log.length; i++) {
+      if (!this.prev.started) break;
+      const l = sim.log[i];
+      if (l.level === 'mision' && l.text.startsWith('Completado')) this.success();
+      else if (l.level === 'aviso') this.caution();
+    }
+    this.logSeen = sim.log.length;
+    this.prev = { docked: s.docked, phase: ph, started, burning };
     // sonificación del detector de partículas: cuentas de Poisson (limitadas)
     if (this.sonifyParticles && s.instruments.particles) {
       this.clickAcc += Math.min(60, s.tel.particleRate / 40) * dt;

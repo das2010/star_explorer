@@ -209,11 +209,14 @@ export function drawTactical(scr: Screen, sim: Simulation, view: TacticalView) {
   };
   // anillos de distancia (logarítmicos) en el plano
   x.lineWidth = 1.5;
+  let lastLx = -1e9;
   for (const f of [1e-3, 1e-2, 0.1, 1]) {
     const rr = comp(range * f) * Rpx;
     x.strokeStyle = f === 1 ? COL.cyanDim : 'rgba(36,94,112,0.55)';
     x.beginPath(); x.ellipse(cx, cy, rr * 1.35, rr * 0.55, 0, 0, 7); x.stroke();
-    txt(x, fmtKm(range * f), cx + rr * 1.35 * 0.72, cy - rr * 0.55 * 0.72, H * 0.042, COL.cyanDim, 'left', SANS);
+    // rótulo en el extremo derecho del anillo, sólo si no se pisa con el anterior
+    const lx = cx + rr * 1.35 + 4;
+    if (lx - lastLx > H * 0.2 && lx < W * 0.9) { txt(x, fmtKm(range * f), lx, cy + H * 0.015, H * 0.04, COL.cyanDim, 'left', SANS); lastLx = lx; }
   }
   // trayectoria prevista alrededor de la referencia (Kepler del modelo)
   if (ref && ref.mu > 0) {
@@ -257,7 +260,18 @@ export function drawTactical(scr: Screen, sim: Simulation, view: TacticalView) {
     x.fillStyle = it.col;
     if (it.isT) { x.lineWidth = 2.5; x.strokeRect(it.p.x - 9, it.p.y - 9, 18, 18); }
     x.beginPath(); x.arc(it.p.x, it.p.y, it.isT ? 5 : 4, 0, 7); if (it.dash) x.stroke(); else x.fill();
-    if (Math.abs(it.p.x - cx) > 4 || Math.abs(it.p.y - cy) > 4) txt(x, it.name, it.p.x + 10, it.p.y - 8, H * (it.isT ? 0.055 : 0.045), it.col, 'left', SANS, it.isT ? 600 : 400);
+  }
+  // rótulos sin superposición: primero el objetivo y los más cercanos; los que no entran quedan como punto
+  const placed: { x0: number; y0: number; x1: number; y1: number }[] = [{ x0: cx - 14, y0: cy - 16, x1: cx + 14, y1: cy + 12 }];
+  for (const it of [...items].sort((a, b) => (b.isT ? 1 : 0) - (a.isT ? 1 : 0) || a.p.d - b.p.d)) {
+    const size = H * (it.isT ? 0.055 : 0.045);
+    x.font = `${it.isT ? 600 : 400} ${Math.round(size)}px ${SANS}`;
+    const w = x.measureText(it.name).width;
+    let lx = it.p.x + 10, ly = it.p.y - 8;
+    const fits = (X: number, Y: number) => X + w < W - 4 && X > 2 && Y - size > H * 0.14 && Y < H * 0.92 && !placed.some(r => X < r.x1 && X + w > r.x0 && Y - size < r.y1 && Y > r.y0);
+    if (!fits(lx, ly)) { lx = it.p.x - 10 - w; if (!fits(lx, ly)) { lx = it.p.x + 10; ly = it.p.y + size + 4; if (!fits(lx, ly)) continue; } }
+    placed.push({ x0: lx - 2, y0: ly - size, x1: lx + w + 2, y1: ly + 3 });
+    txt(x, it.name, lx, ly, size, it.col, 'left', SANS, it.isT ? 600 : 400);
   }
   // la nave: posición y orientación (proa siempre hacia arriba en esta vista)
   x.fillStyle = COL.white; x.strokeStyle = COL.white; x.lineWidth = 2;
@@ -370,12 +384,14 @@ export function drawStrip(scr: Screen, sim: Simulation) {
   } else {
     const rd = warpReadiness(sim);
     rd.forEach((r, i) => {
-      const px = X0 + i * W * 0.058;
-      x.fillStyle = r.ok ? 'rgba(182,155,255,0.25)' : COL.amberFaint; x.fillRect(px, H * 0.2, W * 0.054, H * 0.62);
-      txt(x, r.k, px + W * 0.027, H * 0.62, fs * 0.62, r.ok ? COL.violet : COL.grey, 'center', SANS, 600);
+      const px = X0 + i * W * 0.06;
+      x.fillStyle = r.ok ? 'rgba(182,155,255,0.25)' : COL.amberFaint; x.fillRect(px, H * 0.2, W * 0.056, H * 0.62);
+      x.font = `600 ${Math.round(fs * 0.62)}px ${SANS}`;
+      let f2 = fs * 0.62; while (f2 > fs * 0.4 && x.measureText(r.k).width > W * 0.052) { f2 -= 1; x.font = `600 ${Math.round(f2)}px ${SANS}`; }
+      txt(x, r.k, px + W * 0.028, H * 0.62, f2, r.ok ? COL.violet : COL.grey, 'center', SANS, 600);
     });
     const all = rd.every(r => r.ok);
-    txt(x, all ? 'PLIEGUE LISTO' : 'PLIEGUE', X0 + W * 0.3, H * 0.62, fs * 0.66, all ? COL.violet : COL.grey, 'left', SANS, 600);
+    txt(x, all ? 'PLIEGUE LISTO' : 'PLIEGUE', X0 + W * 0.305, H * 0.62, fs * 0.6, all ? COL.violet : COL.grey, 'left', SANS, 600);
   }
   // aceleración temporal
   const wl = WARP_LEVELS[sim.warpIdx];
@@ -383,7 +399,7 @@ export function drawStrip(scr: Screen, sim: Simulation) {
 }
 
 // ── MISIÓN / MENSAJES y CRONÓMETRO (fascia) ─────────────────────────────────────
-export function drawMission(scr: Screen, sim: Simulation, nowReal: number, lastMsg: { text: string; level: string; at: number } | null) {
+export function drawMission(scr: Screen, sim: Simulation, nowReal: number, lastMsg: { text: string; level: string; at: number } | null, guideText: string | null = null) {
   const x = frame(scr, '');
   const W = scr.w, H = scr.h;
   if (lastMsg && nowReal - lastMsg.at < 9) {
@@ -399,6 +415,12 @@ export function drawMission(scr: Screen, sim: Simulation, nowReal: number, lastM
   }
   const m = sim.mission;
   const step = STEPS[m.idx];
+  if (guideText && !m.finished) {
+    x.font = `600 ${Math.round(H * 0.44)}px ${SANS}`;
+    txt(x, fitText(x, '▸ ' + guideText, W * 0.86), W * 0.02, H * 0.68, H * 0.44, COL.cyan, 'left', SANS, 600);
+    txt(x, '[4]', W * 0.98, H * 0.68, H * 0.42, COL.amberDim, 'right', SANS, 600);
+    return;
+  }
   const t = m.finished ? 'EXPEDICIÓN COMPLETADA' : step.title.replace(/^\d+ · /, `${m.idx + 1}/${STEPS.length} · `);
   x.font = `600 ${Math.round(H * 0.46)}px ${SANS}`;
   txt(x, fitText(x, t, W * 0.8), W * 0.02, H * 0.68, H * 0.46, COL.amber, 'left', SANS, 600);
@@ -453,7 +475,7 @@ function rgba(hex: string, a: number) {
  * Teclas virtuales: inactiva = contorno fino y texto gris claro; activa = relleno tenue del color de estado,
  * barra inferior brillante y texto blanco; bajo el cursor = contorno más claro. Encabezados de grupo arriba.
  */
-export function drawTouch(scr: Screen, lit: (act: string, v: string) => boolean, avail: (act: string) => boolean) {
+export function drawTouch(scr: Screen, lit: (act: string, v: string) => boolean, avail: (act: string) => boolean, guideId: string | null = null, pulse = 0) {
   const x = scr.ctx, W = scr.w, H = scr.h;
   x.fillStyle = '#030405'; x.fillRect(0, 0, W, H);
   const keys = scr.keys ?? [];
@@ -479,6 +501,13 @@ export function drawTouch(scr: Screen, lit: (act: string, v: string) => boolean,
     x.strokeStyle = on ? rgba(k.color, 0.9) : hov ? 'rgba(235,240,245,0.8)' : 'rgba(200,210,220,0.22)';
     x.stroke();
     if (on) { x.fillStyle = k.color; x.fillRect(k.x + k.w * 0.18, k.y + k.h - Math.max(8, k.h * 0.09), k.w * 0.64, Math.max(4, k.h * 0.05)); }
+    if (k.id === guideId) {
+      // guía del modo Asistido: halo cian pulsante alrededor de la tecla a tocar
+      const a = 0.45 + 0.55 * pulse;
+      x.save(); x.shadowColor = `rgba(89,216,255,${a})`; x.shadowBlur = 18;
+      roundRect(x, k.x - 4, k.y - 4, k.w + 8, k.h + 8, Math.min(14, k.h * 0.2));
+      x.lineWidth = 4; x.strokeStyle = `rgba(89,216,255,${a})`; x.stroke(); x.restore();
+    }
     // tamaño uniforme; sólo se reduce si la leyenda no entra en la tecla
     let fs = Math.round(k.h * (k.label.length > 3 ? 0.31 : 0.42));
     x.font = `${on ? 700 : 600} ${fs}px ${SANS}`;

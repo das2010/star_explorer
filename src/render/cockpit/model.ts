@@ -41,6 +41,8 @@ export interface CockpitModel {
   throttleLeds: THREE.MeshBasicMaterial[]; thumbMat: THREE.MeshBasicMaterial;
   mats: CockpitMaterials;
   pickables: THREE.Object3D[];
+  /** Capas del parabrisas: polvo (contraluz) y reflejo de pantallas. */
+  glassFx: { dust: THREE.MeshBasicMaterial; refl: THREE.MeshBasicMaterial };
 }
 
 function orient(obj: THREE.Object3D, r: V, u: V, n: V, pos: V) {
@@ -96,6 +98,18 @@ export function buildCockpit(): CockpitModel {
     g.add(m);
   };
 
+  /** Capa sobre un cristal (polvo, reflejos), desplazada levemente hacia el interior. */
+  const glassLayer = (a: V, b: V, c: V, d: V, mat: THREE.Material, inset = 0.004) => {
+    const toEye = (q: V) => q.clone().add(q.clone().multiplyScalar(-1).normalize().multiplyScalar(inset));
+    const P = [a, b, c, d].map(toEye);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute([P[0], P[1], P[2], P[0], P[2], P[3]].flatMap(q => [q.x, q.y, q.z]), 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1], 2));
+    const m = new THREE.Mesh(geo, mat);
+    m.renderOrder = 6;
+    g.add(m);
+  };
+
   /** Placa con texto grabado y retroiluminado. */
   const label = (text: string, center: V, r: V, u: V, n: V, w: number, h: number, color = '#c3ccd5', size = 0.7) => {
     const c = document.createElement('canvas');
@@ -113,6 +127,7 @@ export function buildCockpit(): CockpitModel {
     return m;
   };
 
+  const screenGlass = new THREE.MeshPhysicalMaterial({ color: 0x9fb4c8, transparent: true, opacity: 0.06, roughness: 0.08, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.04, depthWrite: false });
   /** Pantalla integrada: marco + vidrio emisivo con textura dinámica. */
   const screen = (id: string, center: V, r: V, u: V, n: V, wm: number, hm: number, pxW: number) => {
     slab(center.clone().add(n.clone().multiplyScalar(0.004)), r, u, n, wm + 0.026, hm + 0.026, 0.02, M.bezel, 0.006);
@@ -129,6 +144,10 @@ export function buildCockpit(): CockpitModel {
     g.add(mesh);
     pickables.push(mesh);
     screens.set(id, { id, canvas, ctx, tex, mesh, mat, w: pxW, h: pxH, power: 0, bootAt: 0, lastDraw: -1, center: center.clone(), normal: n.clone() });
+    // vidrio frontal de la pantalla: casi transparente, capta reflejos especulares de la luz (no es una calcomanía)
+    const glassFront = new THREE.Mesh(new THREE.PlaneGeometry(wm + 0.004, hm + 0.004), screenGlass);
+    orient(glassFront, r, u, n, center.clone().add(n.clone().multiplyScalar(0.0062)));
+    glassFront.renderOrder = 4; g.add(glassFront);
     // tornillos del marco
     for (const [su, sv] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) bolts.push({ p: center.clone().add(r.clone().multiplyScalar(su * (wm / 2 + 0.008))).add(u.clone().multiplyScalar(sv * (hm / 2 + 0.008))).add(n.clone().multiplyScalar(0.0045)), n: n.clone() });
   };
@@ -234,6 +253,17 @@ export function buildCockpit(): CockpitModel {
   glassQuad(W.sillL, W.sideBL, W.roofL, W.topL);
   glassQuad(W.sillR, W.baseR, W.topR, W.topR);
   glassQuad(W.sideBR, W.sillR, W.topR, W.roofR);
+  // polvo, marcas y bordes oscurecidos: casi invisibles, se encienden a contraluz (opacidad según el sol)
+  const dustMat = new THREE.MeshBasicMaterial({ map: glassDustTexture(), transparent: true, opacity: 0.02, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
+  glassLayer(W.baseR, W.baseL, W.topL, W.topR, dustMat);
+  glassLayer(W.sillR, W.baseR, W.topR, W.topR, dustMat);
+  glassLayer(W.baseL, W.sillL, W.topL, W.topL, dustMat);
+  const edgeMat = new THREE.MeshBasicMaterial({ map: glassEdgeTexture(), transparent: true, opacity: 0.55, depthWrite: false, side: THREE.DoubleSide });
+  glassLayer(W.baseR, W.baseL, W.topL, W.topR, edgeMat, 0.006);
+  // reflejo de las pantallas en la parte baja del parabrisas (sigue a su encendido)
+  const reflMat = new THREE.MeshBasicMaterial({ map: screenReflectionTexture(), transparent: true, opacity: 0.0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
+  const lowL = W.baseL.clone().lerp(W.topL, 0.42), lowR = W.baseR.clone().lerp(W.topR, 0.42);
+  glassLayer(W.baseR, W.baseL, lowL, lowR, reflMat, 0.005);
   // marcos: miembros continuos barridos (structure.ts) en lugar de vigas apoyadas
   const towardEye = (p: V) => p.clone().multiplyScalar(-1).normalize();
   const taper = (p: V, base: number, top: number) => top + (base - top) * THREE.MathUtils.clamp((0.33 - p.z) / 0.73, 0, 1);
@@ -306,6 +336,40 @@ export function buildCockpit(): CockpitModel {
     floor.position.set(0.1, 0, -1.05); add(floor);
     const floorGrate = new THREE.Mesh(new THREE.PlaneGeometry(0.7, 0.5), M.grille);
     floorGrate.position.set(0.2, 0, -1.025); add(floorGrate);
+  }
+  // ── Vida de nave usada: panel superior, asideros, rotulación, esclusa ──
+  {
+    // panel superior de disyuntores (mirando hacia abajo; se lee al inclinar la cabeza hacia atrás)
+    const panelTex = overheadPanelTexture();
+    const ov = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.5), new THREE.MeshStandardMaterial({ map: panelTex, emissive: 0xffffff, emissiveMap: panelTex, emissiveIntensity: 0.35, roughness: 0.7, metalness: 0.3 }));
+    orient(ov, V3(0, -1, 0), V3(-1, 0, 0), V3(0, 0, -1), V3(-0.38, 0, 0.655));
+    g.add(ov);
+    slab(V3(-0.38, 0, 0.659), V3(0, -1, 0), V3(-1, 0, 0), V3(0, 0, -1), 0.66, 0.54, 0.02, M.bezel, 0.006);
+    for (const [su, sv] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) bolts.push({ p: V3(-0.38 - sv * 0.255, -su * 0.315, 0.6538), n: V3(0, 0, -1) });
+    // asideros sobre los umbrales laterales (aluminio con agarre de goma)
+    for (const sd of [1, -1]) {
+      const hh = new THREE.Group();
+      const bar = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.011, 10, 24, Math.PI), M.aluminum);
+      const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.0135, 0.0135, 0.12, 12), M.rubber);
+      grip.rotation.z = Math.PI / 2; grip.position.y = 0.11;
+      hh.add(bar, grip);
+      hh.position.set(0.22, sd * 0.97, -0.2); hh.rotation.set(sd > 0 ? Math.PI / 2 : -Math.PI / 2, 0, 0);
+      add(hh);
+    }
+    // rotulación de seguridad en las paredes
+    label('O₂  ▸  RESERVA DE CABINA', V3(-0.5, 0.952, -0.42), V3(1, 0, 0), V3(0, 0, 1), V3(0, -1, 0), 0.26, 0.026, '#9fd6e8');
+    label('EXTINTOR', V3(-0.8, -0.952, -0.12), V3(-1, 0, 0), V3(0, 0, 1), V3(0, 1, 0), 0.16, 0.024, '#ff8a7a');
+    label('CIRCUITO PRIMARIO · NO PISAR', V3(-0.45, -0.952, -0.62), V3(-1, 0, 0), V3(0, 0, 1), V3(0, 1, 0), 0.3, 0.02, '#ffcf8a');
+    // esclusa: anillo de advertencia alrededor de la escotilla y panel de presión
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.35, 0.39, 48), M.stripeYellow);
+    ring.position.set(-0.974, 0, -0.1); ring.rotation.y = Math.PI / 2; add(ring);
+    label('ESCLUSA', V3(-0.976, 0, 0.33), V3(0, 1, 0), V3(0, 0, 1), V3(1, 0, 0), 0.2, 0.034, '#e8eef4');
+    const lockPanel = new THREE.Mesh(new RoundedBoxGeometry(0.02, 0.12, 0.16, 2, 0.006), M.bezel);
+    lockPanel.position.set(-0.97, -0.5, -0.05); add(lockPanel);
+    label('PRESIÓN', V3(-0.958, -0.5, 0.0), V3(0, 1, 0), V3(0, 0, 1), V3(1, 0, 0), 0.09, 0.016);
+    const led = new THREE.Mesh(new THREE.CircleGeometry(0.009, 16), new THREE.MeshBasicMaterial({ color: 0x5cff8a, toneMapped: false }));
+    led.position.set(-0.958, -0.5, -0.045); led.rotation.y = Math.PI / 2; g.add(led);
+    label('OK · 101 kPa', V3(-0.958, -0.5, -0.085), V3(0, 1, 0), V3(0, 0, 1), V3(1, 0, 0), 0.09, 0.014, '#8fffb8');
   }
 
   // ════════════════════════════ CONSOLA FRONTAL ════════════════════════════
@@ -588,5 +652,97 @@ export function buildCockpit(): CockpitModel {
   bolts.forEach((b, i) => { tmp.position.copy(b.p); tmp.lookAt(b.p.clone().add(b.n)); tmp.updateMatrix(); inst.setMatrixAt(i, tmp.matrix); });
   g.add(inst);
 
-  return { group: g, screens, controls, lamps, anchors, interiorLights: { flood, warn, warp, screenGlow }, throttleLever, stick, throttleLeds, thumbMat, mats: M, pickables };
+  return { group: g, screens, controls, lamps, anchors, interiorLights: { flood, warn, warp, screenGlow }, throttleLever, stick, throttleLeds, thumbMat, mats: M, pickables, glassFx: { dust: dustMat, refl: reflMat } };
+}
+
+/** Polvo, marcas de limpieza y rayas finas en el cristal (canal de luz: se ve sólo a contraluz). */
+function glassDustTexture(): THREE.CanvasTexture {
+  const W = 1024, H = 512;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d')!;
+  x.fillStyle = '#000'; x.fillRect(0, 0, W, H);
+  let seed = 7;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  for (let i = 0; i < 2600; i++) { const a = 0.15 + rnd() * 0.5; x.fillStyle = `rgba(255,250,240,${a})`; x.fillRect(rnd() * W, rnd() * H, 1 + rnd() * 1.5, 1 + rnd() * 1.5); }
+  // arcos de limpieza (trapo) y rayas finas
+  x.lineCap = 'round';
+  for (let i = 0; i < 9; i++) {
+    x.strokeStyle = `rgba(255,250,240,${0.012 + rnd() * 0.02})`; x.lineWidth = 30 + rnd() * 50;
+    const cx = rnd() * W, cy = H * (0.4 + rnd() * 0.9), r = 120 + rnd() * 260, a0 = Math.PI * (1.1 + rnd() * 0.3);
+    x.beginPath(); x.arc(cx, cy, r, a0, a0 + 0.5 + rnd() * 0.6); x.stroke();
+  }
+  for (let i = 0; i < 18; i++) {
+    x.strokeStyle = `rgba(255,255,255,${0.06 + rnd() * 0.1})`; x.lineWidth = 0.8;
+    const sx = rnd() * W, sy = rnd() * H, l = 20 + rnd() * 90, an = rnd() * Math.PI;
+    x.beginPath(); x.moveTo(sx, sy); x.lineTo(sx + Math.cos(an) * l, sy + Math.sin(an) * l); x.stroke();
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/** Oscurecimiento junto a los marcos (espesor del cristal y sellos). */
+function glassEdgeTexture(): THREE.CanvasTexture {
+  const W = 512, H = 256;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d')!;
+  x.clearRect(0, 0, W, H);
+  const band = (x0: number, y0: number, x1: number, y1: number) => {
+    const g = x.createLinearGradient(x0, y0, x1, y1);
+    g.addColorStop(0, 'rgba(0,0,0,0.85)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+    x.fillStyle = g; x.fillRect(0, 0, W, H);
+  };
+  band(0, 0, 26, 0); band(W, 0, W - 26, 0); band(0, H, 0, H - 22); band(0, 0, 0, 14);
+  const t = new THREE.CanvasTexture(c);
+  return t;
+}
+
+/** Reflejo difuso de las tres pantallas y la fascia en el cristal bajo (izquierda = objetivo, centro = táctica, derecha = nave). */
+function screenReflectionTexture(): THREE.CanvasTexture {
+  const W = 512, H = 128;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d')!;
+  x.fillStyle = '#000'; x.fillRect(0, 0, W, H);
+  // uv x = 0 está en baseR (derecha del piloto): la textura va de derecha a izquierda
+  const blob = (cx: number, col: string, w: number) => {
+    const g = x.createRadialGradient(cx, H * 0.9, 4, cx, H * 0.9, w);
+    g.addColorStop(0, col); g.addColorStop(1, 'rgba(0,0,0,0)');
+    x.fillStyle = g; x.fillRect(0, 0, W, H);
+  };
+  blob(W * 0.33, 'rgba(255,170,80,0.9)', 110);   // nave (derecha)
+  blob(W * 0.5, 'rgba(90,200,255,0.8)', 120);    // táctica
+  blob(W * 0.67, 'rgba(255,170,80,0.9)', 110);   // objetivo (izquierda)
+  const fade = x.createLinearGradient(0, H, 0, 0);
+  fade.addColorStop(0, 'rgba(0,0,0,0)'); fade.addColorStop(1, 'rgba(0,0,0,1)');
+  x.globalCompositeOperation = 'destination-out'; x.fillStyle = fade; x.fillRect(0, 0, W, H);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/** Panel superior de disyuntores: secciones por sistema, filas de interruptores y leyendas retroiluminadas. */
+function overheadPanelTexture(): THREE.CanvasTexture {
+  const W = 1024, H = 826;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d')!;
+  x.fillStyle = '#141619'; x.fillRect(0, 0, W, H);
+  const sections: [string, number][] = [['ENERGÍA', 10], ['SOPORTE VITAL', 8], ['AVIÓNICA', 9], ['PROPULSIÓN', 8], ['PLIEGUE', 6], ['INSTRUMENTOS', 10]];
+  let seed = 11;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  sections.forEach(([name, n], si) => {
+    const col = si % 2, row = Math.floor(si / 2);
+    const x0 = 40 + col * 492, y0 = 40 + row * 262;
+    x.strokeStyle = 'rgba(200,210,220,0.35)'; x.lineWidth = 2; x.strokeRect(x0, y0, 452, 230);
+    x.fillStyle = '#d8dde2'; x.font = '600 26px "Segoe UI", system-ui, sans-serif'; x.textBaseline = 'top';
+    x.fillText(name, x0 + 14, y0 + 12);
+    for (let i = 0; i < n; i++) {
+      const bx = x0 + 18 + (i % 5) * 86, by = y0 + 62 + Math.floor(i / 5) * 82;
+      x.fillStyle = '#0a0b0c'; x.fillRect(bx, by, 60, 44);
+      const on = rnd() > 0.12;
+      x.fillStyle = on ? '#cfd5da' : '#555'; x.fillRect(bx + 18, by + (on ? 6 : 22), 24, 16);
+      x.fillStyle = on ? '#5cff8a' : '#ffb347'; x.beginPath(); x.arc(bx + 52, by + 8, 4, 0, 7); x.fill();
+      x.fillStyle = 'rgba(200,210,220,0.6)'; x.font = '500 14px "Segoe UI", system-ui, sans-serif';
+      x.fillText(`${name.slice(0, 3)}-${i + 1}`, bx + 4, by + 48);
+    }
+  });
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return t;
 }

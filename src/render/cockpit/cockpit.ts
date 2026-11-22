@@ -10,6 +10,7 @@ import { HudLayer } from './hud3d.ts';
 import { drawTarget, drawTactical, drawStatus, drawStrip, drawMission, drawChrono, drawTouch, drawAnn, powerOverlay, dimOverlay, warnings, warpReadiness } from './instruments.ts';
 import type { TacticalView } from './instruments.ts';
 import { SHIP, WARP } from '../../ship/config.ts';
+import { STEPS } from '../../mission/mission.ts';
 import { len } from '../../core/vec3.ts';
 
 export const COCKPIT_LAYER = 1;
@@ -28,9 +29,43 @@ export class Cockpit {
   private msgCount = 0;
   private hover: string | null = null;
   private screenPeriod: Record<string, number> = { target: 0.1, tactical: 0.2, status: 0.25, strip: 0.08, mission: 0.1, chrono: 0.5, tp_flight: 0.08, tp_ped: 0.1, ann_nav: 0.12, ann_sys: 0.12 };
+  /** Dirección del sol en el marco de la cabina (la fija la escena cada cuadro; null en tránsito). */
+  sunDirLocal: THREE.Vector3 | null = null;
   /** Estado de los anunciadores (paneles de vidrio de las alas). */
   ann = new Map<string, { on: boolean; blink: boolean }>();
   private blinkOn = false;
+
+  /** Guía del modo Asistido: qué control pide el paso actual de la misión (null si no hay o en modo Experto). */
+  guide: { id: string; where: 'key' | 'control' | 'console'; text: string; sel?: string } | null = null;
+  private guideRing: THREE.Mesh;
+
+  computeGuide(sim: Simulation): { id: string; where: 'key' | 'control' | 'console'; text: string; sel?: string } | null {
+    const m = sim.mission, s = sim.ship;
+    if (!sim.settings.assisted || m.finished || !this.started) return null;
+    const step = STEPS[m.idx].id;
+    const todo = (id: string) => m.done[id] === undefined;
+    switch (step) {
+      case 'prep':
+        if (todo('rad')) return { id: 'sw_rad', where: 'key', text: 'Desplegar radiadores · pedestal' };
+        if (todo('reactor')) return { id: 'sys', where: 'console', text: 'Reactor ≥ 50 % · consola SISTEMAS [2]', sel: '[data-bind="reactor"]' };
+        if (todo('acc')) return { id: 'sys', where: 'console', text: 'Cargar el acumulador · consola SISTEMAS [2]', sel: '[data-bind="accset"]' };
+        if (todo('fix')) return { id: 'btn_fix', where: 'key', text: 'Fijar posición · pedestal' };
+        if (todo('undock')) return { id: 'g_undock', where: 'control', text: 'Desacoplar · pulsador protegido del pedestal' };
+        return { id: '', where: 'key', text: 'Alejarse 200 m del puerto: tecla N (RCS hacia atrás)' };
+      case 'tidal':
+        if (!sim.ap.burn?.active && !sim.maneuvers.length) return { id: 'nav', where: 'console', text: 'Maniobra de escape · consola NAV [1]', sel: '[data-act="suggest"], [data-act="burn"]' };
+        return { id: '', where: 'key', text: 'Acelerá el tiempo ( . ) hasta salir de la zona de marea' };
+      case 'plan': return { id: 'nav', where: 'console', text: 'Planificar el tránsito · NAV [1] → PLIEGUE', sel: '[data-tab="warp"]:not(.on), [data-act="loadplan"]' };
+      case 'transit':
+        if (sim.warp.phase === 'idle' && s.systemId !== 'transito') return { id: 'g_form', where: 'control', text: 'Formar el campo · pulsador FORMAR del pedestal' };
+        return { id: '', where: 'key', text: 'Tránsito en curso: acelerá el tiempo ( . )' };
+      case 'model': return { id: 'sci', where: 'console', text: 'Encontrar a Cierzo · consola CIENCIA [3]' };
+      case 'investigate': return { id: 'sci', where: 'console', text: 'Investigar Ámbar · consola CIENCIA [3]' };
+      case 'trouble': return { id: 'sys', where: 'console', text: 'Revisar averías y márgenes · SISTEMAS [2]' };
+      case 'return': return { id: 'nav', where: 'console', text: 'Regresar a Umbral · NAV [1] → PLIEGUE' };
+    }
+    return null;
+  }
 
   /** ¿La tecla o el pulsador está activo según el estado real de la nave? */
   keyLit(sim: Simulation, act: string, v: string): boolean {
@@ -72,6 +107,10 @@ export class Cockpit {
   constructor() {
     this.model = buildCockpit();
     this.rig.add(this.model.group);
+    // anillo pulsante que señala un control físico (guía del modo Asistido)
+    this.guideRing = new THREE.Mesh(new THREE.TorusGeometry(0.036, 0.0022, 8, 40), new THREE.MeshBasicMaterial({ color: 0x59d8ff, transparent: true, opacity: 0.8, depthTest: false, toneMapped: false }));
+    this.guideRing.renderOrder = 30; this.guideRing.visible = false;
+    this.model.group.add(this.guideRing);
     this.rig.traverse(o => o.layers.set(COCKPIT_LAYER));
   }
 
@@ -111,6 +150,21 @@ export class Cockpit {
     const alarms = sim.log.filter(l => l.level === 'alarma').length;
     if (alarms > this.alarmCount && this.started) this.masterActive = true;
     this.alarmCount = alarms;
+
+    // ── guía del modo Asistido ──
+    const pulse = 0.5 + 0.5 * Math.sin(now * 5);
+    this.guide = this.computeGuide(sim);
+    const gc = this.guide?.where === 'control' ? M.controls.find(c => c.id === this.guide!.id) : null;
+    this.guideRing.visible = !!gc && !external;
+    if (gc) {
+      const pos = gc.mesh.getWorldPosition(new THREE.Vector3());
+      this.model.group.worldToLocal(pos);
+      this.guideRing.position.copy(pos).add(pos.clone().multiplyScalar(-0.02));
+      this.guideRing.lookAt(this.model.group.localToWorld(new THREE.Vector3(0, 0, 0)));
+      this.guideRing.scale.setScalar(1 + 0.18 * pulse);
+      (this.guideRing.material as THREE.MeshBasicMaterial).opacity = 0.35 + 0.6 * pulse;
+    }
+    for (const id of ['tp_flight', 'tp_ped']) { const sc = M.screens.get(id); if (sc && this.guide?.where === 'key' && sc.keys?.some(k => k.id === this.guide!.id)) sc.lastDraw = -1; }
 
     // ── pantallas ──
     for (const scr of M.screens.values()) {
@@ -192,9 +246,16 @@ export class Cockpit {
     const scrArr = ['target', 'tactical', 'status'].map(id => M.screens.get(id)!);
     L.screenGlow.forEach((g, i) => { g.intensity = 0.12 * scrArr[i].power; });
 
+    // ── cristal: el polvo se enciende a contraluz; el reflejo de las pantallas sigue a su brillo ──
+    const look = this.view.lookDir();
+    const glare = this.sunDirLocal ? Math.pow(Math.max(0, look.dot(this.sunDirLocal)), 5) * Math.max(0, this.sunDirLocal.x + 0.3) : 0;
+    M.glassFx.dust.opacity = 0.012 + 0.26 * glare;
+    M.glassFx.refl.opacity = 0.075 * scrArr[1].power;
+
     // ── simbología del parabrisas ──
     const eye = new THREE.Vector3(); this.rig.getWorldPosition(eye);
-    this.hud.update(sim, eye, technical, this.view.fovDeg, this.started && !external);
+    const camQ = this.rig.getWorldQuaternion(new THREE.Quaternion()).multiply(this.view.localQuat());
+    this.hud.update(sim, eye, technical, this.view.fovDeg, this.started && !external, camQ);
     void SHIP; void len;
   }
 
@@ -205,9 +266,9 @@ export class Cockpit {
       case 'tactical': drawTactical(scr, sim, this.tactical); break;
       case 'status': drawStatus(scr, sim); break;
       case 'strip': drawStrip(scr, sim); break;
-      case 'mission': drawMission(scr, sim, now, this.lastMsg); break;
+      case 'mission': drawMission(scr, sim, now, this.lastMsg, this.guide?.text ?? null); break;
       case 'chrono': drawChrono(scr, sim); break;
-      case 'tp_flight': case 'tp_ped': drawTouch(scr, (a, v) => this.keyLit(sim, a, v), a => this.keyAvail(sim, a)); break;
+      case 'tp_flight': case 'tp_ped': drawTouch(scr, (a, v) => this.keyLit(sim, a, v), a => this.keyAvail(sim, a), this.guide?.where === 'key' ? this.guide.id : null, 0.5 + 0.5 * Math.sin(now * 5)); break;
       case 'ann_nav': drawAnn(scr, 'NAVEGACIÓN', id => this.ann.get(id) ?? { on: false, blink: false }, this.blinkOn); break;
       case 'ann_sys': drawAnn(scr, 'SISTEMAS', id => this.ann.get(id) ?? { on: false, blink: false }, this.blinkOn); break;
     }
