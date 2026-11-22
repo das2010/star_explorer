@@ -32,7 +32,23 @@ const DEFS: ConsoleDef[] = [
   { id: 'sci', title: 'CIENCIA', key: '3', tabs: ['sci'], pxW: 640 },
   { id: 'log', title: 'BITÁCORA', key: '4', tabs: ['mis'], pxW: 420 },
 ];
-const consoles = new ConsoleLayer(view, cockpit.model.anchors, DEFS);
+const consoles = new ConsoleLayer(view, cockpit.model.anchors, DEFS, cockpit.model.deployed);
+// marco y brazo articulado de la pantalla de ciencia siguen su pose (guardada ↔ desplegada)
+consoles.onPose = (id, a, t) => {
+  if (id !== 'sci') return;
+  const { bezel, arm, pivot } = cockpit.model.sciArm;
+  const show = t > 0.02;
+  bezel.visible = show; arm.visible = show;
+  if (!show) return;
+  bezel.position.copy(a.pos).addScaledVector(a.normal, -0.012);
+  bezel.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(a.right, a.up, a.normal));
+  bezel.scale.set(a.widthM + 0.026, a.heightM + 0.026, 1);
+  const foot = a.pos.clone().addScaledVector(a.up, -a.heightM / 2).addScaledVector(a.normal, -0.02);
+  const d = foot.clone().sub(pivot);
+  arm.position.copy(pivot).addScaledVector(d, 0.5);
+  arm.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.clone().normalize());
+  arm.scale.set(1, Math.max(0.001, d.length()), 1);
+};
 const panels = new Panels(sim, DEFS.map(d => ({ id: d.id, title: d.title, key: `[${d.key}]`, tabs: d.tabs, root: consoles.items.get(d.id)!.el })));
 panels.powered = id => cockpit.consolePowered(sim, id);
 
@@ -69,7 +85,7 @@ function focusConsole(id: string | null) {
   consoles.setFocused(id);
   for (const h of panels.hosts) h.focused = h.id === id;
   if (id) {
-    const a = cockpit.model.anchors.get(id)!;
+    const a = cockpit.model.deployed.get(id) ?? cockpit.model.anchors.get(id)!;
     cockpit.view.focusOn(id, { pos: a.pos, normal: a.normal, heightM: a.heightM, widthM: a.widthM }, 0.86);
     panels.render(true);
   } else cockpit.view.recenter();
@@ -327,7 +343,7 @@ function frame(nowMs: number) {
   cockpit.tactical.range += (want - cockpit.tactical.range) * Math.min(1, dt * 2);
   cockpit.update(sim, dt, now, panels.prefs.technical, scene.external);
   scene.render(sim, dt);
-  consoles.render(scene.camera, cockpit.rig.matrixWorld, started && !scene.external, id => cockpit.consolePowered(sim, id));
+  consoles.render(scene.camera, cockpit.rig.matrixWorld, started && !scene.external, id => cockpit.consolePowered(sim, id), dt);
   consoles.markLooked(cockpit.view.localPos(), cockpit.view.lookDir());
   for (const [id, it] of consoles.items) it.el.classList.toggle('guide', cockpit.guide?.where === 'console' && cockpit.guide.id === id && consoles.focused !== id);
   // dentro de la consola abierta, resaltar el control exacto que pide el paso

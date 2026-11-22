@@ -35,6 +35,9 @@ export interface CockpitModel {
   controls: Control[];
   lamps: Map<string, Lamp>;
   anchors: Map<string, ConsoleAnchor>;
+  /** Pose desplegada de las consolas móviles (ciencia) y su brazo articulado. */
+  deployed: Map<string, ConsoleAnchor>;
+  sciArm: { bezel: THREE.Mesh; arm: THREE.Mesh; pivot: V };
   interiorLights: { flood: THREE.PointLight[]; warn: THREE.PointLight; warp: THREE.PointLight; screenGlow: THREE.PointLight[] };
   throttleLever: THREE.Object3D; stick: THREE.Object3D;
   /** Segmentos luminosos del módulo de empuje (empuje solicitado) y anillo del botón del pulgar. */
@@ -185,7 +188,10 @@ export function buildCockpit(): CockpitModel {
     const x = c.getContext('2d')!;
     x.fillStyle = '#000'; x.fillRect(0, 0, c.width, c.height);
     x.fillStyle = '#fff'; x.textAlign = 'center'; x.textBaseline = 'middle';
-    x.font = `600 ${Math.round(c.height * (text.length > 6 ? 0.34 : 0.42))}px "Segoe UI", system-ui, sans-serif`;
+    let bfs = Math.round(c.height * 0.42);
+    const setBF = () => { x.font = `600 ${bfs}px "Segoe UI", system-ui, sans-serif`; };
+    setBF();
+    while (bfs > 8 && x.measureText(text).width > c.width * 0.88) { bfs--; setBF(); }
     x.fillText(text, c.width / 2, c.height * 0.44);
     x.fillRect(c.width * 0.3, c.height * 0.8, c.width * 0.4, Math.max(2, c.height * 0.06)); // barra de estado
     const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
@@ -508,12 +514,21 @@ export function buildCockpit(): CockpitModel {
   anchor('nav', V3(-0.03, 0.63, -0.225), 0.32, 0.34, DL); // junto a la cadera: deja libre el mando de empuje del apoyabrazos
   anchor('sys', V3(0.04, -0.64, -0.215), 0.32, 0.36, DR);
   anchor('log', V3(-0.3, -0.6, -0.215), 0.29, 0.34, DR);
-  // ciencia: pantalla desplegable en el pedestal
+  // ciencia: pantalla desplegable. Guardada en el pedestal; al abrirla sube sobre un brazo hasta el pecho del piloto.
+  const deployed = new Map<string, ConsoleAnchor>();
+  const sciArm = { bezel: new THREE.Mesh(new RoundedBoxGeometry(1, 1, 0.02, 2, 0.006), M.bezel), arm: new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.014, 1, 12), M.aluminum), pivot: atP(0, -0.16) };
   {
-    const pos = atP(0, -0.075);
-    anchors.set('sci', { id: 'sci', pos: pos.clone().add(FP.n.clone().multiplyScalar(0.006)), right: FP.r.clone(), up: FP.u.clone(), normal: FP.n.clone(), widthM: 0.24, heightM: 0.13 });
-    slab(pos.clone().add(FP.n.clone().multiplyScalar(0.004)), FP.r, FP.u, FP.n, 0.26, 0.15, 0.02, M.bezel, 0.006);
-    const hit = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.13), new THREE.MeshBasicMaterial({ color: 0x000000 }));
+    const pos = atP(0, -0.08);
+    anchors.set('sci', { id: 'sci', pos: pos.clone().add(FP.n.clone().multiplyScalar(0.006)), right: FP.r.clone(), up: FP.u.clone(), normal: FP.n.clone(), widthM: 0.2, heightM: 0.143 });
+    const dPos = V3(0.37, 0, -0.235);
+    const dn = dPos.clone().multiplyScalar(-1).normalize();
+    const dr = new THREE.Vector3().crossVectors(Z, dn).normalize();
+    const du = new THREE.Vector3().crossVectors(dn, dr).normalize();
+    deployed.set('sci', { id: 'sci', pos: dPos, right: dr, up: du, normal: dn, widthM: 0.36, heightM: 0.257 });
+    sciArm.bezel.visible = false; sciArm.arm.visible = false;
+    add(sciArm.bezel); add(sciArm.arm);
+    slab(pos.clone().add(FP.n.clone().multiplyScalar(0.004)), FP.r, FP.u, FP.n, 0.22, 0.163, 0.02, M.bezel, 0.006);
+    const hit = new THREE.Mesh(new THREE.PlaneGeometry(0.2, 0.143), new THREE.MeshBasicMaterial({ color: 0x000000 }));
     orient(hit, FP.r, FP.u, FP.n, pos.clone().add(FP.n.clone().multiplyScalar(0.0045)));
     hit.userData.console = 'sci'; g.add(hit); pickables.push(hit);
   }
@@ -652,7 +667,7 @@ export function buildCockpit(): CockpitModel {
   bolts.forEach((b, i) => { tmp.position.copy(b.p); tmp.lookAt(b.p.clone().add(b.n)); tmp.updateMatrix(); inst.setMatrixAt(i, tmp.matrix); });
   g.add(inst);
 
-  return { group: g, screens, controls, lamps, anchors, interiorLights: { flood, warn, warp, screenGlow }, throttleLever, stick, throttleLeds, thumbMat, mats: M, pickables, glassFx: { dust: dustMat, refl: reflMat } };
+  return { group: g, screens, controls, lamps, anchors, deployed, sciArm, interiorLights: { flood, warn, warp, screenGlow }, throttleLever, stick, throttleLeds, thumbMat, mats: M, pickables, glassFx: { dust: dustMat, refl: reflMat } };
 }
 
 /** Polvo, marcas de limpieza y rayas finas en el cristal (canal de luz: se ve sólo a contraluz). */

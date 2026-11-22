@@ -8,7 +8,7 @@ import type { Tab } from './panels.ts';
 
 export interface ConsoleDef { id: string; title: string; key: string; tabs: Tab[]; pxW: number }
 
-interface Item { el: HTMLElement; anchor: ConsoleAnchor; pxW: number; pxH: number }
+interface Item { el: HTMLElement; anchor: ConsoleAnchor; pxW: number; pxH: number; stowed: ConsoleAnchor; deployed?: ConsoleAnchor; t: number }
 
 /** Homografía que lleva el rectángulo [0,W]×[0,H] al cuadrilátero p0..p3 (sentido: sup-izq, sup-der, inf-der, inf-izq). */
 function homography(W: number, H: number, p: { x: number; y: number }[]): string {
@@ -32,7 +32,10 @@ export class ConsoleLayer {
   onPress: (id: string, e: PointerEvent) => void = () => {};
   private w = 1; private h = 1;
 
-  constructor(container: HTMLElement, anchors: Map<string, ConsoleAnchor>, defs: ConsoleDef[]) {
+  /** Aviso de la pose actual de una consola móvil (para mover su marco y brazo 3D). */
+  onPose: (id: string, a: ConsoleAnchor, t: number) => void = () => {};
+
+  constructor(container: HTMLElement, anchors: Map<string, ConsoleAnchor>, defs: ConsoleDef[], deployed: Map<string, ConsoleAnchor> = new Map()) {
     this.root = document.createElement('div');
     this.root.id = 'consoles';
     container.appendChild(this.root);
@@ -48,7 +51,7 @@ export class ConsoleLayer {
       el.addEventListener('pointerdown', e => { if (this.focused !== d.id) { e.preventDefault(); e.stopPropagation(); this.onPress(d.id, e); } }, true);
       el.addEventListener('click', e => { if (this.focused !== d.id) { e.preventDefault(); e.stopPropagation(); } }, true);
       this.root.appendChild(el);
-      this.items.set(d.id, { el, anchor: a, pxW: d.pxW, pxH });
+      this.items.set(d.id, { el, anchor: { ...a }, pxW: d.pxW, pxH, stowed: a, deployed: deployed.get(d.id), t: 0 });
     }
   }
 
@@ -68,12 +71,21 @@ export class ConsoleLayer {
     for (const [k, it] of this.items) { it.el.classList.toggle('focused', k === id); it.el.classList.toggle('dim', k !== id); }
   }
 
-  render(camera: THREE.PerspectiveCamera, rigWorld: THREE.Matrix4, visible: boolean, powered: (id: string) => boolean) {
+  render(camera: THREE.PerspectiveCamera, rigWorld: THREE.Matrix4, visible: boolean, powered: (id: string) => boolean, dtReal = 0.016) {
     this.root.style.display = visible ? '' : 'none';
     if (this.root.scrollTop || this.root.scrollLeft) { this.root.scrollTop = 0; this.root.scrollLeft = 0; }
     if (!visible) return;
     const vp = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     for (const [id, it] of this.items) {
+      if (it.deployed) {
+        // pantalla desplegable: sube al abrirla y vuelve al pedestal al cerrarla (suavizado)
+        const goal = this.focused === id ? 1 : 0;
+        it.t += (goal - it.t) * Math.min(1, dtReal * 5);
+        const k = it.t * it.t * (3 - 2 * it.t);
+        const S = it.stowed, D = it.deployed;
+        it.anchor = { id, pos: S.pos.clone().lerp(D.pos, k), right: S.right.clone().lerp(D.right, k).normalize(), up: S.up.clone().lerp(D.up, k).normalize(), normal: S.normal.clone().lerp(D.normal, k).normalize(), widthM: S.widthM + (D.widthM - S.widthM) * k, heightM: S.heightM + (D.heightM - S.heightM) * k };
+        this.onPose(id, it.anchor, k);
+      }
       const a = it.anchor;
       const hw = a.widthM / 2, hh = a.heightM / 2;
       const corners = [[-hw, hh], [hw, hh], [hw, -hh], [-hw, -hh]].map(([u, v]) =>
