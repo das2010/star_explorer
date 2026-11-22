@@ -4,6 +4,8 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import type { CockpitMaterials } from './materials.ts';
 import { makeMaterials } from './materials.ts';
+import { filletPath, sweepMember, castNode, gusset } from './structure.ts';
+import type { SweepOpts } from './structure.ts';
 
 type V = THREE.Vector3;
 const V3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
@@ -35,6 +37,8 @@ export interface CockpitModel {
   anchors: Map<string, ConsoleAnchor>;
   interiorLights: { flood: THREE.PointLight[]; warn: THREE.PointLight; warp: THREE.PointLight; screenGlow: THREE.PointLight[] };
   throttleLever: THREE.Object3D; stick: THREE.Object3D;
+  /** Barra luminosa del cuadrante (escala x = empuje solicitado) y botón del pulgar. */
+  throttleBar: THREE.Mesh; thumbMat: THREE.MeshBasicMaterial;
   mats: CockpitMaterials;
   pickables: THREE.Object3D[];
 }
@@ -230,23 +234,43 @@ export function buildCockpit(): CockpitModel {
   glassQuad(W.sillL, W.sideBL, W.roofL, W.topL);
   glassQuad(W.sillR, W.baseR, W.topR, W.topR);
   glassQuad(W.sideBR, W.sillR, W.topR, W.roofR);
-  // marcos: parantes A (gruesos, biselados), arco superior, rieles de techo, parantes B, umbrales
-  const pillarW = 0.075, pillarT = 0.06;
-  beam(W.baseL, W.topL, pillarW, pillarT, M.metal, V3(-1, 0, 0.3), 0.09);
-  beam(W.baseR, W.topR, pillarW, pillarT, M.metal, V3(-1, 0, 0.3), 0.09);
-  beam(W.topL, W.topC, 0.07, 0.055, M.metal, V3(-1, 0, -0.4), 0.12);
-  beam(W.topC, W.topR, 0.07, 0.055, M.metal, V3(-1, 0, -0.4), 0.12);
-  beam(W.topL, W.roofL, 0.06, 0.05, M.metal, V3(0, -1, -1));
-  beam(W.topR, W.roofR, 0.06, 0.05, M.metal, V3(0, 1, -1));
-  beam(W.roofL, W.roofC, 0.07, 0.06, M.metal, V3(1, 0, -1));
-  beam(W.roofC, W.roofR, 0.07, 0.06, M.metal, V3(1, 0, -1));
-  beam(V3(0.82, 0, 0.36), V3(-0.06, 0, 0.64), 0.035, 0.03, M.metalDark, V3(0, 0, -1)); // nervio del techo (no cruza el frente)
-  beam(W.sideBL, W.roofL, 0.08, 0.07, M.metal, V3(1, -0.6, 0), 0.1);
-  beam(W.sideBR, W.roofR, 0.08, 0.07, M.metal, V3(1, 0.6, 0), 0.1);
-  beam(W.baseL, W.sillL, 0.06, 0.05, M.metal);
-  beam(W.baseR, W.sillR, 0.06, 0.05, M.metal);
-  beam(W.sillL, W.sideBL, 0.07, 0.05, M.metal, Z, 0.11);
-  beam(W.sillR, W.sideBR, 0.07, 0.05, M.metal, Z, 0.11);
+  // marcos: miembros continuos barridos (structure.ts) en lugar de vigas apoyadas
+  const towardEye = (p: V) => p.clone().multiplyScalar(-1).normalize();
+  const taper = (p: V, base: number, top: number) => top + (base - top) * THREE.MathUtils.clamp((0.33 - p.z) / 0.73, 0, 1);
+  const member = (path: THREE.CurvePath<V>, o: SweepOpts, mat: THREE.Material = M.metal) => add(new THREE.Mesh(sweepMember(path, o), mat));
+  // anillo frontal: parante A → arco superior → parante A, una sola pieza con radios de acuerdo y ahusamiento
+  const frontRing = filletPath([W.baseL, W.topL, V3(0.83, 0, 0.385), W.topR, W.baseR], [0, 0.15, 0.7, 0.15, 0]);
+  member(frontRing, { width: p => taper(p, 0.13, 0.088), depth: p => taper(p, 0.09, 0.068), inward: towardEye, innerRatio: 0.66 });
+  const arcMid = frontRing.getPointAt(0.5);
+  // anillo del techo: rieles → arco trasero → rieles
+  const roofRing = filletPath([W.topL, W.roofL, V3(-0.07, 0, 0.67), W.roofR, W.topR], [0, 0.13, 0.55, 0.13, 0]);
+  const roofInward = (p: V) => V3(0.15, 0, -0.1).sub(p).normalize();
+  member(roofRing, { width: () => 0.084, depth: () => 0.07, inward: roofInward, innerRatio: 0.66 });
+  const roofMid = roofRing.getPointAt(0.5);
+  // marcos laterales: base del parante → umbral → parante B → techo
+  for (const s of [1, -1]) {
+    const base = s > 0 ? W.baseL : W.baseR, sill = s > 0 ? W.sillL : W.sillR, sideB = s > 0 ? W.sideBL : W.sideBR, roof = s > 0 ? W.roofL : W.roofR;
+    member(filletPath([base, sill, sideB, roof], [0, 0.1, 0.16, 0]), { width: p => taper(p, 0.12, 0.09), depth: () => 0.08, inward: p => V3(p.x * 0.6, 0, 0.05).sub(p).normalize(), innerRatio: 0.66 });
+  }
+  // nervio central del techo, entre los dos arcos
+  member(filletPath([arcMid, roofMid], [0, 0]), { width: () => 0.046, depth: () => 0.042, inward: roofInward }, M.metalDark);
+  // nodos fundidos donde se encuentran tres miembros
+  for (const [p, r] of [[W.topL, 0.1], [W.topR, 0.1], [W.roofL, 0.092], [W.roofR, 0.092], [arcMid, 0.058], [roofMid, 0.058]] as [V, number][]) {
+    add(new THREE.Mesh(castNode(p, towardEye(p), r, 0.5), M.metal));
+  }
+  // cartelas de refuerzo con borde curvo y remaches agrupados (en lugar de filas de tornillos)
+  const gus = (c: V, a: V, b: V, len: number, off: number) => {
+    const inw = towardEye(c);
+    const { geo, rivets } = gusset(c, a.clone().sub(c), b.clone().sub(c), inw, len, off);
+    add(new THREE.Mesh(geo, M.metal));
+    for (const rv of rivets) bolts.push({ p: rv, n: inw });
+  };
+  for (const s of [1, -1]) {
+    const top = s > 0 ? W.topL : W.topR, base = s > 0 ? W.baseL : W.baseR, roof = s > 0 ? W.roofL : W.roofR, sideB = s > 0 ? W.sideBL : W.sideBR;
+    gus(top, base, arcMid, 0.22, 0.066);     // parante A ↔ arco superior (plano del parabrisas)
+    gus(top, roof, arcMid, 0.16, 0.06);    // riel ↔ arco superior (plano del techo)
+    gus(roof, sideB, top, 0.2, 0.066);      // parante B ↔ riel (plano lateral)
+  }
   // contramarco interior del parabrisas (sombra visible y grosor)
   beam(W.baseL.clone().add(V3(-0.04, -0.02, 0.02)), W.baseR.clone().add(V3(-0.04, 0.02, 0.02)), 0.05, 0.03, M.metalDark);
 
@@ -431,26 +455,42 @@ export function buildCockpit(): CockpitModel {
   }
   void DL; void DR;
 
-  // Palanca de empuje (izquierda) y controlador de rotación (apoyabrazos derecho)
+  // Palanca de empuje: cuadrante entre la consola frontal y la lateral izquierda, al alcance de la mano izquierda,
+  // fuera del área de la consola NAV (que se dibuja por encima de la escena) y en el borde de la vista normal.
   const throttleLever = new THREE.Group();
+  const TQ = V3(0.45, 0.50, -0.395);                  // centro del cuadrante
+  const throttleBarMat = new THREE.MeshBasicMaterial({ color: 0xffb347, toneMapped: false });
+  const throttleBar = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 0.006), throttleBarMat);
+  const thumbMat = new THREE.MeshBasicMaterial({ color: 0x3a1a08, toneMapped: false });
   {
-    const base = new THREE.Mesh(new RoundedBoxGeometry(0.09, 0.07, 0.04, 2, 0.01), M.metalDark);
-    base.position.set(0.28, 0.44, -0.415); add(base);
-    const slot = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.012, 0.004), M.matteBlack);
-    slot.position.set(0.28, 0.44, -0.394); add(slot);
-    throttleLever.position.set(0.28, 0.44, -0.40);
-    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.008, 0.11, 10), M.aluminum);
-    shaft.rotation.x = Math.PI / 2; shaft.position.z = 0.055;
-    const grip = new THREE.Mesh(new RoundedBoxGeometry(0.035, 0.05, 0.065, 3, 0.012), M.rubber);
-    grip.position.z = 0.12;
-    const thumb = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.006, 10), new THREE.MeshStandardMaterial({ color: 0x8a1c17, roughness: 0.5 }));
-    thumb.position.set(0, -0.026, 0.135); thumb.rotation.x = Math.PI / 2;
-    throttleLever.add(shaft, grip, thumb);
+    const housing = new THREE.Mesh(new RoundedBoxGeometry(0.15, 0.075, 0.05, 3, 0.012), M.metalDark);
+    housing.position.copy(TQ); add(housing);
+    // compuerta: ranura a lo largo de la nave (adelante = más empuje)
+    const slot = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.012, 0.004), M.matteBlack);
+    slot.position.copy(TQ).add(V3(0, 0, 0.0255)); add(slot);
+    // barra luminosa con el empuje solicitado (junto a la ranura, del lado del piloto)
+    throttleBar.position.copy(TQ).add(V3(0, -0.022, 0.0258));
+    g.add(throttleBar);
+    const track = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 0.006), new THREE.MeshBasicMaterial({ color: 0x1a1408, toneMapped: false }));
+    track.position.copy(TQ).add(V3(0, -0.022, 0.0256)); g.add(track);
+    // escala grabada en la cara que mira al piloto
+    label('EMPUJE   0 · · · 50 · · · 100 %', TQ.clone().add(V3(0, -0.0378, 0.004)), V3(1, 0, 0), V3(0, 0, 1), V3(0, -1, 0), 0.14, 0.016);
+    throttleLever.position.copy(TQ).add(V3(0, 0, 0.025));
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.0065, 0.009, 0.10, 12), M.aluminum);
+    shaft.rotation.x = Math.PI / 2; shaft.position.z = 0.05;
+    const grip = new THREE.Mesh(new RoundedBoxGeometry(0.042, 0.058, 0.08, 4, 0.016), M.rubber);
+    grip.position.z = 0.125;
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.008, 16), M.aluminum);
+    collar.rotation.x = Math.PI / 2; collar.position.z = 0.084;
+    // botón del pulgar (lado del piloto), iluminado cuando hay empuje
+    const thumb = new THREE.Mesh(new THREE.CylinderGeometry(0.0075, 0.0075, 0.006, 14), thumbMat);
+    thumb.position.set(0.004, -0.031, 0.14); thumb.rotation.x = 0;
+    throttleLever.add(shaft, collar, grip, thumb);
     throttleLever.traverse(c => { c.userData.control = 'throttle'; if ((c as THREE.Mesh).isMesh) { c.castShadow = true; pickables.push(c); } });
     g.add(throttleLever);
     controls.push({ id: 'throttle', act: 'throttle', v: '', label: 'EMPUJE', mesh: throttleLever, cap: null, capMat: null, kind: 'lever', lit: false, color: new THREE.Color(0xffffff), pos: throttleLever.position.clone() });
-    label('EMPUJE', V3(0.28, 0.44, -0.394).add(V3(0, 0.045, 0)), V3(1, 0, 0).negate(), V3(0, -1, 0), V3(0, 0, 1), 0.06, 0.012);
   }
+  // Controlador de rotación (apoyabrazos derecho)
   const stick = new THREE.Group();
   {
     stick.position.set(0.13, -0.31, -0.42);
@@ -486,7 +526,7 @@ export function buildCockpit(): CockpitModel {
     l.position.set(0.5, s * 0.42, -0.36); g.add(l); flood.push(l);
   }
   const dome = new THREE.PointLight(0xd8e4ff, 0.03, 2.5, 2); dome.position.set(-0.4, 0, 0.55); g.add(dome); flood.push(dome);
-  const warn = new THREE.PointLight(0xff2a1a, 0, 1.4, 2); warn.position.set(0.58, -0.3, -0.27); g.add(warn);
+  const warn = new THREE.PointLight(0xff2a1a, 0, 0.75, 2); warn.position.set(0.58, -0.3, -0.27); g.add(warn);
   const warp = new THREE.PointLight(0xa58aff, 0, 3, 2); warp.position.set(-0.3, 0, 0.2); g.add(warp);
   const screenGlow: THREE.PointLight[] = [];
   for (const yy of [0.27, 0, -0.27]) { const l = new THREE.PointLight(0xa9bccd, 0, 0.7, 2); l.position.set(0.52, yy, -0.36); g.add(l); screenGlow.push(l); }
@@ -499,5 +539,5 @@ export function buildCockpit(): CockpitModel {
   bolts.forEach((b, i) => { tmp.position.copy(b.p); tmp.lookAt(b.p.clone().add(b.n)); tmp.updateMatrix(); inst.setMatrixAt(i, tmp.matrix); });
   g.add(inst);
 
-  return { group: g, screens, controls, lamps, anchors, interiorLights: { flood, warn, warp, screenGlow }, throttleLever, stick, mats: M, pickables };
+  return { group: g, screens, controls, lamps, anchors, interiorLights: { flood, warn, warp, screenGlow }, throttleLever, stick, throttleBar, thumbMat, mats: M, pickables };
 }

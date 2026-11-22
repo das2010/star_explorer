@@ -222,7 +222,7 @@ window.addEventListener('pointermove', e => {
   if (looking) {
     const dx = e.clientX - lx, dy = e.clientY - ly; lx = e.clientX; ly = e.clientY;
     if (scene.external) { scene.extYaw -= dx * 0.006; scene.extPitch = Math.max(-1.4, Math.min(1.4, scene.extPitch + dy * 0.006)); }
-    else { consoles.setFocused(null); for (const h of panels.hosts) h.focused = false; cockpit.view.look(dx, dy, panels.prefs.sensitivity); }
+    else { consoles.setFocused(null); for (const h of panels.hosts) h.focused = false; cockpit.view.look(-dx, -dy, panels.prefs.sensitivity); } // arrastre invertido: se "toma" la escena (la vista libre C sigue como ratón normal)
     return;
   }
   hoverX = e.clientX; hoverY = e.clientY;

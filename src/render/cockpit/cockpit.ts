@@ -173,6 +173,12 @@ export class Cockpit {
     }
     // palanca de empuje y controlador de rotación siguen los mandos
     M.throttleLever.rotation.y = -0.35 + sim.pilot.throttle * 0.7;
+    // barra del cuadrante: empuje solicitado; el botón del pulgar se enciende con empuje aplicado
+    const thr = Math.max(0.001, sim.pilot.throttle);
+    M.throttleBar.scale.x = thr; M.throttleBar.position.x = 0.45 - 0.055 * (1 - thr);
+    M.throttleBar.visible = powered && sim.pilot.throttle > 0.001;
+    const applied = sim.lastAct ? sim.lastAct.thrustMain / SHIP.main.thrust : 0;
+    M.thumbMat.color.setRGB(applied > 0 ? 1 : 0.23, applied > 0 ? 0.7 : 0.1, applied > 0 ? 0.28 : 0.03);
     M.stick.rotation.y += ((sim.pilot.rot.y * 0.22) - M.stick.rotation.y) * Math.min(1, dt * 12);
     M.stick.rotation.x += ((-sim.pilot.rot.x * 0.22) - M.stick.rotation.x) * Math.min(1, dt * 12);
     M.stick.rotation.z += ((sim.pilot.rot.z * 0.3) - M.stick.rotation.z) * Math.min(1, dt * 12);
@@ -180,7 +186,7 @@ export class Cockpit {
     // ── luces interiores ──
     const L = M.interiorLights;
     for (const f of L.flood) f.intensity += ((powered ? (f === L.flood[2] ? 0.14 : 0.1) : 0.02) - f.intensity) * Math.min(1, dt * 3);
-    L.warn.intensity = this.masterActive && powered ? (blinkOn ? 0.9 : 0.08) : 0;
+    L.warn.intensity = this.masterActive && powered ? (blinkOn ? 0.4 : 0.05) : 0;
     const forming = sim.warp.phase === 'forming', transit = sim.warp.phase === 'transit';
     const wf = forming ? sim.warp.formEnergyPaid / WARP.formationEnergy : 0;
     L.warp.intensity = forming ? 0.3 + 2.2 * wf * (0.8 + 0.2 * Math.sin(now * 9 * (0.5 + wf))) : transit ? 1.2 + 0.3 * Math.sin(now * 1.7) : 0;
