@@ -28,7 +28,8 @@ export class ConsoleLayer {
   root: HTMLElement;
   items = new Map<string, Item>();
   focused: string | null = null;
-  onFocusRequest: (id: string) => void = () => {};
+  /** Pulsación sobre una consola en reposo (clic = abrir; arrastre = mover la cabeza). */
+  onPress: (id: string, e: PointerEvent) => void = () => {};
   private w = 1; private h = 1;
 
   constructor(container: HTMLElement, anchors: Map<string, ConsoleAnchor>, defs: ConsoleDef[]) {
@@ -44,7 +45,7 @@ export class ConsoleLayer {
       el.dataset.console = d.id;
       el.style.width = `${d.pxW}px`; el.style.height = `${pxH}px`;
       // un clic en una consola en reposo sólo la abre: no se dispara ninguna operación por accidente
-      el.addEventListener('pointerdown', e => { if (this.focused !== d.id) { e.preventDefault(); e.stopPropagation(); this.onFocusRequest(d.id); } }, true);
+      el.addEventListener('pointerdown', e => { if (this.focused !== d.id) { e.preventDefault(); e.stopPropagation(); this.onPress(d.id, e); } }, true);
       el.addEventListener('click', e => { if (this.focused !== d.id) { e.preventDefault(); e.stopPropagation(); } }, true);
       this.root.appendChild(el);
       this.items.set(d.id, { el, anchor: a, pxW: d.pxW, pxH });
@@ -52,6 +53,15 @@ export class ConsoleLayer {
   }
 
   setSize(w: number, h: number) { this.w = w; this.h = h; }
+
+  /** Realza la consola que se está mirando (sin abrirla): se ilumina para poder leerla desde el asiento. */
+  markLooked(eye: THREE.Vector3, look: THREE.Vector3) {
+    for (const [id, it] of this.items) {
+      const to = it.anchor.pos.clone().sub(eye).normalize();
+      const ang = Math.acos(THREE.MathUtils.clamp(to.dot(look), -1, 1));
+      it.el.classList.toggle('looked', this.focused !== id && ang < 0.42);
+    }
+  }
 
   setFocused(id: string | null) {
     this.focused = id;

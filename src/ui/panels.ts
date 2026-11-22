@@ -653,7 +653,7 @@ export class Panels {
       <span class="k">Motor principal</span><span>Shift/Ctrl acelerador · Z máximo · X corte (o arrastrar la palanca)</span>
       <span class="k">Asistentes</span><span>T mantener · R anular rotación · B prógrado · G retrógrado · botonera bajo las pantallas</span>
       <span class="k">Tiempo</span><span>, más lento · . más rápido · / ×1</span>
-      <span class="k">Mirar</span><span>botón derecho + ratón · C vista libre · Esc volver al frente</span>
+      <span class="k">Mirar</span><span>arrastrar con el ratón (o botón derecho) · rueda: inclinarse hacia donde mirás · C vista libre · doble clic o Esc: al frente</span>
       <span class="k">Consolas</span><span>1 navegación · 2 sistemas · 3 ciencia · 4 bitácora · clic en una pantalla para consultarla</span>
       <span class="k">Vista</span><span>V cabina/exterior · F/+/− campo visual (telescopio) · M (o º) modo técnico</span></div>
       <p class="note">Mientras operás una consola, los mandos de vuelo del teclado quedan bloqueados (Esc para volver).</p>

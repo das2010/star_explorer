@@ -47,8 +47,8 @@ Se juega sentado en la cabina, a pantalla completa: parabrisas panorámico, cons
 | Motor principal | Shift/Ctrl acelerador · Z máximo · X corte · arrastrar la palanca de empuje |
 | Asistentes | T mantener · R anular rotación · B prógrado · G retrógrado · botonera bajo las pantallas |
 | Tiempo | , más lento · . más rápido · / ×1 |
-| Mirar | botón derecho + ratón · C vista libre (Esc la suelta) · doble clic o Esc: al frente |
-| Consolas | 1–4 o clic en una pantalla; la misma tecla o Esc vuelve al frente |
+| Mirar | arrastrar con el ratón (o botón derecho): la cabeza gira sobre el cuello, con paralaje · rueda: inclinarse hacia donde mirás · C vista libre (Esc la suelta) · doble clic o Esc: al frente |
+| Consolas | se iluminan al mirarlas; 1–4 o clic simple para abrirlas; la misma tecla o Esc vuelve al frente |
 | Operar | clic en botones, interruptores, pantallas y lámpara de ALARMA (reconoce la alarma) |
 | Vista | V cabina/exterior · F, +, − campo visual (telescopio) · M modo técnico |
 

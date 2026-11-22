@@ -80,7 +80,6 @@ function focusScreen(id: string) {
   const g = (scr.mesh.geometry as THREE.PlaneGeometry).parameters;
   cockpit.view.focusOn(`scr:${id}`, { pos: scr.center, normal: scr.normal, heightM: g.height, widthM: g.width }, 0.7);
 }
-consoles.onFocusRequest = id => focusConsole(id);
 const flightLocked = () => !!consoles.focused;
 
 // ── teclado ──
@@ -161,38 +160,65 @@ function controlOf(o: THREE.Object3D | null) {
 }
 let looking = false, lx = 0, ly = 0;
 let leverDrag: { y: number; thr: number } | null = null;
-glCanvas.addEventListener('contextmenu', e => e.preventDefault());
-glCanvas.addEventListener('pointerdown', e => {
-  audio.start();
-  if (!started) return;
-  if (scene.external) { looking = true; lx = e.clientX; ly = e.clientY; return; }
-  if (e.button === 2 || document.pointerLockElement) { looking = true; lx = e.clientX; ly = e.clientY; return; }
-  if (e.button !== 0) return;
-  const ud = controlOf(pick(e.clientX, e.clientY));
-  if (!ud) return;
-  if (ud.console) { if (consoles.focused !== ud.console) focusConsole(ud.console as string); return; }
+/**
+ * Pulsación pendiente: al soltar sin haber movido el puntero se resuelve como clic (operar un control, abrir una
+ * consola o una pantalla); si el puntero se desplaza más de unos píxeles, es un arrastre y mueve la cabeza.
+ */
+let press: { x: number; y: number; act: (() => void) | null; dragged: boolean } | null = null;
+const DRAG_PX = 6;
+
+/** Qué haría un clic en este punto (se decide al apretar, se ejecuta al soltar). */
+function clickAction(clientX: number, clientY: number): (() => void) | null {
+  const ud = controlOf(pick(clientX, clientY));
+  if (!ud) return null;
+  if (ud.console) { const id = ud.console as string; return consoles.focused !== id ? () => focusConsole(id) : null; }
   if (ud.screen) {
     const scr = cockpit.model.screens.get(ud.screen as string);
     if (scr?.kind === 'touch') {
       const k = touchKeyAt(scr.id);
-      if (k && lastHit) { audio.relay(cockpit.rig.worldToLocal(lastHit.point.clone())); panels.runAction(k.act, k.v); scr.lastDraw = -1; }
-      return;
+      const pt = lastHit ? cockpit.rig.worldToLocal(lastHit.point.clone()) : null;
+      return k ? () => { if (pt) audio.relay(pt); panels.runAction(k.act, k.v); scr.lastDraw = -1; } : null;
     }
-    focusScreen(ud.screen as string); return;
+    const id = ud.screen as string;
+    return () => focusScreen(id);
   }
-  const id = ud.control as string;
-  const ctl = cockpit.model.controls.find(c => c.id === id);
-  if (!ctl) return;
-  if (ctl.kind === 'lever') { leverDrag = { y: e.clientY, thr: sim.pilot.throttle }; glCanvas.setPointerCapture(e.pointerId); return; }
-  const p = ctl.pos;
-  audio.relay({ x: p.x, y: p.y, z: p.z });
-  if (ctl.act === 'master') { cockpit.masterActive = false; return; }
-  panels.runAction(ctl.act, ctl.v);
+  const ctl = cockpit.model.controls.find(c => c.id === ud.control);
+  if (!ctl) return null;
+  return () => {
+    audio.relay({ x: ctl.pos.x, y: ctl.pos.y, z: ctl.pos.z });
+    if (ctl.act === 'master') { cockpit.masterActive = false; return; }
+    panels.runAction(ctl.act, ctl.v);
+  };
+}
+function beginPress(e: PointerEvent, act: (() => void) | null) {
+  press = { x: e.clientX, y: e.clientY, act, dragged: false };
+  lx = e.clientX; ly = e.clientY;
+}
+
+glCanvas.addEventListener('contextmenu', e => e.preventDefault());
+glCanvas.addEventListener('pointerdown', e => {
+  audio.start();
+  if (!started) return;
+  if (scene.external || e.button === 2 || document.pointerLockElement) { looking = true; lx = e.clientX; ly = e.clientY; view.classList.add('looking'); return; }
+  if (e.button !== 0) return;
+  const ud = controlOf(pick(e.clientX, e.clientY));
+  if (ud?.control === 'throttle') { leverDrag = { y: e.clientY, thr: sim.pilot.throttle }; glCanvas.setPointerCapture(e.pointerId); return; }
+  beginPress(e, clickAction(e.clientX, e.clientY));
 });
-window.addEventListener('pointerup', () => { looking = false; leverDrag = null; });
+// consola en reposo: un clic la abre; un arrastre que empieza sobre ella mueve la cabeza
+consoles.onPress = (id, e) => beginPress(e, () => focusConsole(id));
+window.addEventListener('pointerup', () => {
+  if (press && !press.dragged && press.act) press.act();
+  press = null; looking = false; leverDrag = null;
+  view.classList.remove('looking');
+});
 window.addEventListener('pointermove', e => {
   if (leverDrag) { sim.pilot.throttle = Math.max(0, Math.min(1, leverDrag.thr + (leverDrag.y - e.clientY) / 160)); return; }
   if (document.pointerLockElement === glCanvas) { cockpit.view.look(e.movementX, e.movementY, panels.prefs.sensitivity); return; }
+  if (press && !press.dragged && Math.hypot(e.clientX - press.x, e.clientY - press.y) > DRAG_PX) {
+    press.dragged = true; looking = true; view.classList.add('looking');
+    window.getSelection()?.removeAllRanges();
+  }
   if (looking) {
     const dx = e.clientX - lx, dy = e.clientY - ly; lx = e.clientX; ly = e.clientY;
     if (scene.external) { scene.extYaw -= dx * 0.006; scene.extPitch = Math.max(-1.4, Math.min(1.4, scene.extPitch + dy * 0.006)); }
@@ -203,7 +229,12 @@ window.addEventListener('pointermove', e => {
 });
 let hoverX = -1, hoverY = -1, hoverT = 0;
 glCanvas.addEventListener('dblclick', () => { if (started && !scene.external) { focusConsole(null); cockpit.view.recenter(); } });
-glCanvas.addEventListener('wheel', e => { if (scene.external) { scene.extDist = Math.max(30, Math.min(2000, scene.extDist * (e.deltaY > 0 ? 1.12 : 0.89))); e.preventDefault(); } }, { passive: false });
+// rueda: en cabina, inclinar el torso hacia donde se mira (acercarse a leer un panel); en vista exterior, distancia
+glCanvas.addEventListener('wheel', e => {
+  if (scene.external) scene.extDist = Math.max(30, Math.min(2000, scene.extDist * (e.deltaY > 0 ? 1.12 : 0.89)));
+  else if (started) cockpit.view.leanBy(Math.max(-0.12, Math.min(0.12, -e.deltaY * (e.deltaMode === 1 ? 0.013 : 0.0004))));
+  e.preventDefault();
+}, { passive: false });
 document.addEventListener('pointerlockchange', () => view.classList.toggle('freelook', document.pointerLockElement === glCanvas));
 
 // ── intro ──
@@ -212,7 +243,7 @@ intro.innerHTML = `<div class="card">
   <h1>STAR - EXPLORER</h1><h2>EXPEDICIÓN GOLONDRINA · HR 7703 → GJ 784</h2>
   <p>Hace tres años y dos meses la sonda automática <b>Petrel</b> llegó a GJ 784, una enana roja a 3,22 años luz de la estación Umbral. Su último mensaje —que tardó todo ese tiempo en llegar— hablaba de un gigante gaseoso, dos lunas y <i>calor inexplicable</i> en una de ellas. Después, silencio.</p>
   <p>La <b>Golondrina</b> puede cruzar esa distancia en tres días. Lo que sabés de tu destino, no: es luz vieja, un catálogo y un mensaje de hace años. El motor de pliegue sólo une puntos de igual potencial gravitatorio y conserva tu velocidad relativa; todo lo demás es física.</p>
-  <div class="keys"><b>W/S A/D Q/E</b> rotar · <b>H/N J/L I/K</b> trasladar (RCS)<br><b>Shift/Ctrl</b> acelerador · <b>Z/X</b> máximo/corte<br><b>T</b> mantener actitud · <b>R</b> anular rotación<br><b>, . /</b> aceleración temporal<br><b>Botón derecho</b> mirar · <b>C</b> vista libre · <b>Esc</b> al frente<br><b>1–4</b> consolas: navegación, sistemas, ciencia, bitácora<br><b>Clic</b> en botones, interruptores y pantallas · <b>V</b> exterior · <b>M</b> modo técnico</div>
+  <div class="keys"><b>W/S A/D Q/E</b> rotar · <b>H/N J/L I/K</b> trasladar (RCS)<br><b>Shift/Ctrl</b> acelerador · <b>Z/X</b> máximo/corte<br><b>T</b> mantener actitud · <b>R</b> anular rotación<br><b>, . /</b> aceleración temporal<br><b>Arrastrar</b> con el ratón: mirar · <b>rueda</b>: inclinarse · <b>Esc</b> al frente<br><b>1–4</b> consolas: navegación, sistemas, ciencia, bitácora<br><b>Clic</b> en teclas, pulsadores y pantallas · <b>C</b> vista libre · <b>V</b> exterior · <b>M</b> modo técnico</div>
   <p class="note">Estrellas: catálogo real (SIMBAD vía Imperial). Planetas, lunas, estación y sonda: generados para esta misión. El motor de pliegue es ficción; sus reglas están en docs/DESIGN.md.</p>
   <div class="row"><button class="big on" id="start-a">Tomar el mando — modo Asistido</button><button class="big" id="start-e">Modo Experto</button></div></div>`;
 const begin = (assisted: boolean) => {
@@ -226,6 +257,7 @@ document.getElementById('start-e')!.onclick = () => begin(false);
 function resize() {
   const r = view.getBoundingClientRect();
   scene.resize(r.width, r.height);
+  cockpit.view.aspect = r.width / Math.max(1, r.height);
   consoles.setSize(r.width, r.height);
   const dpr = Math.min(2, window.devicePixelRatio);
   techCanvas.width = r.width * dpr; techCanvas.height = r.height * dpr;
@@ -256,16 +288,17 @@ function frame(nowMs: number) {
   cockpit.update(sim, dt, now, panels.prefs.technical, scene.external);
   scene.render(sim, dt);
   consoles.render(scene.camera, cockpit.rig.matrixWorld, started && !scene.external, id => cockpit.consolePowered(sim, id));
+  consoles.markLooked(cockpit.view.localPos(), cockpit.view.lookDir());
   panels.render();
   // controles bajo el cursor (descubrimiento)
-  if (started && now - hoverT > 0.08 && !looking && !document.pointerLockElement) {
+  if (started && now - hoverT > 0.08 && !looking && !press && !document.pointerLockElement) {
     hoverT = now;
     const ud = hoverX >= 0 ? controlOf(pick(hoverX, hoverY)) : null;
     cockpit.setHover(ud?.control as string ?? null);
     const tscr = ud?.screen ? cockpit.model.screens.get(ud.screen as string) : null;
     const tk = tscr?.kind === 'touch' ? touchKeyAt(tscr.id) : null;
     cockpit.setHoverKey(tk ? tscr!.id : null, tk?.id ?? null);
-    glCanvas.style.cursor = ud && (tscr?.kind !== 'touch' || tk) ? 'pointer' : 'default';
+    glCanvas.style.cursor = ud && (tscr?.kind !== 'touch' || tk) ? 'pointer' : 'grab';
   }
   const lf = cockpit.view.lookDir();
   audio.setHead({ x: lf.x, y: lf.y, z: lf.z }, { x: 0, y: 0, z: 1 });

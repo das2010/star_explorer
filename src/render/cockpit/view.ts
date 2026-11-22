@@ -22,9 +22,13 @@ export class PilotView {
   private push = new THREE.Vector3(); private pushV = new THREE.Vector3();
   private shake = new THREE.Vector3(); private shakeRot = 0;
   private kick = 0;
+  /** Inclinación voluntaria hacia donde se mira (rueda del ratón), 0…0,32 m. */
+  private userLean = 0; private tUserLean = 0;
+  private pivotW = 1;
   focus: string | null = null;
   effects = 0.6;
   fovDeg = 66;
+  aspect = 1.6;
   private time = 0;
 
   /** Movimiento de la cabeza con el ratón (vista libre). Cancela la consulta de una consola. */
@@ -35,14 +39,18 @@ export class PilotView {
     this.yaw = this.tYaw; this.pitch = this.tPitch;
   }
 
-  recenter() { this.focus = null; this.tYaw = 0; this.tPitch = DEFAULT_PITCH; this.tLean.set(0, 0, 0); }
+  recenter() { this.focus = null; this.tYaw = 0; this.tPitch = DEFAULT_PITCH; this.tLean.set(0, 0, 0); this.tUserLean = 0; }
+  /** Acercarse o alejarse hacia donde se mira (como inclinar el torso para leer un panel). */
+  leanBy(d: number) { if (this.focus) return; this.tUserLean = THREE.MathUtils.clamp(this.tUserLean + d, 0, 0.32); }
   release() { this.focus = null; this.tLean.set(0, 0, 0); }
 
   /** Inclinarse hacia una pantalla para consultarla: la cámara la encara a una distancia que la vuelve legible. */
   focusOn(id: string, f: FocusTarget, fill = 0.78) {
     this.focus = id;
     const half = THREE.MathUtils.degToRad(this.fovDeg) / 2;
-    const d = Math.max(f.heightM / 2 / Math.tan(half * fill), (f.widthM / 2) / (Math.tan(half * fill) * 1.6));
+    // encuadre con la relación de aspecto real de la ventana (alto y ancho deben entrar)
+    const tv = Math.tan(half) * fill;
+    const d = Math.max(f.heightM / 2 / tv, (f.widthM / 2) / (tv * this.aspect));
     const ideal = f.pos.clone().add(f.normal.clone().multiplyScalar(d));
     // el cuerpo no sale del asiento: el desplazamiento de la cabeza se limita a ~45 cm
     const lean = ideal.clone();
@@ -63,6 +71,8 @@ export class PilotView {
     let dy = this.tYaw - this.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
     this.yaw += dy * ease; this.pitch += (this.tPitch - this.pitch) * ease;
     this.lean.lerp(this.tLean, ease);
+    this.userLean += (this.tUserLean - this.userLean) * ease;
+    this.pivotW += ((this.focus ? 0 : 1) - this.pivotW) * ease;
     // respuesta al empuje: el cuerpo se hunde en el asiento (resorte amortiguado)
     const k = this.effects;
     const target = inp.accelBody.clone().multiplyScalar(-0.014 * k);
@@ -82,7 +92,15 @@ export class PilotView {
   }
 
   /** Posición de los ojos en el marco de la nave (respecto del punto de diseño). */
-  localPos(): THREE.Vector3 { return this.lean.clone().add(this.push).add(this.shake); }
+  localPos(): THREE.Vector3 {
+    // la cabeza gira sobre el cuello: los ojos están ~9 cm adelante y ~6 cm arriba del pivote, así que al mirar
+    // a un costado se desplazan (paralaje real entre marcos, consolas y el exterior)
+    const eyeArm = new THREE.Vector3(0.09, 0, 0.06);
+    const rot = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), this.yaw)
+      .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -(this.pitch - DEFAULT_PITCH)));
+    const pivot = eyeArm.clone().applyQuaternion(rot).sub(eyeArm).multiplyScalar(this.pivotW);
+    return this.lean.clone().add(pivot).add(this.lookDir().multiplyScalar(this.userLean)).add(this.push).add(this.shake);
+  }
 
   /** Orientación de la cámara en el marco de la nave. */
   localQuat(): THREE.Quaternion {

@@ -57,12 +57,14 @@ canvas.map { width: 100%; background: #04070b; border: 1px solid var(--line); bo
 #gl { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 #tech { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; display: none; }
 #view.freelook #gl { cursor: none; }
+#view.looking, #view.looking * { cursor: grabbing !important; user-select: none; }
 
 /* ── consolas montadas en la cabina (pantallas reales: fondo oscuro, letra ámbar/blanca) ── */
 .console { pointer-events: auto; background: #060705; color: #e9e3d6; border-radius: 6px; overflow: hidden; display: flex; flex-direction: column;
-  font: 13px/1.38 var(--sans); box-shadow: inset 0 0 0 1px #1d1a12, inset 0 0 40px rgba(0,0,0,.8); transition: filter .35s, opacity .35s;
+  font: 14px/1.4 var(--sans); box-shadow: inset 0 0 0 1px #1d1a12, inset 0 0 40px rgba(0,0,0,.8); transition: filter .35s, opacity .35s;
   background-image: repeating-linear-gradient(0deg, rgba(255,180,90,.025) 0 1px, transparent 1px 4px); }
-.console.dim { filter: brightness(.62) saturate(.8); }
+.console.dim { filter: brightness(.7) saturate(.85); }
+.console.dim.looked { filter: none; box-shadow: inset 0 0 0 1px #3a3020, 0 0 0 2px rgba(255,179,71,.25); }
 .console.dim * { pointer-events: none; }
 .console.dim { pointer-events: auto; cursor: pointer; }
 .console.focused { filter: none; }

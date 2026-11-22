@@ -314,22 +314,23 @@ export function buildCockpit(): CockpitModel {
   slab(FF.c, FF.r, FF.u, FF.n, 1.12, FF.h + 0.004, 0.05, M.composite, 0.008);
   slab(FM.c, FM.r, FM.u, FM.n, 1.12, FM.h + 0.004, 0.06, M.metalDark, 0.01);
   slab(FL.c, FL.r, FL.u, FL.n, 0.9, FL.h + 0.004, 0.06, M.composite, 0.01);
-  // alas envolventes (inclinadas hacia el piloto) que unen con las consolas laterales
+  // módulos anunciadores sobre la visera, en las esquinas inferiores del parabrisas: por encima de la consola
+  // (no los tapa la visera) y en la periferia de la vista frontal, sin cruzar el centro del parabrisas
   for (const s of [1, -1]) {
-    const c = V3(0.66, s * 0.64, -0.32);
-    // cara hacia los ojos, algo inclinada hacia arriba; derecha = la del piloto al mirarla
-    const n = c.clone().multiplyScalar(-1).normalize().multiplyScalar(0.75).add(V3(0, 0, 0.25)).normalize();
+    const c = V3(0.78, s * 0.60, -0.235);
+    const n = c.clone().multiplyScalar(-1).normalize();            // de frente a los ojos
     const rr = new THREE.Vector3().crossVectors(Z, n).normalize();
     const u = new THREE.Vector3().crossVectors(n, rr).normalize();
-    slab(c, rr, u, n, 0.27, 0.17, 0.05, M.metalDark, 0.01);
-    // anunciadores de las alas
+    slab(c, rr, u, n, 0.235, 0.15, 0.035, M.metalDark, 0.01);
+    // soporte hasta la visera
+    beam(c.clone().add(u.clone().multiplyScalar(-0.07)).add(n.clone().multiplyScalar(-0.02)), V3(0.80, s * 0.60, -0.335), 0.03, 0.02, M.metal, n);
     // anunciadores: celdas en un panel de vidrio (estilo CAS), el texto sólo se enciende con el estado
     const cells = s > 0
       ? [['docked', 'ACOPLADA', '#59d8ff'], ['tidal', 'MAREA', '#ffb347'], ['obs', 'OBSERVANDO', '#b69bff'], ['free', 'LIBRE', '#eef6ff'], ['nav', 'POSICIÓN ±', '#59d8ff'], ['burn', 'NODO', '#ffb347']]
       : [['thermal', 'TÉRMICO', '#ff4a3d'], ['rad', 'RADIACIÓN', '#ffb347'], ['dust', 'POLVO', '#ffb347'], ['power', 'ENERGÍA', '#ff4a3d'], ['leak', 'FUGA', '#ff4a3d'], ['fault', 'AVERÍA', '#ff4a3d']];
     const PW = 768, PH = 448;
     const keys: TouchKey[] = cells.map(([id, lbl, col], i) => ({ id, act: '', v: '', label: lbl, color: col, x: 20 + (i % 3) * 248, y: 96 + Math.floor(i / 3) * 170, w: 232, h: 150 }));
-    touch(s > 0 ? 'ann_nav' : 'ann_sys', 'ann', c.clone().add(u.clone().multiplyScalar(0.012)), rr, u, n, 0.24, 0.14, PW, keys);
+    touch(s > 0 ? 'ann_nav' : 'ann_sys', 'ann', c, rr, u, n, 0.22, 0.128, PW, keys);
     void PH;
   }
   // Pantallas principales (de izquierda a derecha según el piloto: objetivo, táctica, nave)
@@ -416,9 +417,9 @@ export function buildCockpit(): CockpitModel {
     hit.userData.console = id; g.add(hit); pickables.push(hit);
     anchors.set(id, { id, pos: pos.clone(), right: rr, up, normal: n, widthM: w, heightM: h });
   };
-  anchor('nav', V3(0.20, 0.63, -0.30), 0.30, 0.36, DL);
-  anchor('sys', V3(0.26, -0.63, -0.30), 0.27, 0.33, DR);
-  anchor('log', V3(-0.12, -0.64, -0.29), 0.24, 0.30, DR);
+  anchor('nav', V3(0.20, 0.62, -0.28), 0.34, 0.41, DL);
+  anchor('sys', V3(0.28, -0.62, -0.28), 0.32, 0.39, DR);
+  anchor('log', V3(-0.12, -0.63, -0.27), 0.29, 0.35, DR);
   // ciencia: pantalla desplegable en el pedestal
   {
     const pos = atP(0, -0.075);
