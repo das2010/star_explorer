@@ -37,15 +37,15 @@ export type GfxPreset = 'baja' | 'media' | 'alta' | 'ultra' | 'custom';
 export interface Prefs {
   effects: number; technical: boolean; sensitivity: number; sound: boolean; volume: number; invertDrag: boolean;
   // gráficos
-  gfxPreset: GfxPreset; renderScale: number; shadows: number; particles: number; glassFx: boolean; glow: boolean;
+  gfxPreset: GfxPreset; renderScale: number; shadows: number; particles: number; glassFx: boolean; glow: boolean; reflections: number;
   exposure: number; fovScale: number; fpsCap: number; showFps: boolean; msaa: boolean;
 }
 /** Niveles de calidad: fijan resolución, sombras, partículas y efectos del cristal. */
-export const GFX_PRESETS: Record<Exclude<GfxPreset, 'custom'>, Pick<Prefs, 'renderScale' | 'shadows' | 'particles' | 'glassFx' | 'glow'>> = {
-  baja: { renderScale: 0.6, shadows: 0, particles: 0.35, glassFx: false, glow: true },
-  media: { renderScale: 0.8, shadows: 1024, particles: 0.6, glassFx: true, glow: true },
-  alta: { renderScale: 1, shadows: 2048, particles: 1, glassFx: true, glow: true },
-  ultra: { renderScale: 1.25, shadows: 4096, particles: 1, glassFx: true, glow: true },
+export const GFX_PRESETS: Record<Exclude<GfxPreset, 'custom'>, Pick<Prefs, 'renderScale' | 'shadows' | 'particles' | 'glassFx' | 'glow' | 'reflections'>> = {
+  baja: { renderScale: 0.6, shadows: 0, particles: 0.35, glassFx: false, glow: true, reflections: 1 },
+  media: { renderScale: 0.8, shadows: 1024, particles: 0.6, glassFx: true, glow: true, reflections: 1 },
+  alta: { renderScale: 1, shadows: 2048, particles: 1, glassFx: true, glow: true, reflections: 2 },
+  ultra: { renderScale: 1.25, shadows: 4096, particles: 1, glassFx: true, glow: true, reflections: 2 },
 };
 
 export class Panels {

@@ -14,6 +14,7 @@ import { STEPS } from '../../mission/mission.ts';
 import { len } from '../../core/vec3.ts';
 
 export const COCKPIT_LAYER = 1;
+import { CabinDust } from './glass.ts';
 
 export class Cockpit {
   model: CockpitModel;
@@ -28,6 +29,14 @@ export class Cockpit {
   settingsOpen = false;
   /** Polvo y reflejos del parabrisas (ajuste gráfico). */
   glassFx = true;
+  /** Reflejos en los vidrios: 0 ninguno, 1 las pantallas del tablero, 2 además espejos reales de la cabina en los vidrios delanteros. */
+  reflections = 2;
+  /** Densidad de partículas (polvo en suspensión). */
+  particles = 1;
+  /** Alto del búfer de render en píxeles (tamaño aparente de las motas). */
+  pxH = 900;
+  /** Polvo en suspensión en el aire de la cabina. */
+  dust = new CabinDust();
   private alarmCount = 0;
   private lastMsg: { text: string; level: string; at: number } | null = null;
   private msgCount = 0;
@@ -115,6 +124,7 @@ export class Cockpit {
     this.guideRing = new THREE.Mesh(new THREE.TorusGeometry(0.036, 0.0022, 8, 40), new THREE.MeshBasicMaterial({ color: 0x59d8ff, transparent: true, opacity: 0.8, depthTest: false, toneMapped: false }));
     this.guideRing.renderOrder = 30; this.guideRing.visible = false;
     this.model.group.add(this.guideRing);
+    this.model.group.add(this.dust.points);
     this.rig.traverse(o => o.layers.set(COCKPIT_LAYER));
   }
 
@@ -255,7 +265,23 @@ export class Cockpit {
     const look = this.view.lookDir();
     const glare = this.sunDirLocal ? Math.pow(Math.max(0, look.dot(this.sunDirLocal)), 5) * Math.max(0, this.sunDirLocal.x + 0.3) : 0;
     M.glassFx.dust.opacity = this.glassFx ? 0.012 + 0.26 * glare : 0;
-    M.glassFx.refl.opacity = this.glassFx ? 0.075 * scrArr[1].power : 0;
+    // manchas: apenas visibles con la luz de la cabina, marcadas a contraluz
+    const cabinLight = 0.5 * scrArr[1].power + 0.5 * Math.min(1, (L.flood[0]?.intensity ?? 0) * 9);
+    M.glassFx.smudge.opacity = this.glassFx ? 0.025 + 0.04 * cabinLight + 0.32 * glare : 0;
+    // reflejos: espejos reales del tablero, o el reflejo difuso fijo si están apagados
+    const mirrors = M.glassFx.mirrors;
+    for (const m of mirrors) { m.visible = !external && this.reflections >= 2; (m.material as THREE.ShaderMaterial).uniforms.uStrength.value = 2.4; }
+    for (const gm of M.glassFx.screenGhosts) gm.visible = this.reflections >= 1;
+    // polvo en suspensión: se rezaga con la aceleración propia y brilla a contraluz
+    {
+      const act = sim.lastAct, mass = s.tel.mass || 72_000;
+      const accel = act && !s.docked ? new THREE.Vector3(act.forceBody.x, act.forceBody.y, act.forceBody.z).divideScalar(mass) : new THREE.Vector3();
+      const sun = this.sunDirLocal;
+      const sunK = sun ? Math.max(0, Math.min(1, (sun.x + 0.35) / 0.8)) : 0;
+      const pxScale = this.pxH / (2 * Math.tan(THREE.MathUtils.degToRad(this.view.fovDeg) / 2));
+      this.dust.points.visible = this.particles > 0 && !external;
+      if (this.dust.points.visible) this.dust.update(dt, { accel, sun, sunK, eye: this.view.localPos(), density: this.particles, glow: scrArr[1].power }, pxScale);
+    }
 
     // ── simbología del parabrisas ──
     const eye = new THREE.Vector3(); this.rig.getWorldPosition(eye);

@@ -17,7 +17,7 @@ export interface SettingsDeps {
 }
 
 /** Claves gráficas que fija un nivel de calidad (al tocarlas a mano el nivel pasa a "personalizado"). */
-const PRESET_KEYS = ['renderScale', 'shadows', 'particles', 'glassFx', 'glow'] as const;
+const PRESET_KEYS = ['renderScale', 'shadows', 'particles', 'glassFx', 'glow', 'reflections'] as const;
 
 const pct = (v: number) => `${Math.round(v * 100)} %`;
 
@@ -94,7 +94,10 @@ export class SettingsMenu {
           <div class="set-row"><span class="lbl">Resolución de render<small data-val="px">${this.pxTxt()}</small></span><input type="range" data-set="renderScale" min="0.5" max="1.5" step="0.05" value="${p.renderScale}" aria-label="Resolución de render"><span class="val" data-val="renderScale">${pct(p.renderScale)}</span></div>
           <div class="set-row"><span class="lbl">Sombras</span>${this.seg('shadows', String(p.shadows), [['0', 'No'], ['1024', 'Bajas'], ['2048', 'Altas'], ['4096', 'Ultra']])}</div>
           <div class="set-row"><span class="lbl">Partículas</span>${this.seg('particles', p.particles <= 0 ? '0' : p.particles < 0.5 ? '0.35' : p.particles < 1 ? '0.6' : '1', [['0', 'No'], ['0.35', 'Pocas'], ['0.6', 'Medias'], ['1', 'Todas']])}</div>
-          <div class="set-row"><span class="lbl">Polvo y reflejos del vidrio</span>${this.sw('glassFx', p.glassFx)}</div>
+          <p class="note sub">Reflejos: «Pantallas» muestra el reflejo del tablero sobre la visera; «Completos» suma espejos reales de la cabina en los vidrios delanteros (más exigente).</p>
+          <p class="note sub">Partículas: polvo en suspensión de la cabina, chorros del RCS y estelas del pliegue.</p>
+          <div class="set-row"><span class="lbl">Manchas y polvo del vidrio</span>${this.sw('glassFx', p.glassFx)}</div>
+          <div class="set-row"><span class="lbl">Reflejos del tablero</span>${this.seg('reflections', String(p.reflections), [['0', 'No'], ['1', 'Pantallas'], ['2', 'Completos']])}</div>
           <div class="set-row"><span class="lbl">Resplandor del sol</span>${this.sw('glow', p.glow)}</div>
           <div class="set-row"><span class="lbl">Brillo</span><input type="range" data-set="exposure" min="0.6" max="1.6" step="0.05" value="${p.exposure}" aria-label="Brillo"><span class="val" data-val="exposure">${pct(p.exposure)}</span></div>
           <div class="set-row"><span class="lbl">Campo visual</span><input type="range" data-set="fovScale" min="0.8" max="1.25" step="0.01" value="${p.fovScale}" aria-label="Campo visual"><span class="val" data-val="fovScale">${this.fovTxt()}</span></div>
@@ -153,6 +156,7 @@ export class SettingsMenu {
       case 'particles': this.gfx('particles', +b!.dataset.v!); break;
       case 'glassFx': this.gfx('glassFx', !p.glassFx); break;
       case 'glow': this.gfx('glow', !p.glow); break;
+      case 'reflections': this.gfx('reflections', +b!.dataset.v!); break;
       case 'fpsCap': p.fpsCap = +b!.dataset.v!; this.d.applyPrefs(); break;
       case 'msaa': p.msaa = !p.msaa; this.d.applyPrefs(); break;
       case 'showFps': p.showFps = !p.showFps; this.d.applyPrefs(); break;

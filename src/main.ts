@@ -64,7 +64,8 @@ const applyPrefs = () => {
   audio.enabled = panels.prefs.sound; audio.volume = panels.prefs.volume;
   const P = panels.prefs;
   scene.setGraphics({ renderScale: P.renderScale, shadows: P.shadows, exposure: P.exposure, glow: P.glow, fovScale: P.fovScale, particles: P.particles });
-  cockpit.glassFx = P.glassFx;
+  cockpit.glassFx = P.glassFx; cockpit.reflections = P.reflections ?? 2; cockpit.particles = P.particles;
+  cockpit.pxH = scene.bufferSize().h;
   fpsEl.style.display = P.showFps ? 'block' : 'none';
   techCanvas.style.display = panels.prefs.technical ? 'block' : 'none';
   try { localStorage.setItem(PREF_KEY, JSON.stringify(panels.prefs)); } catch { /* almacenamiento no disponible */ }
@@ -332,6 +333,7 @@ document.getElementById('start-e')!.onclick = () => begin(false);
 function resize() {
   const r = view.getBoundingClientRect();
   scene.resize(r.width, r.height);
+  cockpit.pxH = scene.bufferSize().h;
   cockpit.view.aspect = r.width / Math.max(1, r.height);
   consoles.setSize(r.width, r.height);
   const dpr = Math.min(2, window.devicePixelRatio);

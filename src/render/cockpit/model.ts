@@ -6,6 +6,8 @@ import type { CockpitMaterials } from './materials.ts';
 import { makeMaterials } from './materials.ts';
 import { filletPath, sweepMember, castNode, gusset } from './structure.ts';
 import type { SweepOpts } from './structure.ts';
+import { glassSmudgeTexture, paneReflector } from './glass.ts';
+import type { Reflector } from 'three/addons/objects/Reflector.js';
 
 type V = THREE.Vector3;
 const V3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
@@ -45,7 +47,7 @@ export interface CockpitModel {
   mats: CockpitMaterials;
   pickables: THREE.Object3D[];
   /** Capas del parabrisas: polvo (contraluz) y reflejo de pantallas. */
-  glassFx: { dust: THREE.MeshBasicMaterial; refl: THREE.MeshBasicMaterial };
+  glassFx: { dust: THREE.MeshBasicMaterial; smudge: THREE.MeshBasicMaterial; mirrors: Reflector[]; mirrorFront: Reflector; screenGhosts: THREE.MeshBasicMaterial[] };
 }
 
 function orient(obj: THREE.Object3D, r: V, u: V, n: V, pos: V) {
@@ -64,6 +66,8 @@ export function buildCockpit(): CockpitModel {
   const anchors = new Map<string, ConsoleAnchor>();
   const pickables: THREE.Object3D[] = [];
   const bolts: { p: V; n: V }[] = [];
+  /** Piezas que no aparecen en los reflejos de los vidrios. */
+  const noReflect: THREE.Object3D[] = [];
 
   const add = (o: THREE.Object3D, cast = true, recv = true) => { o.traverse(c => { if ((c as THREE.Mesh).isMesh) { c.castShadow = cast; c.receiveShadow = recv; } }); g.add(o); return o; };
 
@@ -102,12 +106,13 @@ export function buildCockpit(): CockpitModel {
   };
 
   /** Capa sobre un cristal (polvo, reflejos), desplazada levemente hacia el interior. */
-  const glassLayer = (a: V, b: V, c: V, d: V, mat: THREE.Material, inset = 0.004) => {
+  const glassLayer = (a: V, b: V, c: V, d: V, mat: THREE.Material, inset = 0.004, uv: [number, number, number, number] = [0, 0, 1, 1]) => {
     const toEye = (q: V) => q.clone().add(q.clone().multiplyScalar(-1).normalize().multiplyScalar(inset));
     const P = [a, b, c, d].map(toEye);
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute([P[0], P[1], P[2], P[0], P[2], P[3]].flatMap(q => [q.x, q.y, q.z]), 3));
-    geo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1], 2));
+    const [u0, v0, u1, v1] = uv;
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute([u0, v0, u1, v0, u1, v1, u0, v0, u1, v1, u0, v1], 2));
     const m = new THREE.Mesh(geo, mat);
     m.renderOrder = 6;
     g.add(m);
@@ -267,9 +272,41 @@ export function buildCockpit(): CockpitModel {
   const edgeMat = new THREE.MeshBasicMaterial({ map: glassEdgeTexture(), transparent: true, opacity: 0.55, depthWrite: false, side: THREE.DoubleSide });
   glassLayer(W.baseR, W.baseL, W.topL, W.topR, edgeMat, 0.006);
   // reflejo de las pantallas en la parte baja del parabrisas (sigue a su encendido)
-  const reflMat = new THREE.MeshBasicMaterial({ map: screenReflectionTexture(), transparent: true, opacity: 0.0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
-  const lowL = W.baseL.clone().lerp(W.topL, 0.42), lowR = W.baseR.clone().lerp(W.topR, 0.42);
-  glassLayer(W.baseR, W.baseL, lowL, lowR, reflMat, 0.005);
+
+
+  // manchas: huellas, roces, gotas secas y vetas de limpieza; cada vidrio usa otra zona de la textura
+  const smudgeTex = glassSmudgeTexture();
+  const smudgeMat = new THREE.MeshBasicMaterial({ map: smudgeTex, transparent: true, opacity: 0.05, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
+  const UV_FRONT: [number, number, number, number] = [0, 0, 0.62, 0.62];
+  const UV_SIDE_R: [number, number, number, number] = [0.62, 0, 1, 0.5], UV_SIDE_L: [number, number, number, number] = [0.62, 0.5, 1, 1];
+  glassLayer(W.baseR, W.baseL, W.topL, W.topR, smudgeMat, 0.0045, UV_FRONT);
+  glassLayer(W.sillR, W.baseR, W.topR, W.topR, smudgeMat, 0.0045, UV_SIDE_R);
+  glassLayer(W.baseL, W.sillL, W.topL, W.topL, smudgeMat, 0.0045, UV_SIDE_L);
+  glassLayer(W.sideBL, W.roofL, W.topL, W.sillL, smudgeMat, 0.0045, [0, 0.62, 0.31, 1]);
+  glassLayer(W.sillR, W.topR, W.roofR, W.sideBR, smudgeMat, 0.0045, [0.31, 0.62, 0.62, 1]);
+  glassLayer(W.topR, W.topL, W.roofL, W.roofR, smudgeMat, 0.0045, [0.15, 0.3, 0.55, 0.62]);
+  // reflejos reales del tablero: espejos planares en el parabrisas y en los vidrios laterales delanteros
+  // (con su plano real: los marcos, las lámparas y la cabina iluminada por el sol se reflejan con su paralaje correcto)
+  const mirrorFront = paneReflector([W.baseR, W.baseL, W.topL, W.topR], [1024, 512], smudgeTex, UV_FRONT);
+  const mirrorL = paneReflector([W.baseL, W.sillL, W.topL], [512, 512], smudgeTex, UV_SIDE_L);
+  const mirrorR = paneReflector([W.sillR, W.baseR, W.topR], [512, 512], smudgeTex, UV_SIDE_R);
+  const mirrors = [mirrorFront, mirrorL, mirrorR];
+  for (const m of mirrors) g.add(m);
+  // un espejo no debe verse dentro de otro (evita la recursión de reflejos enfrentados)
+  // los laterales se renuevan cuadro por medio (conservan la imagen anterior): el parabrisas, en cada cuadro
+  for (const m of mirrors) {
+    const orig = m.onBeforeRender.bind(m);
+    let tick = m === mirrorL;
+    m.onBeforeRender = (...args: Parameters<typeof orig>) => {
+      if (m !== mirrorFront && (tick = !tick)) return;
+      const was = mirrors.map(o => o.visible);
+      for (const o of mirrors) if (o !== m) o.visible = false;
+      for (const o of noReflect) o.visible = false;
+      orig(...args);
+      for (const o of noReflect) o.visible = true;
+      mirrors.forEach((o, i) => { if (o !== m) o.visible = was[i]; });
+    };
+  }
   // marcos: miembros continuos barridos (structure.ts) en lugar de vigas apoyadas
   const towardEye = (p: V) => p.clone().multiplyScalar(-1).normalize();
   const taper = (p: V, base: number, top: number) => top + (base - top) * THREE.MathUtils.clamp((0.33 - p.z) / 0.73, 0, 1);
@@ -674,7 +711,34 @@ export function buildCockpit(): CockpitModel {
   bolts.forEach((b, i) => { tmp.position.copy(b.p); tmp.lookAt(b.p.clone().add(b.n)); tmp.updateMatrix(); inst.setMatrixAt(i, tmp.matrix); });
   g.add(inst);
 
-  return { group: g, screens, controls, lamps, anchors, deployed, sciArm, interiorLights: { flood, warn, warp, screenGlow }, throttleLever, stick, throttleLeds, thumbMat, mats: M, pickables, glassFx: { dust: dustMat, refl: reflMat } };
+  // ── Reflejo de las pantallas en el parabrisas: imagen virtual de cada pantalla detrás del vidrio ──
+  // El parabrisas está tan inclinado que un espejo con su plano real vería las pantallas de canto. Como en el
+  // reflejo del tablero de un auto, la imagen asoma sobre la visera: a la distancia del recorrido óptico
+  // (ojo → vidrio → pantalla ≈ 1,5 m), del mismo tamaño que la pantalla, invertida (su borde superior, el más
+  // cercano al vidrio, queda abajo) y con la reflectancia de Fresnel del vidrio a ese ángulo (≈ 4 %, algo realzada).
+  const screenGhosts: THREE.MeshBasicMaterial[] = [];
+  {
+    const D = 1.5, el = THREE.MathUtils.degToRad(-12.5);
+    for (const id of ['target', 'tactical', 'status']) {
+      const scr = screens.get(id)!;
+      const sy = scr.center.y;
+      const pos = V3(Math.sqrt(D * D - sy * sy) * Math.cos(el), sy, D * Math.sin(el));
+      const nn = pos.clone().multiplyScalar(-1).normalize();
+      const rr = new THREE.Vector3().crossVectors(Z, nn).normalize();
+      const uu = new THREE.Vector3().crossVectors(nn, rr).normalize();
+      const sw = id === 'tactical' ? 0.25 : 0.215, sh = 0.118;   // mismo tamaño que la pantalla
+      const geo = new THREE.PlaneGeometry(sw, sh);
+      const uvA = geo.attributes.uv as THREE.BufferAttribute;
+      for (let i = 0; i < uvA.count; i++) uvA.setY(i, 1 - uvA.getY(i));
+      const mat = new THREE.MeshBasicMaterial({ map: scr.tex, transparent: true, opacity: 0.17, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+      mat.color = scr.mat.color; // sigue al encendido de la pantalla
+      const gm = new THREE.Mesh(geo, mat);
+      orient(gm, rr, uu, nn, pos);
+      gm.renderOrder = 6; gm.raycast = () => {};
+      g.add(gm); screenGhosts.push(mat);
+    }
+  }
+  return { group: g, screens, controls, lamps, anchors, deployed, sciArm, interiorLights: { flood, warn, warp, screenGlow }, throttleLever, stick, throttleLeds, thumbMat, mats: M, pickables, glassFx: { dust: dustMat, smudge: smudgeMat, mirrors, mirrorFront, screenGhosts } };
 }
 
 /** Polvo, marcas de limpieza y rayas finas en el cristal (canal de luz: se ve sólo a contraluz). */
@@ -715,28 +779,6 @@ function glassEdgeTexture(): THREE.CanvasTexture {
   };
   band(0, 0, 26, 0); band(W, 0, W - 26, 0); band(0, H, 0, H - 22); band(0, 0, 0, 14);
   const t = new THREE.CanvasTexture(c);
-  return t;
-}
-
-/** Reflejo difuso de las tres pantallas y la fascia en el cristal bajo (izquierda = objetivo, centro = táctica, derecha = nave). */
-function screenReflectionTexture(): THREE.CanvasTexture {
-  const W = 512, H = 128;
-  const c = document.createElement('canvas'); c.width = W; c.height = H;
-  const x = c.getContext('2d')!;
-  x.fillStyle = '#000'; x.fillRect(0, 0, W, H);
-  // uv x = 0 está en baseR (derecha del piloto): la textura va de derecha a izquierda
-  const blob = (cx: number, col: string, w: number) => {
-    const g = x.createRadialGradient(cx, H * 0.9, 4, cx, H * 0.9, w);
-    g.addColorStop(0, col); g.addColorStop(1, 'rgba(0,0,0,0)');
-    x.fillStyle = g; x.fillRect(0, 0, W, H);
-  };
-  blob(W * 0.33, 'rgba(255,170,80,0.9)', 110);   // nave (derecha)
-  blob(W * 0.5, 'rgba(90,200,255,0.8)', 120);    // táctica
-  blob(W * 0.67, 'rgba(255,170,80,0.9)', 110);   // objetivo (izquierda)
-  const fade = x.createLinearGradient(0, H, 0, 0);
-  fade.addColorStop(0, 'rgba(0,0,0,0)'); fade.addColorStop(1, 'rgba(0,0,0,1)');
-  x.globalCompositeOperation = 'destination-out'; x.fillStyle = fade; x.fillRect(0, 0, W, H);
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
 
