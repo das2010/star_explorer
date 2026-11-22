@@ -438,3 +438,73 @@ export function technicalLines(sim: Simulation): string[] {
   lines.push(`ASISTENTE: ${sim.ap.status}`);
   return lines;
 }
+
+// ── Paneles táctiles de vidrio y anunciadores ───────────────────────────────────
+function roundRect(x: Ctx, px: number, py: number, w: number, h: number, r: number) {
+  x.beginPath(); x.roundRect(px, py, w, h, r);
+}
+
+function rgba(hex: string, a: number) {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+}
+
+/**
+ * Teclas virtuales: inactiva = contorno fino y texto gris claro; activa = relleno tenue del color de estado,
+ * barra inferior brillante y texto blanco; bajo el cursor = contorno más claro. Encabezados de grupo arriba.
+ */
+export function drawTouch(scr: Screen, lit: (act: string, v: string) => boolean, avail: (act: string) => boolean) {
+  const x = scr.ctx, W = scr.w, H = scr.h;
+  x.fillStyle = '#030405'; x.fillRect(0, 0, W, H);
+  const keys = scr.keys ?? [];
+  // encabezados de grupo: a la izquierda de la primera tecla del grupo, alineados a la derecha
+  const seen = new Set<string>();
+  for (const k of keys) {
+    if (!k.group || seen.has(k.group)) continue;
+    seen.add(k.group);
+    const fsH = Math.round(Math.min(30, k.h * 0.26));
+    x.font = `600 ${fsH}px ${SANS}`; x.fillStyle = 'rgba(190,200,210,0.6)'; x.textBaseline = 'middle';
+    x.textAlign = 'right';
+    x.fillText(k.group, k.x - 16, k.y + k.h / 2);
+  }
+  for (const k of keys) {
+    const on = lit(k.act, k.v);
+    const ok = avail(k.act);
+    const hov = scr.hover === k.id;
+    const r = Math.min(10, k.h * 0.16);
+    roundRect(x, k.x, k.y, k.w, k.h, r);
+    x.fillStyle = on ? rgba(k.color, 0.2) : hov ? 'rgba(255,255,255,0.09)' : 'rgba(255,255,255,0.025)';
+    x.fill();
+    x.lineWidth = on || hov ? 2.5 : 1.5;
+    x.strokeStyle = on ? rgba(k.color, 0.9) : hov ? 'rgba(235,240,245,0.8)' : 'rgba(200,210,220,0.22)';
+    x.stroke();
+    if (on) { x.fillStyle = k.color; x.fillRect(k.x + k.w * 0.18, k.y + k.h - Math.max(8, k.h * 0.09), k.w * 0.64, Math.max(4, k.h * 0.05)); }
+    // tamaño uniforme; sólo se reduce si la leyenda no entra en la tecla
+    let fs = Math.round(k.h * (k.label.length > 3 ? 0.31 : 0.42));
+    x.font = `${on ? 700 : 600} ${fs}px ${SANS}`;
+    while (fs > k.h * 0.2 && x.measureText(k.label).width > k.w - 24) { fs--; x.font = `${on ? 700 : 600} ${fs}px ${SANS}`; }
+    x.fillStyle = !ok ? 'rgba(180,190,200,0.28)' : on ? '#ffffff' : 'rgba(225,232,238,0.82)';
+    x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.fillText(fitText(x, k.label, k.w - 10), k.x + k.w / 2, k.y + k.h * 0.45);
+  }
+}
+
+/** Anunciador: celdas oscuras con la leyenda apenas visible; al activarse, relleno de color y texto oscuro. */
+export function drawAnn(scr: Screen, title: string, state: (id: string) => { on: boolean; blink: boolean }, blinkOn: boolean) {
+  const x = scr.ctx, W = scr.w;
+  x.fillStyle = '#030405'; x.fillRect(0, 0, W, scr.h);
+  x.font = `600 30px ${SANS}`; x.fillStyle = 'rgba(190,200,210,0.6)'; x.textAlign = 'left'; x.textBaseline = 'alphabetic';
+  x.fillText(title, 22, 62);
+  for (const k of scr.keys ?? []) {
+    const st = state(k.id);
+    const lit = st.on && (!st.blink || blinkOn);
+    roundRect(x, k.x, k.y, k.w, k.h, 12);
+    x.fillStyle = lit ? k.color : 'rgba(255,255,255,0.03)';
+    x.fill();
+    x.lineWidth = 2; x.strokeStyle = lit ? k.color : 'rgba(200,210,220,0.16)'; x.stroke();
+    x.font = `700 ${k.label.length > 9 ? 30 : 36}px ${SANS}`;
+    x.fillStyle = lit ? '#08090a' : 'rgba(200,210,220,0.22)';
+    x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.fillText(k.label, k.x + k.w / 2, k.y + k.h / 2 + 2);
+  }
+}

@@ -7,7 +7,7 @@ import { buildCockpit } from './model.ts';
 import type { CockpitModel, Screen } from './model.ts';
 import { PilotView } from './view.ts';
 import { HudLayer } from './hud3d.ts';
-import { drawTarget, drawTactical, drawStatus, drawStrip, drawMission, drawChrono, powerOverlay, dimOverlay, warnings, warpReadiness } from './instruments.ts';
+import { drawTarget, drawTactical, drawStatus, drawStrip, drawMission, drawChrono, drawTouch, drawAnn, powerOverlay, dimOverlay, warnings, warpReadiness } from './instruments.ts';
 import type { TacticalView } from './instruments.ts';
 import { SHIP, WARP } from '../../ship/config.ts';
 import { len } from '../../core/vec3.ts';
@@ -27,7 +27,47 @@ export class Cockpit {
   private lastMsg: { text: string; level: string; at: number } | null = null;
   private msgCount = 0;
   private hover: string | null = null;
-  private screenPeriod: Record<string, number> = { target: 0.1, tactical: 0.2, status: 0.25, strip: 0.08, mission: 0.1, chrono: 0.5 };
+  private screenPeriod: Record<string, number> = { target: 0.1, tactical: 0.2, status: 0.25, strip: 0.08, mission: 0.1, chrono: 0.5, tp_flight: 0.08, tp_ped: 0.1, ann_nav: 0.12, ann_sys: 0.12 };
+  /** Estado de los anunciadores (paneles de vidrio de las alas). */
+  ann = new Map<string, { on: boolean; blink: boolean }>();
+  private blinkOn = false;
+
+  /** ¿La tecla o el pulsador está activo según el estado real de la nave? */
+  keyLit(sim: Simulation, act: string, v: string): boolean {
+    const s = sim.ship;
+    switch (act) {
+      case 'point': return sim.ap.point === v;
+      case 'trans': return sim.ap.trans === v;
+      case 'warp': return v === '0' ? sim.warpIdx === 0 : v === '1' ? sim.warpIdx > 0 : false;
+      case 'fix': return sim.kb.ship.sigR < 100;
+      case 'undock': return !!s.docked;
+      case 'form': return sim.warp.phase === 'forming' ? this.blinkOn : warpReadiness(sim).every(r => r.ok) && sim.warp.phase === 'idle';
+      case 'abort': return sim.warp.phase === 'transit';
+      case 'raddeploy': return s.radDeployed;
+      case 'inst': return !!s.instruments[v as keyof typeof s.instruments];
+    }
+    return false;
+  }
+  /** ¿La operación está disponible ahora? (las no disponibles se ven apagadas) */
+  keyAvail(sim: Simulation, act: string): boolean {
+    switch (act) {
+      case 'undock': return !!sim.ship.docked;
+      case 'form': return sim.warp.phase === 'forming' || (warpReadiness(sim).every(r => r.ok) && sim.warp.phase === 'idle');
+      case 'abort': return sim.warp.phase === 'transit';
+      case 'trans': return !!sim.targetId;
+    }
+    return true;
+  }
+  /** Tecla de un panel táctil bajo una coordenada de textura (uv de la intersección). */
+  keyAt(screenId: string, uvx: number, uvy: number) {
+    const scr = this.model.screens.get(screenId);
+    if (!scr?.keys) return null;
+    const px = uvx * scr.w, py = (1 - uvy) * scr.h;
+    return scr.keys.find(k => px >= k.x && px <= k.x + k.w && py >= k.y && py <= k.y + k.h) ?? null;
+  }
+  setHoverKey(screenId: string | null, keyId: string | null) {
+    for (const scr of this.model.screens.values()) if (scr.kind === 'touch') { const h = scr.id === screenId ? keyId : null; if (scr.hover !== h) { scr.hover = h; scr.lastDraw = -1; } }
+  }
 
   constructor() {
     this.model = buildCockpit();
@@ -61,6 +101,7 @@ export class Cockpit {
     const s = sim.ship;
     const M = this.model;
     const powered = this.started && this.avionicsPowered(sim);
+    this.blinkOn = Math.floor(now * 2.6) % 2 === 0;
     // mensajes nuevos → indicador de misión/mensajes; alarmas nuevas → aviso maestro
     if (sim.log.length && sim.log.length !== this.msgCount) {
       const l = sim.log[sim.log.length - 1];
@@ -89,7 +130,7 @@ export class Cockpit {
     // ── lámparas ──
     const ws = warnings(sim);
     const tau = s.systemId === 'transito' ? 0 : sim.u.tau(s.systemId, s.r, sim.t);
-    const set = (id: string, on: boolean, blink = false) => { const l = M.lamps.get(id); if (l) { l.on = on && powered; l.blink = blink; } };
+    const set = (id: string, on: boolean, blink = false) => { const l = M.lamps.get(id); if (l) { l.on = on && powered; l.blink = blink; } this.ann.set(id, { on: on && powered, blink }); };
     set('master', this.masterActive, true);
     set('caution', ws.some(w => w.level === 'amber'));
     set('docked', !!s.docked);
@@ -104,32 +145,28 @@ export class Cockpit {
     set('leak', Object.values(s.components).some(c => c.leak && c.status !== 'aislado'), true);
     set('dust', s.tel.dustFlux > 0);
     set('fault', Object.values(s.components).some(c => c.status === 'falla'));
-    const blinkOn = Math.floor(now * 2.6) % 2 === 0;
+    const blinkOn = this.blinkOn;
     for (const l of M.lamps.values()) {
       const lit = l.on && (!l.blink || blinkOn);
-      l.mat.emissiveIntensity += ((lit ? 1.8 : powered ? 0.05 : 0.0) - l.mat.emissiveIntensity) * Math.min(1, dt * 18);
+      const goal = lit ? 1 : powered ? 0.1 : 0;
+      const cur = l.mat.userData.k ?? 0;
+      const k = cur + (goal - cur) * Math.min(1, dt * 18);
+      l.mat.userData.k = k;
+      l.mat.color.copy(l.color).multiplyScalar(k);
     }
 
     // ── controles: iluminados por el estado real ──
-    const rd = warpReadiness(sim);
     for (const c of M.controls) {
-      let lit = false, avail = true;
-      switch (c.act) {
-        case 'point': lit = sim.ap.point === c.v; break;
-        case 'trans': lit = sim.ap.trans === c.v; break;
-        case 'warp': lit = c.v === '0' ? sim.warpIdx === 0 : c.v === '1' ? sim.warpIdx > 0 : false; break;
-        case 'fix': lit = sim.kb.ship.sigR < 100; break;
-        case 'undock': lit = !!s.docked; avail = !!s.docked; break;
-        case 'form': lit = rd.every(r => r.ok) && sim.warp.phase === 'idle'; avail = lit || sim.warp.phase === 'forming'; if (sim.warp.phase === 'forming') lit = blinkOn; break;
-        case 'abort': lit = sim.warp.phase === 'transit'; avail = lit; break;
-        case 'raddeploy': lit = s.radDeployed; break;
-        case 'inst': lit = !!s.instruments[c.v as keyof typeof s.instruments]; break;
-      }
+      const lit = this.keyLit(sim, c.act, c.v);
+      const avail = this.keyAvail(sim, c.act);
       c.lit = lit;
-      if (c.capMat) {
-        const hov = this.hover === c.id ? 0.35 : 0;
-        const goal = !powered ? 0 : (lit ? 1.6 : 0.1) + hov;
-        c.capMat.emissiveIntensity += (goal - c.capMat.emissiveIntensity) * Math.min(1, dt * 14);
+      if (c.legMat) {
+        const hov = this.hover === c.id ? 0.25 : 0;
+        const goal = !powered ? 0 : lit ? 1 : (avail ? 0.32 : 0.12) + hov;
+        const cur = c.legMat.userData.k ?? 0;
+        const k = cur + (goal - cur) * Math.min(1, dt * 14);
+        c.legMat.userData.k = k;
+        c.legMat.color.copy(c.color).multiplyScalar(k);
       }
       if (c.kind === 'toggle' && c.lever) { const a = lit ? -0.55 : 0.55; c.lever.rotation.x += (a - c.lever.rotation.x) * Math.min(1, dt * 20); }
       if (c.cover) { const open = avail || this.hover === c.id; const a = open ? -1.9 : 0; c.cover.rotation.x += (a - c.cover.rotation.x) * Math.min(1, dt * 8); }
@@ -142,13 +179,13 @@ export class Cockpit {
 
     // ── luces interiores ──
     const L = M.interiorLights;
-    for (const f of L.flood) f.intensity += ((powered ? (f === L.flood[2] ? 0.16 : 0.14) : 0.02) - f.intensity) * Math.min(1, dt * 3);
+    for (const f of L.flood) f.intensity += ((powered ? (f === L.flood[2] ? 0.14 : 0.1) : 0.02) - f.intensity) * Math.min(1, dt * 3);
     L.warn.intensity = this.masterActive && powered ? (blinkOn ? 0.9 : 0.08) : 0;
     const forming = sim.warp.phase === 'forming', transit = sim.warp.phase === 'transit';
     const wf = forming ? sim.warp.formEnergyPaid / WARP.formationEnergy : 0;
     L.warp.intensity = forming ? 0.3 + 2.2 * wf * (0.8 + 0.2 * Math.sin(now * 9 * (0.5 + wf))) : transit ? 1.2 + 0.3 * Math.sin(now * 1.7) : 0;
     const scrArr = ['target', 'tactical', 'status'].map(id => M.screens.get(id)!);
-    L.screenGlow.forEach((g, i) => { g.intensity = 0.22 * scrArr[i].power; });
+    L.screenGlow.forEach((g, i) => { g.intensity = 0.12 * scrArr[i].power; });
 
     // ── simbología del parabrisas ──
     const eye = new THREE.Vector3(); this.rig.getWorldPosition(eye);
@@ -165,6 +202,9 @@ export class Cockpit {
       case 'strip': drawStrip(scr, sim); break;
       case 'mission': drawMission(scr, sim, now, this.lastMsg); break;
       case 'chrono': drawChrono(scr, sim); break;
+      case 'tp_flight': case 'tp_ped': drawTouch(scr, (a, v) => this.keyLit(sim, a, v), a => this.keyAvail(sim, a)); break;
+      case 'ann_nav': drawAnn(scr, 'NAVEGACIÓN', id => this.ann.get(id) ?? { on: false, blink: false }, this.blinkOn); break;
+      case 'ann_sys': drawAnn(scr, 'SISTEMAS', id => this.ann.get(id) ?? { on: false, blink: false }, this.blinkOn); break;
     }
     dimOverlay(scr);
   }

@@ -9,18 +9,22 @@ type V = THREE.Vector3;
 const V3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 const Z = V3(0, 0, 1);
 
+/** Tecla de un panel táctil o celda de un anunciador (coordenadas en píxeles del lienzo). */
+export interface TouchKey { id: string; act: string; v: string; label: string; x: number; y: number; w: number; h: number; color: string; group?: string }
 export interface Screen {
   id: string; canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D; tex: THREE.CanvasTexture;
   mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; w: number; h: number;
   /** Encendido (0…1) que decide la simulación (bus eléctrico) y secuencia de arranque. */
   power: number; bootAt: number; lastDraw: number; center: V; normal: V;
+  /** Paneles táctiles y anunciadores. */
+  keys?: TouchKey[]; kind?: 'touch' | 'ann'; hover?: string | null; r?: V; u?: V;
 }
 export interface Control {
   id: string; act: string; v: string; label: string; mesh: THREE.Object3D; cap: THREE.Mesh | null;
-  capMat: THREE.MeshStandardMaterial | null; kind: 'button' | 'toggle' | 'guarded' | 'lever' | 'stick';
+  capMat: THREE.MeshStandardMaterial | null; legMat?: THREE.MeshBasicMaterial; kind: 'button' | 'toggle' | 'guarded' | 'lever' | 'stick';
   lit: boolean; color: THREE.Color; lever?: THREE.Object3D; cover?: THREE.Object3D; pos: V;
 }
-export interface Lamp { id: string; mat: THREE.MeshStandardMaterial; color: THREE.Color; on: boolean; blink: boolean; pos: V }
+export interface Lamp { id: string; mat: THREE.MeshBasicMaterial; color: THREE.Color; on: boolean; blink: boolean; pos: V }
 export interface ConsoleAnchor { id: string; pos: V; right: V; up: V; normal: V; widthM: number; heightM: number }
 
 export interface CockpitModel {
@@ -33,14 +37,6 @@ export interface CockpitModel {
   throttleLever: THREE.Object3D; stick: THREE.Object3D;
   mats: CockpitMaterials;
   pickables: THREE.Object3D[];
-}
-
-/** Base ortonormal a partir de dos direcciones (derecha y arriba aproximada). */
-function basis(right: V, upHint: V) {
-  const r = right.clone().normalize();
-  const n = new THREE.Vector3().crossVectors(r, upHint).normalize();   // normal "hacia el piloto"
-  const u = new THREE.Vector3().crossVectors(n, r).normalize();
-  return { r, u, n };
 }
 
 function orient(obj: THREE.Object3D, r: V, u: V, n: V, pos: V) {
@@ -97,7 +93,7 @@ export function buildCockpit(): CockpitModel {
   };
 
   /** Placa con texto grabado y retroiluminado. */
-  const label = (text: string, center: V, r: V, u: V, n: V, w: number, h: number, color = '#d8d2c4', size = 0.7) => {
+  const label = (text: string, center: V, r: V, u: V, n: V, w: number, h: number, color = '#c3ccd5', size = 0.7) => {
     const c = document.createElement('canvas');
     const px = 256; c.width = px; c.height = Math.max(16, Math.round(px * h / w));
     const x = c.getContext('2d')!;
@@ -133,74 +129,89 @@ export function buildCockpit(): CockpitModel {
     for (const [su, sv] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) bolts.push({ p: center.clone().add(r.clone().multiplyScalar(su * (wm / 2 + 0.008))).add(u.clone().multiplyScalar(sv * (hm / 2 + 0.008))).add(n.clone().multiplyScalar(0.0045)), n: n.clone() });
   };
 
-  /** Pulsador con tapa retroiluminada y leyenda. */
+  /** Panel táctil de vidrio a ras de la consola: teclas virtuales dibujadas en una textura dinámica. */
+  const touch = (id: string, kind: 'touch' | 'ann', center: V, r: V, u: V, n: V, wm: number, hm: number, pxW: number, keys: TouchKey[]) => {
+    // marco fino de aluminio anodizado oscuro, casi al ras
+    slab(center.clone().add(n.clone().multiplyScalar(0.0025)), r, u, n, wm + 0.008, hm + 0.008, 0.006, M.bezel, 0.003);
+    const pxH = Math.round(pxW * hm / wm);
+    const canvas = document.createElement('canvas'); canvas.width = pxW; canvas.height = pxH;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, pxW, pxH);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8; tex.minFilter = THREE.LinearMipmapLinearFilter;
+    const mat = new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, color: 0x000000 });
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(wm, hm), mat);
+    orient(mesh, r, u, n, center.clone().add(n.clone().multiplyScalar(0.003)));
+    mesh.userData.screen = id;
+    g.add(mesh);
+    if (kind === 'touch') pickables.push(mesh);
+    screens.set(id, { id, canvas, ctx, tex, mesh, mat, w: pxW, h: pxH, power: 0, bootAt: 0, lastDraw: -1, center: center.clone(), normal: n.clone(), keys, kind, hover: null, r: r.clone(), u: u.clone() });
+  };
+
+  /** Pulsador físico moderno: tapa de vidrio negro casi al ras, leyenda retroiluminada sólo en la cara frontal. */
   const button = (id: string, act: string, v: string, text: string, center: V, r: V, u: V, n: V, w = 0.034, h = 0.022, color = 0xffb347) => {
-    slab(center.clone().add(n.clone().multiplyScalar(0.003)), r, u, n, w + 0.008, h + 0.008, 0.008, M.aluminum, 0.003);
-    const c = document.createElement('canvas'); c.width = 128; c.height = Math.round(128 * h / w);
-    const x = c.getContext('2d')!;
-    x.fillStyle = '#000'; x.fillRect(0, 0, c.width, c.height);
-    x.fillStyle = '#fff'; x.textAlign = 'center'; x.textBaseline = 'middle';
-    x.font = `700 ${Math.round(c.height * (text.length > 5 ? 0.42 : 0.52))}px "Segoe UI", system-ui, sans-serif`;
-    x.fillText(text, c.width / 2, c.height / 2 + 1);
-    x.strokeStyle = '#fff'; x.globalAlpha = 0.35; x.lineWidth = 3; x.strokeRect(4, 4, c.width - 8, c.height - 8);
-    const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
-    const capMat = new THREE.MeshStandardMaterial({ color: 0x18191b, roughness: 0.35, metalness: 0.05, emissive: new THREE.Color(color), emissiveMap: tex, emissiveIntensity: 0.12 });
-    const cap = new THREE.Mesh(new RoundedBoxGeometry(w, h, 0.008, 2, 0.003), capMat);
-    orient(cap, r, u, n, center.clone().add(n.clone().multiplyScalar(0.007)));
+    slab(center.clone().add(n.clone().multiplyScalar(0.002)), r, u, n, w + 0.005, h + 0.005, 0.004, M.bezel, 0.002);
+    const capMat = new THREE.MeshStandardMaterial({ color: 0x0b0c0e, roughness: 0.18, metalness: 0.2 });
+    const cap = new THREE.Mesh(new RoundedBoxGeometry(w, h, 0.004, 2, 0.0015), capMat);
+    orient(cap, r, u, n, center.clone().add(n.clone().multiplyScalar(0.004)));
     cap.userData.control = id;
     add(cap, true, true);
     pickables.push(cap);
-    controls.push({ id, act, v, label: text, mesh: cap, cap, capMat, kind: 'button', lit: false, color: new THREE.Color(color), pos: center.clone() });
+    // leyenda: plano en la cara frontal (no se repite en los cantos)
+    const c = document.createElement('canvas'); c.width = 256; c.height = Math.round(256 * h / w);
+    const x = c.getContext('2d')!;
+    x.fillStyle = '#000'; x.fillRect(0, 0, c.width, c.height);
+    x.fillStyle = '#fff'; x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.font = `600 ${Math.round(c.height * (text.length > 6 ? 0.34 : 0.42))}px "Segoe UI", system-ui, sans-serif`;
+    x.fillText(text, c.width / 2, c.height * 0.44);
+    x.fillRect(c.width * 0.3, c.height * 0.8, c.width * 0.4, Math.max(2, c.height * 0.06)); // barra de estado
+    const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+    const legMat = new THREE.MeshBasicMaterial({ map: tex, color: new THREE.Color(color).multiplyScalar(0.25), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+    const leg = new THREE.Mesh(new THREE.PlaneGeometry(w * 0.94, h * 0.9), legMat);
+    orient(leg, r, u, n, center.clone().add(n.clone().multiplyScalar(0.0062)));
+    leg.userData.control = id;
+    g.add(leg);
+    controls.push({ id, act, v, label: text, mesh: cap, cap, capMat, legMat, kind: 'button', lit: false, color: new THREE.Color(color), pos: center.clone() });
   };
 
-  /** Interruptor de palanca con estado (la palanca sube o baja). */
-  const toggle = (id: string, act: string, v: string, text: string, center: V, r: V, u: V, n: V) => {
-    slab(center.clone(), r, u, n, 0.03, 0.04, 0.006, M.aluminum, 0.004);
-    const pivot = new THREE.Group();
-    orient(pivot, r, u, n, center.clone().add(n.clone().multiplyScalar(0.004)));
-    const lev = new THREE.Mesh(new THREE.CylinderGeometry(0.0035, 0.0045, 0.032, 10), M.aluminum);
-    lev.position.set(0, 0, 0.016); lev.rotation.x = Math.PI / 2;
-    const tip = new THREE.Mesh(new THREE.SphereGeometry(0.0055, 10, 8), M.aluminum); tip.position.set(0, 0, 0.032);
-    const arm = new THREE.Group(); arm.add(lev, tip);
-    pivot.add(arm);
-    pivot.userData.control = id; lev.userData.control = id; tip.userData.control = id;
-    add(pivot);
-    pickables.push(lev, tip);
-    label(text, center.clone().add(u.clone().multiplyScalar(-0.033)), r, u, n, 0.05, 0.011);
-    controls.push({ id, act, v, label: text, mesh: pivot, cap: null, capMat: null, kind: 'toggle', lit: false, color: new THREE.Color(0xffffff), lever: arm, pos: center.clone() });
-  };
-
-  /** Pulsador protegido por tapa (desacople, formación del campo, aborto). */
-  const guarded = (id: string, act: string, v: string, text: string, center: V, r: V, u: V, n: V, color: number, stripe = true) => {
-    if (stripe) slab(center.clone().add(n.clone().multiplyScalar(0.001)), r, u, n, 0.07, 0.058, 0.002, M.stripeYellow, 0.003);
-    button(id, act, v, text, center, r, u, n, 0.044, 0.03, color);
+  /** Pulsador protegido por tapa de policarbonato (desacople, formación del campo, aborto). */
+  const guarded = (id: string, act: string, v: string, text: string, center: V, r: V, u: V, n: V, color: number) => {
+    // marco con franja de advertencia fina (no un bloque pintado)
+    slab(center.clone().add(n.clone().multiplyScalar(0.0008)), r, u, n, 0.062, 0.05, 0.0016, M.stripeYellow, 0.003);
+    slab(center.clone().add(n.clone().multiplyScalar(0.0012)), r, u, n, 0.054, 0.042, 0.0016, M.bezel, 0.003);
+    button(id, act, v, text, center, r, u, n, 0.046, 0.032, color);
     const ctl = controls[controls.length - 1];
     ctl.kind = 'guarded';
     const hinge = new THREE.Group();
-    orient(hinge, r, u, n, center.clone().add(u.clone().multiplyScalar(0.022)).add(n.clone().multiplyScalar(0.012)));
-    const cover = new THREE.Mesh(new RoundedBoxGeometry(0.054, 0.042, 0.012, 2, 0.004), M.redGuard);
+    orient(hinge, r, u, n, center.clone().add(u.clone().multiplyScalar(0.022)).add(n.clone().multiplyScalar(0.011)));
+    const cover = new THREE.Mesh(new RoundedBoxGeometry(0.054, 0.042, 0.009, 2, 0.003), M.redGuard);
     cover.position.set(0, -0.021, 0);
     hinge.add(cover);
     add(hinge, false, false);
     ctl.cover = hinge;
-    label(text, center.clone().add(u.clone().multiplyScalar(-0.038)), r, u, n, 0.07, 0.012);
   };
 
-  /** Lámpara de aviso (anunciador). */
+  /** Lámpara-pulsador de aviso maestro (leyenda sólo en la cara frontal). */
   const lamp = (id: string, text: string, center: V, r: V, u: V, n: V, color: number, w = 0.05, h = 0.022) => {
-    const c = document.createElement('canvas'); c.width = 160; c.height = Math.round(160 * h / w);
+    const body = new THREE.Mesh(new RoundedBoxGeometry(w, h, 0.004, 2, 0.0015), new THREE.MeshStandardMaterial({ color: 0x0b0c0e, roughness: 0.18, metalness: 0.2 }));
+    orient(body, r, u, n, center.clone().add(n.clone().multiplyScalar(0.002)));
+    add(body);
+    const c = document.createElement('canvas'); c.width = 256; c.height = Math.round(256 * h / w);
     const x = c.getContext('2d')!;
     x.fillStyle = '#000'; x.fillRect(0, 0, c.width, c.height);
     x.fillStyle = '#fff'; x.textAlign = 'center'; x.textBaseline = 'middle';
-    x.font = `700 ${Math.round(c.height * 0.5)}px "Segoe UI", system-ui, sans-serif`;
+    let fsz = Math.round(c.height * 0.46);
+    const setF = () => { x.font = `700 ${fsz}px "Segoe UI", system-ui, sans-serif`; };
+    setF();
+    while (fsz > 8 && x.measureText(text).width > c.width * 0.9) { fsz--; setF(); }
     x.fillText(text, c.width / 2, c.height / 2 + 1);
     const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
-    const mat = new THREE.MeshStandardMaterial({ color: 0x0d0d0e, roughness: 0.3, emissive: new THREE.Color(color), emissiveMap: tex, emissiveIntensity: 0.06 });
-    const m = new THREE.Mesh(new RoundedBoxGeometry(w, h, 0.006, 2, 0.002), mat);
-    orient(m, r, u, n, center.clone().add(n.clone().multiplyScalar(0.003)));
-    add(m);
+    const mat = new THREE.MeshBasicMaterial({ map: tex, color: new THREE.Color(color).multiplyScalar(0.12), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w * 0.96, h * 0.9), mat);
+    orient(m, r, u, n, center.clone().add(n.clone().multiplyScalar(0.0042)));
+    g.add(m);
     lamps.set(id, { id, mat, color: new THREE.Color(color), on: false, blink: false, pos: center.clone() });
-    return m;
+    return body;
   };
 
   // ════════════════════════════ ESTRUCTURA ════════════════════════════
@@ -305,28 +316,21 @@ export function buildCockpit(): CockpitModel {
   slab(FL.c, FL.r, FL.u, FL.n, 0.9, FL.h + 0.004, 0.06, M.composite, 0.01);
   // alas envolventes (inclinadas hacia el piloto) que unen con las consolas laterales
   for (const s of [1, -1]) {
-    const c = V3(0.50, s * 0.66, -0.40);
-    const { r, u, n } = basis(V3(-0.45, -s * 0.9, 0).normalize().multiplyScalar(s > 0 ? -1 : 1), V3(0.35, 0, 1));
-    const rr = s > 0 ? r.clone() : r.clone();
-    slab(c, rr, u, n, 0.3, 0.2, 0.06, M.metalDark, 0.01);
+    const c = V3(0.66, s * 0.64, -0.32);
+    // cara hacia los ojos, algo inclinada hacia arriba; derecha = la del piloto al mirarla
+    const n = c.clone().multiplyScalar(-1).normalize().multiplyScalar(0.75).add(V3(0, 0, 0.25)).normalize();
+    const rr = new THREE.Vector3().crossVectors(Z, n).normalize();
+    const u = new THREE.Vector3().crossVectors(n, rr).normalize();
+    slab(c, rr, u, n, 0.27, 0.17, 0.05, M.metalDark, 0.01);
     // anunciadores de las alas
-    if (s > 0) {
-      lamp('docked', 'ACOPLADA', c.clone().add(rr.clone().multiplyScalar(-0.07)).add(u.clone().multiplyScalar(0.05)), rr, u, n, 0x59d8ff);
-      lamp('free', 'LIBRE', c.clone().add(rr.clone().multiplyScalar(-0.07)).add(u.clone().multiplyScalar(0.022)), rr, u, n, 0xeef6ff);
-      lamp('tidal', 'MAREA', c.clone().add(rr.clone().multiplyScalar(0.0)).add(u.clone().multiplyScalar(0.05)), rr, u, n, 0xffb347);
-      lamp('nav', 'POS ±', c.clone().add(rr.clone().multiplyScalar(0.0)).add(u.clone().multiplyScalar(0.022)), rr, u, n, 0x59d8ff);
-      lamp('obs', 'OBSERV.', c.clone().add(rr.clone().multiplyScalar(0.07)).add(u.clone().multiplyScalar(0.05)), rr, u, n, 0xb69bff);
-      lamp('burn', 'NODO', c.clone().add(rr.clone().multiplyScalar(0.07)).add(u.clone().multiplyScalar(0.022)), rr, u, n, 0xffb347);
-      label('NAVEGACIÓN', c.clone().add(u.clone().multiplyScalar(0.085)), rr, u, n, 0.12, 0.014);
-    } else {
-      lamp('thermal', 'TÉRMICO', c.clone().add(rr.clone().multiplyScalar(-0.07)).add(u.clone().multiplyScalar(0.05)), rr, u, n, 0xff4a3d);
-      lamp('power', 'ENERGÍA', c.clone().add(rr.clone().multiplyScalar(-0.07)).add(u.clone().multiplyScalar(0.022)), rr, u, n, 0xff4a3d);
-      lamp('rad', 'RADIAC.', c.clone().add(rr.clone().multiplyScalar(0.0)).add(u.clone().multiplyScalar(0.05)), rr, u, n, 0xffb347);
-      lamp('leak', 'FUGA', c.clone().add(rr.clone().multiplyScalar(0.0)).add(u.clone().multiplyScalar(0.022)), rr, u, n, 0xff4a3d);
-      lamp('dust', 'POLVO', c.clone().add(rr.clone().multiplyScalar(0.07)).add(u.clone().multiplyScalar(0.05)), rr, u, n, 0xffb347);
-      lamp('fault', 'AVERÍA', c.clone().add(rr.clone().multiplyScalar(0.07)).add(u.clone().multiplyScalar(0.022)), rr, u, n, 0xff4a3d);
-      label('SISTEMAS', c.clone().add(u.clone().multiplyScalar(0.085)), rr, u, n, 0.12, 0.014);
-    }
+    // anunciadores: celdas en un panel de vidrio (estilo CAS), el texto sólo se enciende con el estado
+    const cells = s > 0
+      ? [['docked', 'ACOPLADA', '#59d8ff'], ['tidal', 'MAREA', '#ffb347'], ['obs', 'OBSERVANDO', '#b69bff'], ['free', 'LIBRE', '#eef6ff'], ['nav', 'POSICIÓN ±', '#59d8ff'], ['burn', 'NODO', '#ffb347']]
+      : [['thermal', 'TÉRMICO', '#ff4a3d'], ['rad', 'RADIACIÓN', '#ffb347'], ['dust', 'POLVO', '#ffb347'], ['power', 'ENERGÍA', '#ff4a3d'], ['leak', 'FUGA', '#ff4a3d'], ['fault', 'AVERÍA', '#ff4a3d']];
+    const PW = 768, PH = 448;
+    const keys: TouchKey[] = cells.map(([id, lbl, col], i) => ({ id, act: '', v: '', label: lbl, color: col, x: 20 + (i % 3) * 248, y: 96 + Math.floor(i / 3) * 170, w: 232, h: 150 }));
+    touch(s > 0 ? 'ann_nav' : 'ann_sys', 'ann', c.clone().add(u.clone().multiplyScalar(0.012)), rr, u, n, 0.24, 0.14, PW, keys);
+    void PH;
   }
   // Pantallas principales (de izquierda a derecha según el piloto: objetivo, táctica, nave)
   screen('target', at(FM, -0.27, 0.002), FM.r, FM.u, FM.n, 0.215, 0.118, 768);
@@ -341,19 +345,25 @@ export function buildCockpit(): CockpitModel {
     mm.userData.control = 'master'; pickables.push(mm);
     controls.push({ id: 'master', act: 'master', v: '', label: 'ALARMA', mesh: mm, cap: null, capMat: null, kind: 'button', lit: false, color: new THREE.Color(0xff3b30), pos: at(FF, 0.485, 0) });
   }
-  lamp('caution', 'PRECAUC.', at(FF, -0.525, 0), FF.r, FF.u, FF.n, 0xffb347, 0.05, 0.03);
+  lamp('caution', 'PRECAUCIÓN', at(FF, -0.525, 0), FF.r, FF.u, FF.n, 0xffb347, 0.05, 0.03);
   // Panel inferior: asistentes de actitud y traslación, aceleración temporal
-  const point: [string, string][] = [['off', 'MAN'], ['hold', 'MANT'], ['killrot', 'ANUL'], ['prograde', 'PRO'], ['retrograde', 'RETRO'], ['normal', 'NOR'], ['antinormal', 'A-NOR'], ['radialout', 'RAD+'], ['radialin', 'RAD−'], ['target', 'OBJ'], ['antitarget', 'A-OBJ']];
-  point.forEach(([v, t], i) => button(`pt_${v}`, 'point', v, t, at(FL, -0.36 + i * 0.043, 0.014), FL.r, FL.u, FL.n, 0.036, 0.022, 0xffb347));
-  const trans: [string, string][] = [['matchvel', 'IGUAL'], ['approach', 'APROX'], ['off', 'TR MAN']];
-  trans.forEach(([v, t], i) => button(`tr_${v}`, 'trans', v, t, at(FL, -0.36 + i * 0.05, -0.022), FL.r, FL.u, FL.n, 0.042, 0.02, 0x59d8ff));
-  button('warp_dn', 'warp', '-1', '«', at(FL, 0.25, -0.022), FL.r, FL.u, FL.n, 0.03, 0.02, 0xeef6ff);
-  button('warp_1', 'warp', '0', '×1', at(FL, 0.29, -0.022), FL.r, FL.u, FL.n, 0.03, 0.02, 0xeef6ff);
-  button('warp_up', 'warp', '1', '»', at(FL, 0.33, -0.022), FL.r, FL.u, FL.n, 0.03, 0.02, 0xeef6ff);
-  label('ACTITUD', at(FL, -0.15, 0.033), FL.r, FL.u, FL.n, 0.09, 0.01);
-  label('TRASLACIÓN', at(FL, -0.31, -0.0035), FL.r, FL.u, FL.n, 0.1, 0.009, '#9fd6e8');
-  label('TIEMPO', at(FL, 0.29, -0.0035), FL.r, FL.u, FL.n, 0.08, 0.009);
-  bolts.push(...[-0.43, 0.43].flatMap(uu => [-0.03, 0.03].map(vv => ({ p: at(FL, uu, vv).add(FL.n.clone().multiplyScalar(0.001)), n: FL.n.clone() }))));
+  {
+    // vidrio táctil a ras: 0,84 × 0,068 m en dos filas de teclas de ~3 cm (3072 px: leyendas nítidas al inclinarse)
+    const PW = 3072, PH = Math.round(3072 * 0.068 / 0.84);
+    const keys: TouchKey[] = [];
+    const L0 = 236, gap = 12, kh = Math.floor((PH - 3 * gap) / 2), y1 = gap, y2 = gap * 2 + kh;
+    const point: [string, string][] = [['off', 'MANUAL'], ['hold', 'MANTENER'], ['killrot', 'ANULAR ROT.'], ['prograde', 'PRÓGRADO'], ['retrograde', 'RETRÓGRADO'], ['normal', 'NORMAL'], ['antinormal', 'ANTINORMAL'], ['radialout', 'RADIAL +'], ['radialin', 'RADIAL −'], ['target', 'OBJETIVO'], ['antitarget', 'OPUESTO OBJ.']];
+    const kw = Math.floor((PW - L0 - gap - point.length * gap) / point.length);
+    point.forEach(([v, t], i) => keys.push({ id: 'pt_' + v, act: 'point', v, label: t, color: '#ffb347', group: 'ACTITUD', x: L0 + i * (kw + gap), y: y1, w: kw, h: kh }));
+    const trans: [string, string][] = [['matchvel', 'IGUALAR VELOCIDAD'], ['approach', 'APROXIMACIÓN'], ['off', 'TRASLACIÓN MANUAL']];
+    const tw = 2 * kw + gap;
+    trans.forEach(([v, t], i) => keys.push({ id: 'tr_' + v, act: 'trans', v, label: t, color: '#59d8ff', group: 'TRASLACIÓN', x: L0 + i * (tw + gap), y: y2, w: tw, h: kh }));
+    const warp: [string, string, string][] = [['warp_dn', '-1', 'MÁS LENTO'], ['warp_1', '0', 'TIEMPO REAL'], ['warp_up', '1', 'MÁS RÁPIDO']];
+    const x3 = PW - gap - 3 * (kw + gap) + gap;
+    warp.forEach(([id, v, t], i) => keys.push({ id, act: 'warp', v, label: t, color: '#eef6ff', group: 'TIEMPO', x: x3 + i * (kw + gap), y: y2, w: kw, h: kh }));
+    touch('tp_flight', 'touch', at(FL, 0, 0), FL.r, FL.u, FL.n, 0.84, 0.068, PW, keys);
+    void PH;
+  }
 
   // ════════════════════════════ PEDESTAL CENTRAL ════════════════════════════
   const ped = { top: V3(0.47, 0, -0.535), bot: V3(0.36, 0, -0.80) };
@@ -361,10 +371,12 @@ export function buildCockpit(): CockpitModel {
   const atP = (uu: number, vv: number) => FP.c.clone().add(FP.r.clone().multiplyScalar(uu)).add(FP.u.clone().multiplyScalar(vv));
   slab(FP.c, FP.r, FP.u, FP.n, 0.30, FP.h + 0.02, 0.22, M.metalDark, 0.015);
   for (const s of [1, -1]) beam(atP(s * 0.152, 0.14), atP(s * 0.152, -0.14), 0.02, 0.025, M.aluminum, FP.n);
-  toggle('sw_rad', 'raddeploy', '', 'RADIAD.', atP(-0.09, 0.105), FP.r, FP.u, FP.n);
-  toggle('sw_lidar', 'inst', 'lidar', 'LIDAR', atP(-0.03, 0.105), FP.r, FP.u, FP.n);
-  toggle('sw_radar', 'inst', 'radar', 'RADAR', atP(0.03, 0.105), FP.r, FP.u, FP.n);
-  button('btn_fix', 'fix', '', 'FIJAR', atP(0.095, 0.112), FP.r, FP.u, FP.n, 0.044, 0.026, 0x59d8ff);
+  touch('tp_ped', 'touch', atP(0, 0.103), FP.r, FP.u, FP.n, 0.26, 0.04, 1024, [
+    { id: 'sw_rad', act: 'raddeploy', v: '', label: 'RADIADORES', color: '#ffb347', x: 12, y: 28, w: 240, h: 112 },
+    { id: 'sw_lidar', act: 'inst', v: 'lidar', label: 'LIDAR', color: '#59d8ff', x: 264, y: 28, w: 240, h: 112 },
+    { id: 'sw_radar', act: 'inst', v: 'radar', label: 'RADAR', color: '#59d8ff', x: 516, y: 28, w: 240, h: 112 },
+    { id: 'btn_fix', act: 'fix', v: '', label: 'FIJAR POS.', color: '#59d8ff', x: 768, y: 28, w: 244, h: 112 },
+  ]);
   guarded('g_undock', 'undock', '', 'DESACOPLE', atP(-0.075, 0.025), FP.r, FP.u, FP.n, 0x59d8ff);
   guarded('g_form', 'form', '', 'FORMAR', atP(0.0, 0.025), FP.r, FP.u, FP.n, 0xb69bff);
   guarded('g_abort', 'abort', '', 'ABORTAR', atP(0.075, 0.025), FP.r, FP.u, FP.n, 0xff3b30);
@@ -469,14 +481,14 @@ export function buildCockpit(): CockpitModel {
   // ════════════════════════════ ILUMINACIÓN INTERIOR ════════════════════════════
   const flood: THREE.PointLight[] = [];
   for (const s of [1, -1]) {
-    const l = new THREE.PointLight(0xffd2a0, 0.05, 1.4, 2);
+    const l = new THREE.PointLight(0xdfe7f2, 0.05, 1.4, 2);
     l.position.set(0.5, s * 0.42, -0.36); g.add(l); flood.push(l);
   }
   const dome = new THREE.PointLight(0xd8e4ff, 0.03, 2.5, 2); dome.position.set(-0.4, 0, 0.55); g.add(dome); flood.push(dome);
   const warn = new THREE.PointLight(0xff2a1a, 0, 1.4, 2); warn.position.set(0.58, -0.3, -0.27); g.add(warn);
   const warp = new THREE.PointLight(0xa58aff, 0, 3, 2); warp.position.set(-0.3, 0, 0.2); g.add(warp);
   const screenGlow: THREE.PointLight[] = [];
-  for (const yy of [0.27, 0, -0.27]) { const l = new THREE.PointLight(0xffb36b, 0, 0.7, 2); l.position.set(0.52, yy, -0.36); g.add(l); screenGlow.push(l); }
+  for (const yy of [0.27, 0, -0.27]) { const l = new THREE.PointLight(0xa9bccd, 0, 0.7, 2); l.position.set(0.52, yy, -0.36); g.add(l); screenGlow.push(l); }
 
   // Tornillos (instanciados)
   const boltGeo = new THREE.CylinderGeometry(0.0042, 0.0042, 0.003, 6);

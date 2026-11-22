@@ -140,12 +140,19 @@ function readPilot(dt: number) {
 // ── ratón: mirar (botón derecho / vista libre), operar controles (izquierdo) ──
 const ray = new THREE.Raycaster();
 ray.layers.set(1);
+let lastHit: THREE.Intersection | null = null;
 function pick(clientX: number, clientY: number): THREE.Object3D | null {
   const r = glCanvas.getBoundingClientRect();
   const ndc = new THREE.Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
   ray.setFromCamera(ndc, scene.camera);
   const hits = ray.intersectObjects(cockpit.model.pickables, false);
+  lastHit = hits[0] ?? null;
   return hits[0]?.object ?? null;
+}
+/** Tecla de un panel táctil bajo el último rayo (por coordenada de textura). */
+function touchKeyAt(screenId: string) {
+  const uv = lastHit?.uv;
+  return uv ? cockpit.keyAt(screenId, uv.x, uv.y) : null;
 }
 function controlOf(o: THREE.Object3D | null) {
   let n: THREE.Object3D | null = o;
@@ -164,7 +171,15 @@ glCanvas.addEventListener('pointerdown', e => {
   const ud = controlOf(pick(e.clientX, e.clientY));
   if (!ud) return;
   if (ud.console) { if (consoles.focused !== ud.console) focusConsole(ud.console as string); return; }
-  if (ud.screen) { focusScreen(ud.screen as string); return; }
+  if (ud.screen) {
+    const scr = cockpit.model.screens.get(ud.screen as string);
+    if (scr?.kind === 'touch') {
+      const k = touchKeyAt(scr.id);
+      if (k && lastHit) { audio.relay(cockpit.rig.worldToLocal(lastHit.point.clone())); panels.runAction(k.act, k.v); scr.lastDraw = -1; }
+      return;
+    }
+    focusScreen(ud.screen as string); return;
+  }
   const id = ud.control as string;
   const ctl = cockpit.model.controls.find(c => c.id === id);
   if (!ctl) return;
@@ -247,7 +262,10 @@ function frame(nowMs: number) {
     hoverT = now;
     const ud = hoverX >= 0 ? controlOf(pick(hoverX, hoverY)) : null;
     cockpit.setHover(ud?.control as string ?? null);
-    glCanvas.style.cursor = ud ? 'pointer' : 'default';
+    const tscr = ud?.screen ? cockpit.model.screens.get(ud.screen as string) : null;
+    const tk = tscr?.kind === 'touch' ? touchKeyAt(tscr.id) : null;
+    cockpit.setHoverKey(tk ? tscr!.id : null, tk?.id ?? null);
+    glCanvas.style.cursor = ud && (tscr?.kind !== 'touch' || tk) ? 'pointer' : 'default';
   }
   const lf = cockpit.view.lookDir();
   audio.setHead({ x: lf.x, y: lf.y, z: lf.z }, { x: 0, y: 0, z: 1 });
@@ -256,7 +274,7 @@ function frame(nowMs: number) {
 }
 function loop(nowMs: number) { frame(nowMs); requestAnimationFrame(loop); }
 // verificación en desarrollo: avanzar cuadros aunque el navegador frene la animación de una pestaña oculta
-if (import.meta.env.DEV) Object.assign(window, { __frames: (n: number, dtMs = 33) => { for (let i = 0; i < n; i++) frame(last + dtMs); } });
+if (import.meta.env.DEV) Object.assign(window, { __frames: (n: number, dtMs = 33) => { last = Math.max(last, performance.now() - dtMs); for (let i = 0; i < n; i++) frame(last + dtMs); } });
 let prevDocked: string | null = sim.ship.docked;
 
 /** Modo técnico opcional: telemetría extensa en un recuadro discreto. */
