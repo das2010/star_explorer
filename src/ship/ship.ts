@@ -1,0 +1,413 @@
+// VERDAD de la nave: estado físico y sistemas interconectados (energía, calor, soporte vital, averías).
+import type { Vec3 } from '../core/vec3.ts';
+import { v3, add, scale, cross, len, dot, norm, sub } from '../core/vec3.ts';
+import type { Quat } from '../core/quat.ts';
+import { qIdentity, qRotate, qRotateInv, qIntegrateBody } from '../core/quat.ts';
+import { SHIP, MAIN_VE, RCS_VE } from './config.ts';
+import { SIGMA_SB, clamp } from '../core/units.ts';
+
+export type ComponentStatus = 'ok' | 'degradado' | 'falla' | 'aislado';
+export interface Component {
+  id: string; name: string; health: number; status: ComponentStatus; note: string;
+  leak?: number;  // fracción de refrigerante perdida por segundo (radiadores)
+}
+
+export interface Controls {
+  rot: Vec3;      // demanda de rotación por eje nave (−1…1): x rolido, y cabeceo, z guiñada
+  trans: Vec3;    // demanda de traslación RCS (−1…1)
+  throttle: number;
+}
+export const zeroControls = (): Controls => ({ rot: v3(), trans: v3(), throttle: 0 });
+
+export type InstrumentId = 'cam' | 'ir' | 'spec' | 'radar' | 'lidar' | 'mag' | 'particles';
+export const INSTRUMENT_POWER: Record<InstrumentId, number> = {
+  cam: 400, ir: 2_000, spec: 1_200, radar: 25_000, lidar: 3_000, mag: 100, particles: 300,
+};
+
+export interface ShipState {
+  systemId: string;            // sistema actual o 'transito'
+  r: Vec3; v: Vec3;            // marco del sistema (m, m/s)
+  q: Quat; w: Vec3;            // actitud y velocidad angular (marco nave, rad/s)
+  hw: Vec3;                    // momento angular de ruedas (marco nave)
+  lh2: number; n2h4: number;   // kg
+  battery: number;             // J
+  accumulator: number;         // J
+  reactorSet: number;          // 0…1 de la potencia eléctrica máxima
+  accChargeSet: number;        // W solicitados para cargar el acumulador
+  tPrimary: number; tRing: number; tCabin: number; // K
+  coolant: { port: number; stbd: number };          // fracción de refrigerante en cada ala
+  lastBurnEnd: number;         // s MT
+  burnHeatIntegral: number;    // J térmicos del último encendido (para calor de decaimiento)
+  dose: number;                // Sv acumulados
+  doseRate: number;            // Sv/s actual
+  supplies: number;            // días de soporte vital
+  shelter: boolean;
+  cryo: boolean;
+  instruments: Record<InstrumentId, boolean>;
+  irCool: number;              // 0…1 enfriamiento del detector IR
+  components: Record<string, Component>;
+  docked: string | null;       // id de la estación si está acoplada
+  dockOffset: Vec3;            // posición relativa al acoplar
+  probes: number; drone: 'bay' | 'out' | 'lost';
+  mt: number;                  // tiempo MT del estado
+  properTimeOffset: number;    // s: diferencia reloj de a bordo − MT por relatividad ordinaria
+  boiloff: number;             // kg perdidos por ebullición
+  cargo: number;               // kg de carga (p. ej. la Petrel recuperada)
+  radDeployed: boolean;        // alas de radiadores desplegadas
+  coolantReserve: number;      // recargas de refrigerante disponibles (fracción de un ala)
+  impacts: number;             // impactos de polvo registrados
+  // telemetría derivada (último paso)
+  tel: Telemetry;
+}
+
+export interface Telemetry {
+  mass: number;
+  thrustN: number;
+  powerGen: number; powerLoad: number; powerShed: string[];
+  heatPrimaryIn: number; heatPrimaryOut: number; heatCabinIn: number; heatCabinOut: number;
+  radArea: number;
+  irradiance: number;          // W/m² estelar en la nave
+  illuminated: number;         // 0…1
+  accel: number;               // m/s² propia (no gravitatoria)
+  wheelSat: number;            // 0…1
+  rcsUse: number; mainUse: number; // kg/s
+  tankHeat: number;
+  dustFlux: number;            // impactos/m²/s
+  particleRate: number;        // cuentas/s (detector)
+  bField: Vec3;                // T, marco del sistema
+}
+
+const COMPONENTS: [string, string][] = [
+  ['reactor', 'Reactor bimodal'], ['main', 'Motor principal NTR'], ['rcs', 'RCS de hidracina'], ['wheels', 'Ruedas de reacción'],
+  ['battery', 'Batería'], ['accumulator', 'Acumulador de campo'], ['ring', 'Anillo de pliegue'],
+  ['rad_p1', 'Radiador babor A'], ['rad_p2', 'Radiador babor B'], ['rad_s1', 'Radiador estribor A'], ['rad_s2', 'Radiador estribor B'],
+  ['rad_cabin', 'Radiador de cabina'], ['cryo', 'Criocooler LH₂'], ['life', 'Soporte vital'], ['comms', 'Comunicaciones'],
+  ['nav', 'Computadora de navegación'],
+  ['cam', 'Cámara óptica'], ['ir', 'Infrarrojo térmico'], ['spec', 'Espectrómetro'], ['radar', 'Radar'], ['lidar', 'Lidar'],
+  ['mag', 'Magnetómetro'], ['particles', 'Detector de partículas'], ['drone', 'Dron de servicio'], ['probe_bay', 'Bahía de sondas'],
+];
+
+export function newShip(systemId: string, r: Vec3, v: Vec3, mt: number): ShipState {
+  const components: Record<string, Component> = {};
+  for (const [id, name] of COMPONENTS) components[id] = { id, name, health: 1, status: 'ok', note: '' };
+  return {
+    systemId, r, v, q: qIdentity(), w: v3(), hw: v3(),
+    lh2: SHIP.lh2Max, n2h4: SHIP.hydrazineMax,
+    battery: SHIP.battery.capacity * 0.95, accumulator: 8.2e9,
+    reactorSet: 0.15, accChargeSet: 0,
+    tPrimary: 330, tRing: 285, tCabin: 294,
+    coolant: { port: 1, stbd: 1 },
+    lastBurnEnd: -1e9, burnHeatIntegral: 0,
+    dose: 0.0, doseRate: 0, supplies: SHIP.life.supplyDays, shelter: false, cryo: true,
+    instruments: { cam: true, ir: false, spec: false, radar: false, lidar: false, mag: true, particles: true },
+    irCool: 0,
+    components, docked: null, dockOffset: v3(), probes: 2, drone: 'bay', mt, properTimeOffset: 0, boiloff: 0, impacts: 0, cargo: 0, radDeployed: false, coolantReserve: 0.8,
+    tel: emptyTel(),
+  };
+}
+
+export function emptyTel(): Telemetry {
+  return { mass: 0, thrustN: 0, powerGen: 0, powerLoad: 0, powerShed: [], heatPrimaryIn: 0, heatPrimaryOut: 0, heatCabinIn: 0, heatCabinOut: 0,
+    radArea: 0, irradiance: 0, illuminated: 1, accel: 0, wheelSat: 0, rcsUse: 0, mainUse: 0, tankHeat: 0, dustFlux: 0, particleRate: 0, bField: v3() };
+}
+
+export const shipMass = (s: ShipState) => SHIP.dryMass + s.lh2 + s.n2h4 + s.cargo;
+
+export function inertia(s: ShipState): Vec3 {
+  const f = s.lh2 / SHIP.lh2Max;
+  return v3(SHIP.inertiaDry[0] + f * SHIP.inertiaPropFull[0], SHIP.inertiaDry[1] + f * SHIP.inertiaPropFull[1], SHIP.inertiaDry[2] + f * SHIP.inertiaPropFull[2]);
+}
+
+const ok = (s: ShipState, id: string) => s.components[id].status !== 'falla' && s.components[id].status !== 'aislado';
+const health = (s: ShipState, id: string) => (ok(s, id) ? s.components[id].health : 0);
+
+/** Fuerzas y torques que efectivamente producen los actuadores para unos controles dados. */
+export interface Actuation { forceBody: Vec3; torqueRcs: Vec3; torqueWheel: Vec3; mdotMain: number; mdotRcs: number; thrustMain: number }
+
+export function actuate(s: ShipState, c: Controls): Actuation {
+  const R = SHIP.rcs;
+  const rcsOk = ok(s, 'rcs') && s.n2h4 > 0;
+  const rcsH = health(s, 'rcs');
+  // traslación RCS
+  const fx = rcsOk ? clamp(c.trans.x, -1, 1) * R.thrust * R.perAxisFwd * rcsH : 0;
+  const fy = rcsOk ? clamp(c.trans.y, -1, 1) * R.thrust * R.perAxis * rcsH : 0;
+  const fz = rcsOk ? clamp(c.trans.z, -1, 1) * R.thrust * R.perAxis * rcsH : 0;
+  // rotación: ruedas primero, RCS para el resto
+  const W = SHIP.wheels;
+  const wOk = ok(s, 'wheels');
+  const tauMaxRcs = v3(2 * R.thrust * R.armRoll, 2 * R.thrust * R.armPitchYaw, 2 * R.thrust * R.armPitchYaw);
+  const want = v3(clamp(c.rot.x, -1, 1), clamp(c.rot.y, -1, 1), clamp(c.rot.z, -1, 1));
+  const tw = v3(), tr = v3();
+  for (const ax of ['x', 'y', 'z'] as const) {
+    const demand = want[ax] * (tauMaxRcs[ax] + W.torque);
+    let wheel = wOk ? clamp(demand, -W.torque, W.torque) : 0;
+    // saturación: la rueda no puede absorber más momento
+    if (wOk && ((s.hw[ax] >= W.hMax && wheel < 0) || (s.hw[ax] <= -W.hMax && wheel > 0))) wheel = 0;
+    let rest = demand - wheel;
+    if (Math.abs(rest) < 5) rest = 0;
+    tw[ax] = wheel;
+    tr[ax] = rcsOk ? clamp(rest, -tauMaxRcs[ax], tauMaxRcs[ax]) * rcsH : 0;
+    // desaturación automática: la rueda devuelve momento mientras el RCS compensa (torque neto nulo)
+    if (wOk && rcsOk && Math.abs(s.hw[ax]) > 0.8 * W.hMax) {
+      const d = Math.sign(s.hw[ax]) * Math.min(150, W.torque - Math.abs(tw[ax]));
+      if (Math.abs(tw[ax] + d) <= W.torque) { tw[ax] += d; tr[ax] -= d; }
+    }
+  }
+  // consumo de hidracina: cada N de empuje cuesta 1/ve kg/s (torque/brazo = empuje de un par)
+  const rcsThrust = Math.abs(fx) + Math.abs(fy) + Math.abs(fz)
+    + Math.abs(tr.x) / R.armRoll + Math.abs(tr.y) / R.armPitchYaw + Math.abs(tr.z) / R.armPitchYaw;
+  const mainOk = ok(s, 'main') && s.lh2 > 0 && ok(s, 'reactor');
+  const thrustMain = mainOk ? clamp(c.throttle, 0, 1) * SHIP.main.thrust * health(s, 'main') : 0;
+  return {
+    forceBody: v3(fx + thrustMain, fy, fz),
+    torqueRcs: tr, torqueWheel: tw,
+    mdotMain: thrustMain / MAIN_VE,
+    mdotRcs: rcsOk ? rcsThrust / RCS_VE : 0,
+    thrustMain,
+  };
+}
+
+/** Avanza la actitud dt segundos (Euler con ruedas). Paso explícito con subdivisión. */
+export function stepAttitude(s: ShipState, act: Actuation, dt: number) {
+  const I = inertia(s);
+  let w = s.w, hw = s.hw;
+  const n = Math.max(1, Math.ceil(dt / 0.05));
+  const h = dt / n;
+  let q = s.q;
+  for (let k = 0; k < n; k++) {
+    const Iw = v3(I.x * w.x, I.y * w.y, I.z * w.z);
+    const H = add(Iw, hw);
+    const gyro = cross(w, H);
+    const tau = add(act.torqueRcs, act.torqueWheel);
+    const wdot = v3((tau.x - gyro.x) / I.x, (tau.y - gyro.y) / I.y, (tau.z - gyro.z) / I.z);
+    w = add(w, scale(wdot, h));
+    hw = sub(hw, scale(act.torqueWheel, h));
+    q = qIntegrateBody(q, w, h);
+  }
+  const W = SHIP.wheels;
+  s.hw = v3(clamp(hw.x, -W.hMax, W.hMax), clamp(hw.y, -W.hMax, W.hMax), clamp(hw.z, -W.hMax, W.hMax));
+  s.w = w; s.q = q;
+}
+
+/** Aceleración propia en el marco inercial producida por la actuación (sin gravedad). */
+export function thrustAccelInertial(s: ShipState, act: Actuation, mass: number): Vec3 {
+  return scale(qRotate(s.q, act.forceBody), 1 / mass);
+}
+
+// ── Entorno que los sistemas necesitan (calculado por la simulación desde la verdad) ──
+export interface Environment {
+  irradiance: number;          // W/m² de la estrella en la posición de la nave (con sombra)
+  starDir: Vec3;               // unitario hacia la estrella (marco sistema)
+  illuminated: number;         // 0…1
+  planetIR: number;            // W/m² infrarrojo de planetas cercanos
+  doseRateExt: number;         // Sv/s sin blindaje
+  dustDensity: number;         // partículas/m³
+  dustRelSpeed: number;        // m/s relativa al polvo
+  bField: Vec3;
+  particleBase: number;        // cuentas/s del detector por radiación
+}
+
+export interface SystemsInput {
+  act: Actuation;
+  warpPowerDraw: number;       // W que el motor de pliegue toma del bus (sostén durante el tránsito)
+  warpHeatToRing: number;      // W de calor directo al anillo
+  stationUmbilical: boolean;   // acoplado: la estación provee energía y refrigeración
+}
+
+const RAD_SEGMENTS = ['rad_p1', 'rad_p2', 'rad_s1', 'rad_s2'];
+
+/** Área efectiva de radiadores primarios (m² de planta, dos caras) según daño y refrigerante. */
+export function primaryRadArea(s: ShipState): number {
+  const seg = SHIP.thermal.radPrimaryArea / 4;
+  let a = 0;
+  for (const id of RAD_SEGMENTS) {
+    const c = s.components[id];
+    if (c.status === 'falla' || c.status === 'aislado') continue;
+    const wing = id.startsWith('rad_p') ? s.coolant.port : s.coolant.stbd;
+    a += seg * c.health * clamp((wing - 0.35) / 0.65, 0, 1);
+  }
+  return s.radDeployed ? a : a * 0.08;
+}
+
+/**
+ * Avanza energía, calor, soporte vital y masa de propulsante dt segundos.
+ * Devuelve eventos de texto para el registro (averías automáticas, desconexiones).
+ */
+export function stepSystems(s: ShipState, env: Environment, inp: SystemsInput, dt: number, rand: () => number): string[] {
+  const events: string[] = [];
+  const T = SHIP.thermal;
+  const burning = inp.act.thrustMain > 0;
+
+  // ── Propulsante ──
+  s.lh2 = Math.max(0, s.lh2 - inp.act.mdotMain * dt);
+  s.n2h4 = Math.max(0, s.n2h4 - inp.act.mdotRcs * dt);
+
+  // ── Generación eléctrica ──
+  const reactorOk = ok(s, 'reactor');
+  const pMaxE = SHIP.reactor.maxElectric * health(s, 'reactor');
+  // protección térmica: el reactor se reduce solo si el primario se acerca al límite
+  let tripFactor = 1;
+  if (s.tPrimary > T.primaryTrip) tripFactor = clamp(1 - (s.tPrimary - T.primaryTrip) / (T.primaryMax - T.primaryTrip), 0, 1);
+  let pGen = 0;
+  if (reactorOk) pGen = burning ? Math.min(SHIP.reactor.thrustModeElectric, pMaxE) : pMaxE * clamp(s.reactorSet, 0, 1) * tripFactor;
+  const reactorWaste = burning ? 0 : (pGen / SHIP.reactor.efficiency) * (1 - SHIP.reactor.efficiency);
+  if (burning) s.burnHeatIntegral = SHIP.reactor.thrustThermal * clamp(inp.act.thrustMain / SHIP.main.thrust, 0, 1);
+  if (burning) s.lastBurnEnd = s.mt;
+  const decay = (s.mt - s.lastBurnEnd) < 5 * SHIP.reactor.decayTau
+    ? SHIP.reactor.decayFrac * s.burnHeatIntegral * Math.exp(-(s.mt - s.lastBurnEnd) / SHIP.reactor.decayTau) : 0;
+
+  // ── Cargas ──
+  const L = SHIP.loads;
+  type Load = { id: string; p: number; prio: number; heat: 'cabin' | 'primary' | 'ring' };
+  const loads: Load[] = [
+    { id: 'Soporte vital', p: ok(s, 'life') ? L.lifeSupport : 0, prio: 0, heat: 'cabin' },
+    { id: 'Aviónica', p: L.avionics, prio: 0, heat: 'cabin' },
+    { id: 'Bombas', p: L.pumps, prio: 1, heat: 'primary' },
+    { id: 'Ruedas', p: SHIP.wheels.powerBase + SHIP.wheels.powerPerNm * (Math.abs(inp.act.torqueWheel.x) + Math.abs(inp.act.torqueWheel.y) + Math.abs(inp.act.torqueWheel.z)), prio: 1, heat: 'cabin' },
+    { id: 'Criocooler', p: s.cryo && ok(s, 'cryo') ? T.cryoPower : 0, prio: 2, heat: 'cabin' },
+    { id: 'Comunicaciones', p: ok(s, 'comms') ? L.comms * 0.3 : 0, prio: 3, heat: 'cabin' },
+    { id: 'Laboratorio', p: L.lab, prio: 4, heat: 'cabin' },
+    { id: 'Pliegue (sostén)', p: inp.warpPowerDraw, prio: 1, heat: 'primary' }, // intercambiador activo del anillo → primario
+  ];
+  for (const id of Object.keys(INSTRUMENT_POWER) as InstrumentId[]) {
+    // el transmisor del radar se refrigera con el circuito primario; el resto de los instrumentos, con el de cabina
+    if (s.instruments[id] && ok(s, id)) loads.push({ id: `Instr. ${id}`, p: INSTRUMENT_POWER[id], prio: 3, heat: id === 'radar' ? 'primary' : 'cabin' });
+  }
+  const accRoom = SHIP.accumulator.capacity - s.accumulator;
+  const accCharge = ok(s, 'accumulator') ? Math.min(s.accChargeSet, SHIP.accumulator.maxCharge, accRoom / dt) : 0;
+  loads.push({ id: 'Carga acumulador', p: Math.max(0, accCharge), prio: 5, heat: 'primary' });
+
+  let supply = pGen + (inp.stationUmbilical ? 500_000 : 0);
+  const batAvail = ok(s, 'battery') ? Math.min(SHIP.battery.maxRate, s.battery / dt) : 0;
+  // asignación por prioridad
+  loads.sort((a, b) => a.prio - b.prio);
+  let used = 0;
+  const shed: string[] = [];
+  const served: Load[] = [];
+  for (const ld of loads) {
+    if (ld.p <= 0) continue;
+    if (used + ld.p <= supply + batAvail) { used += ld.p; served.push(ld); }
+    else {
+      // la carga del acumulador y laboratorio se recortan parcialmente
+      const room = supply + batAvail - used;
+      if (room > 0 && (ld.prio >= 4)) { served.push({ ...ld, p: room }); used += room; }
+      shed.push(ld.id);
+    }
+  }
+  const batFlow = supply - used; // + carga batería, − descarga
+  if (batFlow >= 0) s.battery = Math.min(SHIP.battery.capacity, s.battery + Math.min(batFlow, SHIP.battery.maxRate) * dt * 0.95);
+  else s.battery = Math.max(0, s.battery + batFlow * dt);
+  const accServed = served.find(l => l.id === 'Carga acumulador')?.p ?? 0;
+  s.accumulator = Math.min(SHIP.accumulator.capacity, s.accumulator + accServed * SHIP.accumulator.chargeEfficiency * dt);
+  if (shed.length && !s.tel.powerShed.length) events.push(`Desconexión de cargas por falta de potencia: ${shed.join(', ')}`);
+
+  // ── Calor ──
+  let heatCabin = 0, heatPrimary = reactorWaste + decay, heatRing = inp.warpHeatToRing;
+  for (const ld of served) {
+    if (ld.heat === 'cabin') heatCabin += ld.p;
+    else if (ld.heat === 'primary') heatPrimary += ld.id === 'Carga acumulador' ? ld.p * (1 - SHIP.accumulator.chargeEfficiency) : ld.p;
+    else heatRing += ld.p;
+  }
+  heatCabin += 300; // piloto + metabolismo de equipos menores
+
+  // radiadores primarios (dos caras). La cara iluminada absorbe según el coseno con la estrella.
+  const area = primaryRadArea(s);
+  const radNormal = qRotate(s.q, v3(0, 0, 1)); // las alas yacen en el plano X–Y de la nave; normal = ±Z
+  const cosSun = Math.abs(dot(radNormal, env.starDir));
+  const tSink4 = Math.pow(4, 4) + env.planetIR / (SIGMA_SB);
+  const qRadOut = T.radPrimaryEps * SIGMA_SB * 2 * area * (Math.pow(s.tPrimary, 4) - tSink4);
+  const qRadSun = T.radPrimaryAlpha * env.irradiance * area * cosSun;
+  // el anillo se enfría radiando por su superficie; sólo vuelca al primario si está más caliente que él (válvula)
+  const qRingXfer = T.ringToPrimaryK * Math.max(0, s.tRing - s.tPrimary) * (ok(s, 'ring') ? 1 : 0.5);
+  const qRingRad = T.ringEps * SIGMA_SB * T.ringArea * (Math.pow(s.tRing, 4) - tSink4) - T.ringAlpha * env.irradiance * T.ringArea * 0.25;
+  if (inp.stationUmbilical) heatPrimary -= Math.min(heatPrimary, 300_000);
+  s.tPrimary += ((heatPrimary + qRingXfer + qRadSun - qRadOut) / T.primaryC) * dt;
+  s.tRing += ((heatRing - qRingXfer - qRingRad) / T.ringC) * dt;
+  s.tPrimary = Math.max(4, s.tPrimary); s.tRing = Math.max(4, s.tRing);
+
+  // radiador de cabina
+  const cabA = T.radCabinArea * health(s, 'rad_cabin');
+  const cosSunCab = Math.abs(dot(qRotate(s.q, v3(0, 1, 0)), env.starDir));
+  const qCabOut = T.radCabinEps * SIGMA_SB * 2 * cabA * (Math.pow(s.tCabin, 4) - tSink4) * 0.5;
+  const qCabSun = T.radCabinAlpha * env.irradiance * cabA * cosSunCab * 0.5;
+  // termostato: válvulas de derivación reducen el rechazo si la cabina se enfría
+  const bypass = s.tCabin < 291 ? clamp((s.tCabin - 270) / 21, 0.05, 1) : 1;
+  if (inp.stationUmbilical) heatCabin -= Math.min(heatCabin, 80_000);
+  const prevCab = s.tCabin;
+  s.tCabin += ((heatCabin + qCabSun - qCabOut * bypass) / T.cabinC) * dt;
+
+  // fugas de refrigerante en radiadores perforados
+  for (const id of RAD_SEGMENTS) {
+    const c = s.components[id];
+    if (c.leak && c.status !== 'aislado') {
+      if (id.startsWith('rad_p')) s.coolant.port = Math.max(0, s.coolant.port - c.leak * dt);
+      else s.coolant.stbd = Math.max(0, s.coolant.stbd - c.leak * dt);
+    }
+  }
+
+  // ── Tanque de LH₂: fuga térmica y ebullición ──
+  const tankHeat = T.tankLeakBase + T.tankAbsorb * env.irradiance * 40 * env.illuminated;
+  const cooling = s.cryo && ok(s, 'cryo') && served.some(l => l.id === 'Criocooler') ? T.cryoCooling * health(s, 'cryo') : 0;
+  const excess = Math.max(0, tankHeat - cooling);
+  const boil = Math.min(s.lh2, (excess / T.h2Vaporization) * dt);
+  s.lh2 -= boil; s.boiloff += boil;
+
+  // ── Radiación ──
+  const shield = s.shelter ? SHIP.life.shelterFactor : SHIP.life.normalFactor;
+  s.doseRate = env.doseRateExt * shield;
+  s.dose += s.doseRate * dt;
+  s.supplies = Math.max(0, s.supplies - dt / 86_400);
+
+  // ── Polvo: impactos (proceso de Poisson) ──
+  const flux = env.dustDensity * env.dustRelSpeed; // partículas/m²/s
+  const exposed = 40 + area * 1.0; // m² de sección expuesta (casco + radiadores de canto)
+  const lambda = flux * exposed * dt * 1e-3; // sólo ~0,1 % de las partículas tiene energía para perforar
+  if (lambda > 0 && rand() < 1 - Math.exp(-lambda)) {
+    s.impacts++;
+    const radFrac = area / exposed;
+    if (rand() < radFrac) {
+      const live = RAD_SEGMENTS.filter(id => s.components[id].status === 'ok' || s.components[id].status === 'degradado');
+      if (live.length) {
+        const id = live[Math.floor(rand() * live.length)];
+        const c = s.components[id];
+        c.status = 'falla'; c.health = Math.max(0, c.health - 0.6);
+        c.leak = 1 / 1800; // pierde el lazo en ~30 min si no se aísla
+        c.note = `Perforación por micrometeoroide (${(env.dustRelSpeed / 1000).toFixed(1)} km/s relativa al polvo). Fuga de refrigerante.`;
+        events.push(`¡IMPACTO! ${c.name} perforado: fuga de refrigerante en el lazo ${id.startsWith('rad_p') ? 'de babor' : 'de estribor'}.`);
+      }
+    } else {
+      events.push('Impacto de polvo en el casco (blindaje Whipple: sin daño).');
+    }
+  }
+
+  // ── Telemetría ──
+  const m = shipMass(s);
+  s.tel = {
+    mass: m, thrustN: inp.act.thrustMain,
+    powerGen: pGen, powerLoad: used, powerShed: shed,
+    heatPrimaryIn: heatPrimary + qRadSun + Math.max(0, qRingXfer), heatPrimaryOut: qRadOut,
+    heatCabinIn: heatCabin + qCabSun, heatCabinOut: qCabOut * bypass,
+    radArea: area, irradiance: env.irradiance, illuminated: env.illuminated,
+    accel: len(inp.act.forceBody) / m,
+    wheelSat: Math.max(Math.abs(s.hw.x), Math.abs(s.hw.y), Math.abs(s.hw.z)) / SHIP.wheels.hMax,
+    rcsUse: inp.act.mdotRcs, mainUse: inp.act.mdotMain, tankHeat, dustFlux: flux,
+    particleRate: env.particleBase + flux * 0.5 * (s.instruments.particles ? 1 : 0), bField: env.bField,
+  };
+
+  // ── Límites duros ──
+  if (s.tCabin > 308 && prevCab <= 308 && s.components.life.status === 'ok') events.push('Cabina a 308 K y subiendo: reducí cargas eléctricas (instrumentos, criocooler) u orientá los radiadores de canto a la estrella.');
+  if (s.tCabin > T.cabinMax && s.components.life.status === 'ok') { s.components.life.status = 'degradado'; s.components.life.note = 'Cabina sobre 318 K.'; events.push('Temperatura de cabina excesiva: soporte vital degradado.'); }
+  if (s.tCabin < 300 && s.components.life.status === 'degradado' && s.components.life.note === 'Cabina sobre 318 K.') { s.components.life.status = 'ok'; s.components.life.note = ''; events.push('Cabina de nuevo en rango: soporte vital nominal.'); }
+  if (s.tRing > 600 && s.components.ring.status !== 'falla') { s.components.ring.health = Math.max(0, s.components.ring.health - 0.2); s.components.ring.status = 'degradado'; s.components.ring.note = 'Sobretemperatura del anillo.'; }
+  return events;
+}
+
+/** Desatura ruedas con RCS: devuelve torque de RCS necesario (comando −1…1 por eje). */
+export function desatCommand(s: ShipState): Vec3 {
+  const k = 1 / SHIP.wheels.hMax;
+  return v3(clamp(s.hw.x * k * 4, -1, 1), clamp(s.hw.y * k * 4, -1, 1), clamp(s.hw.z * k * 4, -1, 1));
+}
+
+export const bodyToInertial = (s: ShipState, v: Vec3) => qRotate(s.q, v);
+export const inertialToBody = (s: ShipState, v: Vec3) => qRotateInv(s.q, v);
+export { norm };

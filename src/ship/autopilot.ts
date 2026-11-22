@@ -1,0 +1,218 @@
+// Asistentes de pilotaje. Usan los actuadores reales (consumen hidracina, potencia y LH₂) y la navegación ESTIMADA.
+import type { Vec3 } from '../core/vec3.ts';
+import { v3, sub, scale, len, norm, cross, dot, add } from '../core/vec3.ts';
+import type { Quat } from '../core/quat.ts';
+import { qErrorBody, qLookAt, qRotate, qRotateInv } from '../core/quat.ts';
+import type { ShipState, Controls } from './ship.ts';
+import { inertia, shipMass } from './ship.ts';
+import { SHIP } from './config.ts';
+import { clamp } from '../core/units.ts';
+
+export type PointMode = 'off' | 'hold' | 'killrot' | 'prograde' | 'retrograde' | 'normal' | 'antinormal' | 'radialout' | 'radialin' | 'target' | 'antitarget' | 'node' | 'custom';
+export type TransMode = 'off' | 'matchvel' | 'approach' | 'station';
+
+export interface AutopilotState {
+  point: PointMode;
+  trans: TransMode;
+  holdQ: Quat | null;
+  customDir: Vec3 | null;
+  burn: { active: boolean; dvRemaining: Vec3; tStart: number; label: string } | null;
+  status: string;              // qué está haciendo (se muestra en la cabina)
+}
+
+export const newAutopilot = (): AutopilotState => ({ point: 'hold', trans: 'off', holdQ: null, customDir: null, burn: null, status: 'Mantener actitud' });
+
+/** Contexto de navegación estimada que el asistente necesita (calculado por la simulación desde el MODELO). */
+export interface NavContext {
+  vRelRef: Vec3; rRelRef: Vec3;          // respecto del cuerpo de referencia elegido
+  target: { rRel: Vec3; vRel: Vec3; portAxis?: Vec3 } | null; // objetivo relativo a la nave (estimado)
+  nodeDir: Vec3 | null;                  // dirección inercial del Δv de la maniobra
+}
+
+const LABEL: Record<PointMode, string> = {
+  off: 'Manual', hold: 'Mantener actitud', killrot: 'Cancelar rotación', prograde: 'Prógrado', retrograde: 'Retrógrado',
+  normal: 'Normal', antinormal: 'Antinormal', radialout: 'Radial afuera', radialin: 'Radial adentro', target: 'Hacia el objetivo',
+  antitarget: 'Opuesto al objetivo', node: 'Vector de maniobra', custom: 'Dirección elegida',
+};
+
+/** Ley de control de actitud: velocidad angular deseada limitada por la autoridad disponible. */
+function attitudeTo(s: ShipState, target: Quat, upHint = 1): Vec3 {
+  void upHint;
+  const e = qErrorBody(s.q, target);
+  const I = inertia(s);
+  const tauMax = v3(2 * SHIP.rcs.thrust * SHIP.rcs.armRoll + SHIP.wheels.torque, 2 * SHIP.rcs.thrust * SHIP.rcs.armPitchYaw + SHIP.wheels.torque, 2 * SHIP.rcs.thrust * SHIP.rcs.armPitchYaw + SHIP.wheels.torque);
+  const out = v3();
+  // prealimentación giroscópica: compensa ω × (Iω + h_ruedas) (acoplamiento con los CMG)
+  const ff = cross(s.w, add(v3(I.x * s.w.x, I.y * s.w.y, I.z * s.w.z), s.hw));
+  for (const ax of ['x', 'y', 'z'] as const) {
+    const alpha = (SHIP.wheels.torque / I[ax]) * 0.6;
+    const ang = e[ax];
+    // perfil de velocidad de frenado óptimo: ω* = sign(e)·√(2α|e|), con banda lineal cerca de cero
+    let wDes = Math.sign(ang) * Math.min(Math.sqrt(2 * alpha * Math.abs(ang)), Math.abs(ang) * 0.5);
+    wDes = clamp(wDes, -0.008, 0.008); // ≈0,46 °/s: giros con CMG, sin hidracina
+    const err = wDes - s.w[ax];
+    // banda muerta: las ruedas sostienen la actitud fina; evita el traqueteo del RCS
+    if (Math.abs(ang) < 3e-4 && Math.abs(s.w[ax]) < 2e-5) { out[ax] = 0; continue; }
+    // los asistentes giran con los CMG; el RCS sólo entra si la rotación es grande (|ω| > 0,6 °/s) o al desaturar
+    const cap = Math.abs(s.w[ax]) > 0.0105 ? tauMax[ax] : SHIP.wheels.torque * 0.95;
+    const tauNeed = clamp((err * I[ax]) / 2.5 + ff[ax], -cap, cap);
+    out[ax] = clamp(tauNeed / tauMax[ax], -1, 1);
+  }
+  return out;
+}
+
+function killRotation(s: ShipState): Vec3 {
+  const I = inertia(s);
+  const tauMax = v3(2 * SHIP.rcs.thrust * SHIP.rcs.armRoll + SHIP.wheels.torque, 2 * SHIP.rcs.thrust * SHIP.rcs.armPitchYaw + SHIP.wheels.torque, 2 * SHIP.rcs.thrust * SHIP.rcs.armPitchYaw + SHIP.wheels.torque);
+  const ff = cross(s.w, add(v3(I.x * s.w.x, I.y * s.w.y, I.z * s.w.z), s.hw));
+  const k = (w: number, i: number, tm: number, f: number) => (Math.abs(w) < 1e-5 ? 0 : clamp((-w * i / 2 + f) / tm, -1, 1));
+  return v3(k(s.w.x, I.x, tauMax.x, ff.x), k(s.w.y, I.y, tauMax.y, ff.y), k(s.w.z, I.z, tauMax.z, ff.z));
+}
+
+/** Combina la entrada del piloto con los asistentes. El piloto siempre puede intervenir. */
+export function autopilotControls(ap: AutopilotState, s: ShipState, pilot: Controls, nav: NavContext, t: number, dt: number): Controls {
+  const out: Controls = { rot: { ...pilot.rot }, trans: { ...pilot.trans }, throttle: pilot.throttle };
+  const pilotRot = len(pilot.rot) > 0.01;
+  let status = '';
+
+  // ── actitud ──
+  let dir: Vec3 | null = null;
+  const up = norm(cross(nav.rRelRef, nav.vRelRef));
+  switch (ap.point) {
+    case 'prograde': dir = nav.vRelRef; break;
+    case 'retrograde': dir = scale(nav.vRelRef, -1); break;
+    case 'normal': dir = cross(nav.rRelRef, nav.vRelRef); break;
+    case 'antinormal': dir = scale(cross(nav.rRelRef, nav.vRelRef), -1); break;
+    case 'radialout': dir = nav.rRelRef; break;
+    case 'radialin': dir = scale(nav.rRelRef, -1); break;
+    case 'target': dir = nav.target ? nav.target.rRel : null; break;
+    case 'antitarget': dir = nav.target ? scale(nav.target.rRel, -1) : null; break;
+    case 'node': dir = nav.nodeDir; break;
+    case 'custom': dir = ap.customDir; break;
+  }
+  if (pilotRot) {
+    ap.holdQ = null;
+    status = 'Piloto en control de rotación';
+  } else if (dir && len(dir) > 1e-9) {
+    const tq = qLookAt(norm(dir), len(up) > 0.1 ? up : v3(0, 0, 1));
+    out.rot = attitudeTo(s, tq);
+    const errDeg = len(qErrorBody(s.q, tq)) * 57.3;
+    status = `${LABEL[ap.point]} (error ${errDeg.toFixed(1)}°)`;
+  } else if (ap.point === 'hold') {
+    if (!ap.holdQ && len(s.w) < 0.002) ap.holdQ = { ...s.q };
+    out.rot = ap.holdQ ? attitudeTo(s, ap.holdQ) : killRotation(s);
+    status = ap.holdQ ? 'Mantener actitud' : 'Cancelando rotación para fijar actitud';
+  } else if (ap.point === 'killrot') {
+    out.rot = killRotation(s);
+    status = len(s.w) < 1e-4 ? 'Rotación cancelada' : `Cancelando rotación (${(len(s.w) * 57.3).toFixed(2)} °/s)`;
+  } else if (ap.point !== 'off') {
+    out.rot = killRotation(s);
+    status = `${LABEL[ap.point]}: sin referencia válida`;
+  } else status = 'Manual';
+
+  // ── traslación ──
+  if (ap.trans !== 'off' && nav.target && len(pilot.trans) < 0.01) {
+    const m = shipMass(s);
+    const fMax = v3(SHIP.rcs.thrust * SHIP.rcs.perAxisFwd, SHIP.rcs.thrust * SHIP.rcs.perAxis, SHIP.rcs.thrust * SHIP.rcs.perAxis);
+    let aWant = v3();
+    if (ap.trans === 'matchvel') {
+      // anular la velocidad relativa al objetivo (marco inercial → nave)
+      aWant = scale(nav.target.vRel, 1 / 4); // constante de tiempo 4 s
+      status += ` · Igualando velocidad (${len(nav.target.vRel).toFixed(2)} m/s)`;
+    } else if (ap.trans === 'approach' || ap.trans === 'station') {
+      const g = approachGuidance(nav.target.rRel, nav.target.vRel, nav.target.portAxis ?? null, ap.trans === 'station');
+      aWant = g.aWant;
+      status += ` · ${g.label}`;
+    }
+    const aBody = qRotateInv(s.q, aWant);
+    out.trans = v3(clamp((aBody.x * m) / fMax.x, -1, 1), clamp((aBody.y * m) / fMax.y, -1, 1), clamp((aBody.z * m) / fMax.z, -1, 1));
+    if (len(aWant) < 0.0005) out.trans = v3();
+  }
+
+  // ── ejecución de maniobra ──
+  if (ap.burn?.active) {
+    const dvLeft = ap.burn.dvRemaining;
+    const fwd = qRotate(s.q, v3(1, 0, 0));
+    const aligned = dot(norm(dvLeft), fwd);
+    const m = shipMass(s);
+    const aMax = SHIP.main.thrust / m;
+    const remaining = len(dvLeft);
+    if (t >= ap.burn.tStart && aligned > 0.996) {
+      out.throttle = clamp(remaining / (aMax * Math.max(dt, 0.05)) , 0.02, 1);
+      if (remaining < 0.05) { ap.burn.active = false; out.throttle = 0; ap.point = 'hold'; ap.holdQ = null; status += ' · Maniobra completada'; }
+      else status += ` · Encendido: faltan ${remaining.toFixed(1)} m/s`;
+    } else if (t < ap.burn.tStart) {
+      status += ` · Encendido en ${(ap.burn.tStart - t).toFixed(0)} s`;
+    } else status += ` · Alineando para encender (${(Math.acos(clamp(aligned, -1, 1)) * 57.3).toFixed(1)}°)`;
+  }
+  ap.status = status;
+  return out;
+}
+
+/** Perfil de velocidad de cierre: ≤ 1 m/s lejos (cada m/s de RCS cuesta ~34 kg de hidracina), 0,1 m/s a 4 m. */
+const closeSpeed = (d: number) => clamp(0.05 * Math.sqrt(Math.max(0, d)), 0.04, 1.0);
+const CORRIDOR = 1000; // m: entrada del corredor sobre el eje del puerto
+
+/**
+ * Guiado de aproximación al puerto (o mantenimiento de estación a 30 m sobre su eje).
+ * rRel: puerto − nariz; vRel: v_objetivo − v_nave; axis: eje del puerto hacia afuera.
+ * Corredor cónico: fuera del cono la nave va primero a un punto de espera sobre el eje (sin cruzar la estación);
+ * dentro, cierra a lo largo del eje corrigiendo la deriva lateral con una velocidad acotada.
+ */
+export function approachGuidance(rRel: Vec3, vRel: Vec3, portAxis: Vec3 | null, station: boolean): { aWant: Vec3; label: string; phase: string } {
+  const axis = portAxis ? norm(portAxis) : norm(scale(rRel, -1));
+  const p = scale(rRel, -1);                      // nave relativa al puerto
+  const along = dot(p, axis);
+  const lat = sub(p, scale(axis, along));
+  const latD = len(lat);
+  const vShip = scale(vRel, -1);                  // velocidad de la nave relativa al objetivo
+  let vDes: Vec3, phase: string;
+  if (station) {
+    const e = sub(scale(axis, 30), p);
+    vDes = scale(norm(e), closeSpeed(len(e)));
+    phase = 'Estación a 30 m';
+  } else if (along > 0 && along < CORRIDOR * 1.2 && latD < 0.25 * along + 3) {
+    // en el corredor: cerrar sobre el eje
+    const latV = latD > 1e-6 ? scale(norm(lat), -Math.min(0.1 * latD, 0.5)) : v3();
+    vDes = add(scale(axis, -closeSpeed(along)), latV);
+    phase = 'En el corredor';
+  } else if (along < 100 && latD < 300) {
+    // detrás o al costado de la estación: abrirse antes de subir al eje (no cruzar la estación)
+    const wp = add(scale(latD > 1 ? norm(lat) : anyPerpTo(axis), 300), scale(axis, Math.max(along, 150)));
+    const e = sub(wp, p);
+    vDes = scale(norm(e), closeSpeed(len(e)));
+    phase = 'Rodeando la estación';
+  } else {
+    // lejos: en línea recta a la entrada del corredor (sin frenar en ella)
+    const entry = scale(axis, Math.min(CORRIDOR, Math.max(150, along)));
+    const e = sub(entry, p);
+    vDes = scale(norm(e), closeSpeed(len(e) + dot(entry, axis)));
+    phase = 'Hacia el corredor';
+  }
+  const aWant = scale(sub(vDes, vShip), 1 / 6);
+  const label = `${phase}: ${len(rRel) < 1e4 ? len(rRel).toFixed(1) + ' m' : (len(rRel) / 1e3).toFixed(1) + ' km'}, eje ${along.toFixed(0)} m, lateral ${latD.toFixed(1)} m, v rel ${len(vShip).toFixed(2)} m/s`;
+  return { aWant, label, phase };
+}
+
+function anyPerpTo(a: Vec3): Vec3 {
+  const t = Math.abs(a.x) < 0.9 ? v3(1, 0, 0) : v3(0, 1, 0);
+  return norm(cross(a, t));
+}
+
+/** Descuenta del Δv pendiente la aceleración propia medida (IMU) durante dt. */
+export function consumeBurn(ap: AutopilotState, accelInertial: Vec3, dt: number) {
+  if (!ap.burn?.active) return;
+  const done = scale(accelInertial, dt);
+  const left = sub(ap.burn.dvRemaining, done);
+  // terminar cuando ya no queda Δv en la dirección del empuje (lo perpendicular residual no justifica girar)
+  if (dot(left, accelInertial) <= 0 || len(left) < 0.2) { ap.burn.dvRemaining = v3(); ap.burn.active = false; ap.point = 'hold'; ap.holdQ = null; return; }
+  ap.burn.dvRemaining = left;
+}
+
+/** Duración estimada de un encendido de Δv con el motor principal (Tsiolkovsky). */
+export function burnDuration(s: ShipState, dv: number): number {
+  const m0 = shipMass(s);
+  const ve = SHIP.main.isp * 9.80665;
+  const m1 = m0 * Math.exp(-dv / ve);
+  return ((m0 - m1) * ve) / SHIP.main.thrust;
+}

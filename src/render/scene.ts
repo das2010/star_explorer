@@ -1,0 +1,350 @@
+// Ventana de la cabina (Three.js). Muestra lo que la LUZ permite ver: cuerpos visibles por su magnitud aparente
+// o tamaño angular, en su posición retardada. Etiquetas y marcadores salen del modelo (HUD), no de acá.
+import * as THREE from 'three';
+import type { Simulation } from '../sim/simulation.ts';
+import type { Vec3 } from '../core/vec3.ts';
+import { sub, len, norm, scale, v3, add } from '../core/vec3.ts';
+import { qRotate } from '../core/quat.ts';
+import type { BodyDef } from '../universe/system.ts';
+import { stellarFromSpectral, blackbodyRGB, absMag } from '../universe/stellar.ts';
+import { retardedState, reflectedFlux, appMag } from '../sensors/instruments.ts';
+import { SHIP } from '../ship/config.ts';
+import { hashSeed, Rng } from '../core/rng.ts';
+
+const NEAR_LIMIT = 2e4;      // m: hasta acá, escala real
+const COMPRESS = 2e4;        // posición comprimida: r' = NEAR·(1 + ln(r/NEAR))
+
+function compress(d: number) { return d <= NEAR_LIMIT ? d : COMPRESS * (1 + Math.log(d / COMPRESS)); }
+
+export class CockpitScene {
+  renderer: THREE.WebGLRenderer;
+  scene = new THREE.Scene();
+  camera: THREE.PerspectiveCamera;
+  external = false;
+  extYaw = 2.4; extPitch = 0.35; extDist = 90;
+  fovDeg = 70;
+  private stars: THREE.Points | null = null;
+  private starsSys = '';
+  private bodies = new Map<string, THREE.Object3D>();
+  private shipMesh: THREE.Group;
+  private flame: THREE.Mesh;
+  private rcsPuffs: THREE.Points;
+  private sunLight = new THREE.DirectionalLight(0xffffff, 2.2);
+  private ambient = new THREE.AmbientLight(0x223040, 0.25);
+  private starGlow: THREE.Sprite;
+  private plume: THREE.Mesh | null = null;
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true });
+    this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
+    this.camera = new THREE.PerspectiveCamera(this.fovDeg, 1, 0.5, 1e9);
+    this.camera.up.set(0, 0, 1);
+    this.scene.add(this.sunLight, this.ambient);
+    this.starGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: 0xffffff, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+    this.scene.add(this.starGlow);
+    this.shipMesh = buildShip();
+    this.flame = this.shipMesh.getObjectByName('flame') as THREE.Mesh;
+    this.rcsPuffs = this.shipMesh.getObjectByName('rcs') as THREE.Points;
+    this.scene.add(this.shipMesh);
+  }
+
+  resize(w: number, h: number) {
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+  }
+
+  /** Vector relativo a la nave → posición de escena (comprimida). */
+  toScene(rel: Vec3): THREE.Vector3 {
+    const d = len(rel);
+    if (d < 1e-9) return new THREE.Vector3();
+    const k = compress(d) / d;
+    return new THREE.Vector3(rel.x * k, rel.y * k, rel.z * k);
+  }
+  sizeScale(d: number) { return d <= NEAR_LIMIT ? 1 : compress(d) / d; }
+
+  private buildStars(sim: Simulation) {
+    const sid = sim.ship.systemId === 'transito' ? sim.warp.transit?.fromSystem ?? 'hr7703' : sim.ship.systemId;
+    if (this.starsSys === sid || !sim.u.catalog) return;
+    this.starsSys = sid;
+    if (this.stars) { this.scene.remove(this.stars); this.stars.geometry.dispose(); }
+    const here = sim.u.sys(sid).def.galPos;
+    const pos: number[] = [], col: number[] = [], size: number[] = [];
+    for (const s of sim.u.catalog.stars) {
+      const d = Math.hypot(s.p[0] - here.x, s.p[1] - here.y, s.p[2] - here.z);
+      if (d < 0.05) continue; // la estrella local se dibuja aparte
+      const sp = stellarFromSpectral(s.spec);
+      const M = absMag(sp.lum);
+      const m = M + 5 * Math.log10((d * 0.3066) / 10);
+      if (m > 7.5) continue;
+      const dir = norm(v3(s.p[0] - here.x, s.p[1] - here.y, s.p[2] - here.z));
+      const R = 5e8;
+      pos.push(dir.x * R, dir.y * R, dir.z * R);
+      const [r, g, b] = blackbodyRGB(sp.teff);
+      const br = Math.min(1.6, Math.pow(10, -0.4 * (m - 1.5)) + 0.18);
+      col.push(r * br, g * br, b * br);
+      size.push(Math.max(1.2, 4.2 - m * 0.45));
+    }
+    // fondo difuso de la Vía Láctea: estrellas tenues sintéticas concentradas en el plano galáctico (b≈0)
+    const rng = new Rng(hashSeed('via-lactea'));
+    for (let i = 0; i < 9000; i++) {
+      const l = rng.next() * Math.PI * 2;
+      const conc = 1 + 2.5 * Math.exp(-Math.pow(((l + Math.PI) % (2 * Math.PI)) - Math.PI, 2) / 1.2); // más denso hacia el centro galáctico
+      const b = rng.gauss(0, 0.09 + 0.25 * rng.next() / conc);
+      const R = 5e8;
+      pos.push(Math.cos(b) * Math.cos(l) * R, Math.cos(b) * Math.sin(l) * R, Math.sin(b) * R);
+      const k = 0.08 + rng.next() * 0.12 * conc;
+      col.push(k * 0.9, k * 0.95, k * 1.1);
+      size.push(1.0);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    g.setAttribute('size', new THREE.Float32BufferAttribute(size, 1));
+    const mat = new THREE.ShaderMaterial({
+      vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      vertexShader: `attribute float size; varying vec3 vC; void main(){ vC = color; vec4 mv = modelViewMatrix*vec4(position,1.0); gl_Position = projectionMatrix*mv; gl_PointSize = size; }`,
+      fragmentShader: `varying vec3 vC; void main(){ vec2 p = gl_PointCoord-0.5; float a = smoothstep(0.5,0.0,length(p)); gl_FragColor = vec4(vC*a, a); }`,
+    });
+    // compat con logarithmicDepthBuffer: los puntos están "en el infinito" sin escribir profundidad
+    this.stars = new THREE.Points(g, mat);
+    this.stars.frustumCulled = false;
+    this.stars.renderOrder = -10;
+    this.scene.add(this.stars);
+  }
+
+  private bodyMesh(b: BodyDef): THREE.Object3D {
+    let o = this.bodies.get(b.id);
+    if (o) return o;
+    if (b.kind === 'station') o = buildStation();
+    else if (b.kind === 'probe') o = buildProbe();
+    else {
+      const tex = planetTexture(b);
+      const mat = b.kind === 'star'
+        ? new THREE.MeshBasicMaterial({ color: new THREE.Color(...blackbodyRGB(b.teff ?? 5000)) })
+        : new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95, metalness: 0 });
+      o = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 32), mat);
+      if (b.id === 'ambar') {
+        this.plume = new THREE.Mesh(new THREE.ConeGeometry(0.55, 1.1, 24, 1, true), new THREE.MeshBasicMaterial({ color: 0xbfe6ff, transparent: true, opacity: 0.0, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }));
+        this.plume.position.set(0, 0, -1.45); this.plume.rotation.x = -Math.PI / 2;
+        o.add(this.plume);
+      }
+    }
+    o.name = b.id;
+    this.scene.add(o);
+    this.bodies.set(b.id, o);
+    return o;
+  }
+
+  render(sim: Simulation, dtReal: number) {
+    this.buildStars(sim);
+    const s = sim.ship;
+    const inTransit = s.systemId === 'transito';
+    // cámara: cabina (mirando +X de la nave) o externa
+    const fwd = qRotate(s.q, v3(1, 0, 0)), up = qRotate(s.q, v3(0, 0, 1));
+    const shipQ = new THREE.Quaternion(s.q.x, s.q.y, s.q.z, s.q.w);
+    this.shipMesh.quaternion.copy(shipQ);
+    this.shipMesh.visible = this.external;
+    if (this.external) {
+      const cy = Math.cos(this.extYaw), sy = Math.sin(this.extYaw), cp = Math.cos(this.extPitch), sp = Math.sin(this.extPitch);
+      const offLocal = v3(cp * cy * this.extDist, cp * sy * this.extDist, sp * this.extDist);
+      const off = qRotate(s.q, offLocal);
+      this.camera.position.set(off.x, off.y, off.z);
+      this.camera.up.set(up.x, up.y, up.z);
+      this.camera.lookAt(0, 0, 0);
+    } else {
+      const nose = qRotate(s.q, v3(SHIP.length / 2 - 2, 0, 1.5));
+      this.camera.position.set(nose.x, nose.y, nose.z);
+      this.camera.up.set(up.x, up.y, up.z);
+      this.camera.lookAt(nose.x + fwd.x * 100, nose.y + fwd.y * 100, nose.z + fwd.z * 100);
+    }
+    if (Math.abs(this.camera.fov - this.fovDeg) > 0.01) { this.camera.fov = this.fovDeg; this.camera.updateProjectionMatrix(); }
+    // llama y RCS
+    const act = sim.lastAct;
+    const thr = act ? act.thrustMain / SHIP.main.thrust : 0;
+    this.flame.visible = thr > 0.001;
+    this.flame.scale.set(1, 0.4 + thr * (0.8 + Math.random() * 0.2), 1);
+    (this.rcsPuffs.material as THREE.PointsMaterial).opacity = act && (act.mdotRcs > 1e-4) ? 0.8 : 0;
+
+    for (const o of this.bodies.values()) o.visible = false;
+    this.starGlow.visible = false;
+    if (inTransit) {
+      // dentro de la burbuja: el cielo se ve distorsionado (ficción del motor)
+      if (this.stars) { this.stars.visible = true; this.stars.rotation.z += dtReal * 0.02; }
+      this.renderer.setClearColor(0x05030c);
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
+    if (this.stars) this.stars.rotation.set(0, 0, 0);
+    this.renderer.setClearColor(0x000000);
+    const sys = sim.u.sys(s.systemId);
+    const t = sim.t;
+    const starPos = sys.posOf(sys.star.id, t);
+    const toStar = sub(starPos, s.r);
+    const dStar = len(toStar);
+    const sd = norm(toStar);
+    this.sunLight.position.set(sd.x * 1e6, sd.y * 1e6, sd.z * 1e6);
+    const lumFactor = Math.min(3, Math.max(0.15, ((sys.star.lum ?? 3.8e26) / (4 * Math.PI * dStar * dStar)) / 400));
+    this.sunLight.intensity = 1.2 + lumFactor;
+    this.sunLight.color.setRGB(...blackbodyRGB(sys.star.teff ?? 5000));
+    const vpH = this.renderer.domElement.height || 800;
+    const pxPerRad = vpH / (this.fovDeg * Math.PI / 180);
+    for (const b of sys.order) {
+      const ret = retardedState(sys, b.id, s.r, t);
+      const rel = sub(ret.r, s.r);
+      const d = len(rel);
+      const angPx = (2 * b.radius / d) * pxPerRad;
+      let visible = false;
+      if (b.kind === 'star') visible = true;
+      else if (b.kind === 'station' || b.kind === 'probe') visible = d < 60e3 && reflectedFlux(sys, b, ret.r, s.r, ret.tEmit) > 0;
+      else visible = angPx > 0.6 || appMag(reflectedFlux(sys, b, ret.r, s.r, ret.tEmit)) < 6.5;
+      if (!visible) continue;
+      const o = this.bodyMesh(b);
+      o.visible = true;
+      o.position.copy(this.toScene(rel));
+      const k = this.sizeScale(d);
+      if (b.kind === 'station' || b.kind === 'probe') o.scale.setScalar(Math.max(1, k));
+      else o.scale.setScalar(Math.max(b.radius * k, (d * k) * 0.0015 / pxPerRad * 2));
+      if (b.kind !== 'star' && b.kind !== 'station' && b.kind !== 'probe') {
+        // marea: rotación sincrónica aproximada (cara hacia el padre)
+        if (b.parent) { const pp = sys.posOf(b.parent, ret.tEmit); const dirP = norm(sub(pp, ret.r)); o.lookAt(o.position.x + dirP.x, o.position.y + dirP.y, o.position.z + dirP.z); o.rotateX(Math.PI / 2); }
+      }
+      if (b.kind === 'station') { const ax = sim.portAxis(t); o.lookAt(o.position.x + ax.x, o.position.y + ax.y, o.position.z + ax.z); }
+      if (b.id === 'ambar' && this.plume) {
+        const phase = Math.acos(Math.max(-1, Math.min(1, (sd.x * -rel.x + sd.y * -rel.y + sd.z * -rel.z) / d)));
+        // dispersión frontal: la pluma brilla a contraluz
+        (this.plume.material as THREE.MeshBasicMaterial).opacity = Math.max(0, (Math.cos(Math.PI - phase) - 0.3)) * 0.5;
+      }
+      if (b.kind === 'star') {
+        this.starGlow.visible = true;
+        this.starGlow.position.copy(o.position);
+        const gl = o.scale.x * 9 + (d * k) * 0.02;
+        this.starGlow.scale.set(gl, gl, 1);
+        (this.starGlow.material as THREE.SpriteMaterial).color.setRGB(...blackbodyRGB(b.teff ?? 5000));
+      }
+    }
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  /** Proyección de una dirección inercial a la pantalla (para el HUD). null si está detrás. */
+  project(dir: Vec3, w: number, h: number): { x: number; y: number } | null {
+    const p = new THREE.Vector3(dir.x * 1e5, dir.y * 1e5, dir.z * 1e5).add(this.camera.position);
+    const v = p.project(this.camera);
+    if (v.z > 1 || v.z < -1) return null;
+    const camDir = new THREE.Vector3();
+    this.camera.getWorldDirection(camDir);
+    if (camDir.dot(new THREE.Vector3(dir.x, dir.y, dir.z)) <= 0) return null;
+    return { x: (v.x * 0.5 + 0.5) * w, y: (-v.y * 0.5 + 0.5) * h };
+  }
+  pxPerRad(h: number) { return h / (this.fovDeg * Math.PI / 180); }
+}
+
+// ── Modelos ──────────────────────────────────────────────────────────────────────
+function buildShip(): THREE.Group {
+  const g = new THREE.Group();
+  const hullMat = new THREE.MeshStandardMaterial({ color: 0xc8ccd2, roughness: 0.6, metalness: 0.4 });
+  const darkMat = new THREE.MeshStandardMaterial({ color: 0x40464f, roughness: 0.8, metalness: 0.3 });
+  const radMat = new THREE.MeshStandardMaterial({ color: 0xdedfe2, roughness: 0.35, metalness: 0.1, side: THREE.DoubleSide });
+  const ringMat = new THREE.MeshStandardMaterial({ color: 0x6b4fd0, emissive: 0x1a0f40, roughness: 0.4, metalness: 0.8 });
+  // cabina adelante (+X), tanque al medio, reactor y tobera atrás
+  const cab = new THREE.Mesh(new THREE.CylinderGeometry(1.6, 2.1, 6, 20), hullMat); cab.rotation.z = -Math.PI / 2; cab.position.x = 12; g.add(cab);
+  const nose = new THREE.Mesh(new THREE.SphereGeometry(1.6, 20, 12, 0, Math.PI * 2, 0, Math.PI / 2), hullMat); nose.rotation.z = -Math.PI / 2; nose.position.x = 15; g.add(nose);
+  const tank = new THREE.Mesh(new THREE.CylinderGeometry(3.1, 3.1, 13, 24), new THREE.MeshStandardMaterial({ color: 0xe8d9b5, roughness: 0.9 })); tank.rotation.z = -Math.PI / 2; tank.position.x = 1.5; g.add(tank);
+  const truss = new THREE.Mesh(new THREE.BoxGeometry(8, 1.2, 1.2), darkMat); truss.position.x = -9; g.add(truss);
+  const reactor = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.4, 3, 16), darkMat); reactor.rotation.z = -Math.PI / 2; reactor.position.x = -13.5; g.add(reactor);
+  const bell = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 1.5, 2.4, 20, 1, true), new THREE.MeshStandardMaterial({ color: 0x777777, metalness: 0.9, roughness: 0.3, side: THREE.DoubleSide })); bell.rotation.z = -Math.PI / 2; bell.position.x = -16; g.add(bell);
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(5.6, 0.45, 12, 48), ringMat); ring.rotation.y = Math.PI / 2; ring.position.x = 4; g.add(ring);
+  for (const s of [-1, 1]) {
+    const rad = new THREE.Mesh(new THREE.PlaneGeometry(9.5, 5.8), radMat); rad.position.set(-8, s * 7.4, 0); g.add(rad);
+    const rad2 = new THREE.Mesh(new THREE.PlaneGeometry(9.5, 5.8), radMat); rad2.position.set(-8, s * 13.4, 0); g.add(rad2);
+  }
+  const flame = new THREE.Mesh(new THREE.ConeGeometry(1.3, 14, 20, 1, true), new THREE.MeshBasicMaterial({ color: 0x9fc8ff, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false }));
+  flame.name = 'flame'; flame.rotation.z = Math.PI / 2; flame.position.x = -24; g.add(flame);
+  const pg = new THREE.BufferGeometry();
+  const pts: number[] = [];
+  for (const x of [13, -6]) for (const [y, z] of [[2.3, 0], [-2.3, 0], [0, 2.3], [0, -2.3]]) pts.push(x, y, z);
+  pg.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+  const puffs = new THREE.Points(pg, new THREE.PointsMaterial({ color: 0xffffff, size: 2.2, transparent: true, opacity: 0, depthWrite: false }));
+  puffs.name = 'rcs'; g.add(puffs);
+  return g;
+}
+
+function buildStation(): THREE.Group {
+  const g = new THREE.Group();
+  const m = new THREE.MeshStandardMaterial({ color: 0xb8bec8, roughness: 0.55, metalness: 0.5 });
+  const d = new THREE.MeshStandardMaterial({ color: 0x3a4250, roughness: 0.8 });
+  const hub = new THREE.Mesh(new THREE.CylinderGeometry(9, 9, 40, 24), m); hub.rotation.x = Math.PI / 2; g.add(hub);
+  const ringG = new THREE.Mesh(new THREE.TorusGeometry(45, 4, 12, 64), m); g.add(ringG);
+  for (let i = 0; i < 4; i++) { const sp = new THREE.Mesh(new THREE.BoxGeometry(2, 90, 2), d); sp.rotation.z = (i * Math.PI) / 4; g.add(sp); }
+  const port = new THREE.Mesh(new THREE.CylinderGeometry(2.5, 2.5, 20, 16), d); port.rotation.x = Math.PI / 2; port.position.z = 30; g.add(port);
+  const light = new THREE.Mesh(new THREE.SphereGeometry(0.25, 8, 8), new THREE.MeshBasicMaterial({ color: 0x66ff99 })); light.position.z = 40.5; g.add(light);
+  const panels = new THREE.Mesh(new THREE.PlaneGeometry(160, 30), new THREE.MeshStandardMaterial({ color: 0x1b2b55, metalness: 0.6, roughness: 0.4, side: THREE.DoubleSide }));
+  panels.position.z = -30; g.add(panels);
+  // eje +Z del grupo = eje del puerto (se orienta con lookAt)
+  const wrap = new THREE.Group(); wrap.add(g); g.rotation.y = 0;
+  return wrap;
+}
+
+function buildProbe(): THREE.Group {
+  const g = new THREE.Group();
+  const bus = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.6, 1.2), new THREE.MeshStandardMaterial({ color: 0xc9a227, roughness: 0.5, metalness: 0.6 }));
+  const dish = new THREE.Mesh(new THREE.CylinderGeometry(1.8, 0.2, 0.5, 24), new THREE.MeshStandardMaterial({ color: 0xdddddd }));
+  dish.position.z = 1.1; dish.rotation.z = 0.4;
+  const rtg = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, 2.2, 10), new THREE.MeshStandardMaterial({ color: 0x555555, emissive: 0x220800 }));
+  rtg.position.set(1.8, 0, 0); rtg.rotation.z = Math.PI / 2;
+  g.add(bus, dish, rtg);
+  return g;
+}
+
+function glowTexture(): THREE.Texture {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const x = c.getContext('2d')!;
+  const gr = x.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.08, 'rgba(255,255,255,0.8)');
+  gr.addColorStop(0.25, 'rgba(255,255,255,0.18)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+  x.fillStyle = gr; x.fillRect(0, 0, 128, 128);
+  return new THREE.CanvasTexture(c);
+}
+
+function planetTexture(b: BodyDef): THREE.Texture {
+  const W = 512, H = 256;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d')!;
+  const rng = new Rng(hashSeed(b.id));
+  const img = x.createImageData(W, H);
+  const gas = b.mass > 5e25;
+  const icy = b.surface.composition.some(s => s.includes('hielo'));
+  const base: [number, number, number] = gas ? [200, 178, 140] : icy ? [215, 222, 230] : b.surface.albedo < 0.2 ? [90, 80, 72] : [170, 120, 90];
+  if (b.id === 'cierzo') base.splice(0, 3, 190, 196, 205);
+  const noise = makeNoise(rng);
+  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+    const lat = (j / H - 0.5) * Math.PI, lon = (i / W) * Math.PI * 2;
+    const px = Math.cos(lat) * Math.cos(lon), py = Math.cos(lat) * Math.sin(lon), pz = Math.sin(lat);
+    let v: number;
+    if (gas) v = 0.75 + 0.18 * Math.sin(lat * 14 + noise(px * 2, py * 2, pz * 6) * 2.5) + 0.07 * noise(px * 8, py * 8, pz * 20);
+    else v = 0.7 + 0.25 * noise(px * 3, py * 3, pz * 3) + 0.12 * noise(px * 12, py * 12, pz * 12);
+    if (b.id === 'ambar' && lat > 1.05) v = 0.95 - 0.25 * Math.abs(Math.sin(lon * 4 + lat * 9)); // fracturas polares (polo sur en +lat de la textura)
+    const k = (j * W + i) * 4;
+    img.data[k] = Math.min(255, base[0] * v); img.data[k + 1] = Math.min(255, base[1] * v); img.data[k + 2] = Math.min(255, base[2] * v); img.data[k + 3] = 255;
+  }
+  x.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+function makeNoise(rng: Rng) {
+  const g: number[] = []; for (let i = 0; i < 512; i++) g.push(rng.next() * 2 - 1);
+  const h = (x: number, y: number, z: number) => g[((Math.floor(x) * 73856093) ^ (Math.floor(y) * 19349663) ^ (Math.floor(z) * 83492791)) & 511];
+  return (x: number, y: number, z: number) => {
+    const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);
+    const xf = x - xi, yf = y - yi, zf = z - zi;
+    const s = (t: number) => t * t * (3 - 2 * t);
+    const u = s(xf), v = s(yf), w = s(zf);
+    const L = (a: number, b: number, t: number) => a + (b - a) * t;
+    return L(L(L(h(xi, yi, zi), h(xi + 1, yi, zi), u), L(h(xi, yi + 1, zi), h(xi + 1, yi + 1, zi), u), v),
+      L(L(h(xi, yi, zi + 1), h(xi + 1, yi, zi + 1), u), L(h(xi, yi + 1, zi + 1), h(xi + 1, yi + 1, zi + 1), u), v), w);
+  };
+}
+
+export { add, scale };

@@ -1,0 +1,269 @@
+# Star - Explorer — Documento de diseño
+
+> Versión 0.1 · Primera experiencia jugable: *Expedición Golondrina* (HR 7703 → GJ 784 → HR 7703)
+
+---
+
+## 1. La propuesta en un párrafo
+
+**Star - Explorer** es un simulador de exploración espacial para un jugador en el que pilotás la *Golondrina*, una nave científica pequeña con motor de pliegue hiperlumínico, desde una estación de frontera hacia estrellas reales del vecindario solar. Tu nave es observatorio, laboratorio y refugio: la volás en seis grados de libertad con física newtoniana, administrás energía, propulsante y calor, y usás instrumentos con límites reales para entender lugares que nadie vio de cerca. La gran licencia es que podés viajar más rápido que la luz, pero la información no: todo lo que sabés de tu destino es luz vieja, catálogos inciertos y el último mensaje de una sonda que hace años dejó de hablar. Llegar, mirar, corregir el modelo, decidir y volver —con datos que sólo vos podés traer— es el juego.
+
+## 2. Las tres mecánicas distintivas
+
+1. **Navegar con información vieja.** El mapa distingue lo *observado*, lo *inferido* y lo *desconocido*, y muestra la antigüedad de cada dato (luz de hace 3,2 años, mensaje de hace 3,2 años, medición de hace 40 minutos). Las predicciones tienen elipses de incertidumbre que crecen con el tiempo. Llegar a un sistema es observar, construir un modelo, elegir una aproximación y actualizarla.
+2. **El pliegue isopotencial.** El motor sólo conecta puntos de igual potencial gravitatorio y conserva la velocidad relativa al cuerpo de referencia. La “altura” en el pozo gravitatorio es la moneda de la navegación interestelar: dónde y cómo te movés antes de saltar define dónde y cómo llegás. La distancia a la que salís de una estrella *mide* su masa.
+3. **La nave como sistema térmico-energético.** Energía (J), potencia (W) y propulsante (kg) son recursos distintos; todo watt consumido termina como calor que los radiadores deben rechazar. Una avería tiene causa física y consecuencias en cadena que el jugador puede diagnosticar y explicar.
+
+---
+
+## 3. El contrato científico
+
+Cada sistema del juego declara en qué categoría vive. La interfaz respeta esta separación (las etiquetas *catálogo*, *generado* y *ficción* aparecen en los paneles de datos).
+
+### 3.1 Física establecida (se simula tal cual, dentro de su modelo)
+
+| Fenómeno | Implementación |
+|---|---|
+| Inercia, 6 grados de libertad | Traslación y rotación independientes; cuerpo rígido con tensor de inercia diagonal, ecuaciones de Euler, cuaterniones. |
+| Gravitación newtoniana | La nave siente la suma de todos los cuerpos del sistema (estrella, planetas, lunas). |
+| Masa variable | `ṁ = −F/(Isp·g₀)` por cada propulsor; el centro de masa se asume fijo. Tsiolkovsky se cumple por construcción (test). |
+| Límites de empuje | Motor principal 60 kN, RCS 16 × 450 N, ruedas de reacción con saturación de momento angular. |
+| Balance energético | Bus eléctrico: reactor (potencia) + batería y acumulador (energía). Cada carga consume potencia; toda potencia eléctrica termina como calor. |
+| Disipación térmica | Radiadores Stefan-Boltzmann `Q = εσA(T⁴ − T_amb⁴)` menos absorción solar según orientación e iluminación (eclipses incluidos). |
+| Propagación de señales | Toda observación usa tiempo de luz (posición retardada iterada). Las balizas emiten a c. |
+| Radiación | Dosis por fondo galáctico, eventos estelares y cinturones planetarios, con blindaje por compartimento. |
+| Incertidumbre instrumental | Cada medición tiene ruido gaussiano según sensibilidad, resolución y tiempo de integración (`σ ∝ 1/√t`). |
+| Relatividad ordinaria | Dilatación cinemática y gravitatoria del reloj de a bordo, aberración. Se calculan y se muestran: a < 100 km/s son ≪ 1 s por mes. |
+
+### 3.2 Aproximaciones necesarias (declaradas)
+
+| Aproximación | Por qué conserva las decisiones |
+|---|---|
+| Planetas y lunas sobre órbitas keplerianas fijas (cónicas anidadas) | Las efemérides no derivan numéricamente; la nave sí se integra con N cuerpos. Las decisiones de encuentro dependen de la nave, no de perturbaciones seculares de los planetas. |
+| Integrador Dormand-Prince 5(4) adaptativo para la nave; pasos fijos cortos durante empuje | Deriva energética verificada < 10⁻⁷ por órbita en crucero. |
+| Potencial galáctico como término lineal local (`g ≈ 2·10⁻¹⁰ m/s²` hacia el centro) | Afecta la nivelación isopotencial entre estrellas con la magnitud correcta. |
+| Estrella fija en el origen del sistema (sin bamboleo baricéntrico) | El bamboleo sólo importa para la detección remota por velocidad radial, que el juego trata como dato previo. |
+| Térmico de parámetros concentrados (4 nodos: reactor/primario, anillo, cabina/aviónica, radiadores) | Reproduce constantes de tiempo y límites de rechazo, que son lo que obliga a decidir. |
+| Modelo de navegación: filtro de Kalman extendido sobre el vector de estado de cada cuerpo (dirección, distancia y Doppler), con reinicialización cuando la incertidumbre supera la órbita | Produce predicciones e incertidumbres coherentes sin ajuste orbital completo. |
+| Posición propia y navegación relativa: la estimación propia se modela como verdad + error (estimador simulado, estadísticamente equivalente). Tras medir un planeta con radar, la geometría nave–planeta se considera conocida (cámara de navegación de gran campo) durante 3 días y las lunas se miden con astrometría diferencial | Cerca de un planeta lo que decide es la posición relativa, no la absoluta. |
+| Asistente de encuentro: Lambert de una revolución sobre el modelo kepleriano alrededor del cuerpo padre del objetivo (barrido de instante y tiempo de vuelo, mínimo Δv con penalización por duración); las balizas de Umbral transmiten su efeméride en cada fijación | Ignora la marea de la estrella y los demás cuerpos: falla por kilómetros en vuelos de horas, y eso es justamente lo que obliga a corregir de cerca, como en un encuentro real. |
+| Masa de un planeta por radiociencia (seguimiento ≥ 6 h): estimador simulado con σ = 0,3 % | Reemplaza un ajuste dinámico completo con el mismo resultado observable. |
+| Cinturones de radiación de un gigante tipo Saturno: ~4 mSv/h a 300 000 km, ∝ r⁻³ | Hace del periastro bajo una decisión con costo, sin volverlo letal. |
+| Relación espectro → masa, radio y luminosidad por tabla de secuencia principal, ±10 % | Es lo que un catálogo permite saber a distancia; la masa verdadera se descubre al llegar. |
+| Posiciones estelares reconstruidas del mapa de Imperial por proyección inversa | Conserva la geometría del vecindario con incertidumbre declarada (campo `sp` del catálogo). |
+| Tiempo acelerado con sub-pasos y detección de eventos | El simulador nunca atraviesa un evento detectable por la nave. |
+
+### 3.3 Postulados ficticios (la única gran licencia y sus reglas)
+
+* Existe el **motor de pliegue**: un campo que desplaza una región de espacio con la nave adentro a velocidad efectiva mayor que c. **No es una consecuencia demostrada de la relatividad general**: las métricas tipo Alcubierre requieren densidades de energía negativas que no sabemos producir y, probablemente, no existen en cantidades útiles. Sus materiales, su funcionamiento interno y todas sus reglas (sección 5) son invención del juego.
+* Existe un **Marco de Tránsito** preferente para los pliegues. Esto rompe la invariancia de Lorentz para este fenómeno; es un postulado para evitar paradojas, no una solución física.
+* El **sensor de tensión del campo** y el **acumulador de campo** son parte de esa ficción.
+* Los **sistemas planetarios** de HR 7703 y GJ 784 son *generados* por el juego: el catálogo no registra planetas confirmados en esas estrellas. Las estrellas, sus tipos espectrales y posiciones provienen del catálogo (SIMBAD / NASA Exoplanet Archive vía Imperial).
+
+Fuera de esas licencias, todo lo demás respeta la sección 3.1.
+
+---
+
+## 4. Viajar más rápido que la información
+
+### 4.1 La regla
+
+La nave cruza distancias interestelares más rápido que la luz; sus sensores convencionales no. Toda observación de un objeto a distancia *d* muestra su estado de hace *d/c*. Cada dato del modelo de navegación guarda **cuándo se emitió**, **cuándo se recibió**, **con qué instrumento** y **qué incertidumbre** tiene.
+
+### 4.2 Lo que muestra el mapa
+
+| Categoría | Representación | Ejemplo |
+|---|---|---|
+| Observado | Objeto con elipse 1σ/3σ propagada; antigüedad del último dato | Gigante GJ 784 b tras 3 astrometrías: ±1 200 km, dato de hace 11 min |
+| Inferido | Región probable (banda orbital con arco de fase) | El mismo gigante antes de llegar: “período 168 ± 4 d, inclinación desconocida, fase de hace 3,2 años” |
+| Desconocido | Nada. A lo sumo, “región no relevada” sombreada | Lunas no detectadas, toros de polvo |
+
+### 4.3 Consecuencias de diseño
+
+* **Expediciones.** Un salto largo hacia una región con datos viejos es una apuesta. La estrategia segura —salir lejos de los peligros inferidos, observar con luz fresca (minutos de antigüedad en vez de años) y después hacer un salto corto y preciso— cuesta energía, tiempo y calor extra.
+* **Rescates.** Cuando llega el pedido de auxilio de alguien a 3 ly, el pedido ya tiene 3 años. Rescatar es predecir dónde estará la nave o sonda ahora a partir de su último estado conocido, con incertidumbre que creció durante todo ese tiempo. La *Petrel* es el primer caso.
+* **Cartografía.** Una ruta conocida vale porque su información es reciente y verificada. Cada expedición que vuelve con efemérides precisas convierte un destino en un **corredor**: menos dispersión de salida, salidas más cercanas a los objetivos.
+* **Comunicaciones.** Las balizas transmiten a c. Para llevar información entre estrellas más rápido que la luz alguien tiene que transportarla en un motor de pliegue: una nave o una futura cápsula-correo. La estación no se entera de tu éxito —ni de tu accidente— hasta que vos volvés o la luz llega. Pedir ayuda desde otra estrella es, en la práctica, imposible: la ayuda solo existe donde alguien puede verte a tiempo.
+
+---
+
+## 5. El motor de pliegue: reglas exactas
+
+Todas las reglas de esta sección son **postulados ficticios**. Los números son los de la *Golondrina*.
+
+| # | Regla | Valor |
+|---|---|---|
+| R1 | **Marco de Tránsito (MT).** Los pliegues ocurren en el marco de reposo del Estándar Local de Reposo galáctico. Toda llegada ocurre después de su partida en tiempo MT: `t_lleg = t_part + t_formación + D / v_ef`. Como el orden MT es global y todo pliegue lo respeta, no existen trayectorias que regresen al propio pasado. Las señales sólo viajan a c o dentro de naves. | — |
+| R2 | **Tiempo a bordo.** Dentro de la burbuja el reloj avanza igual que el tiempo MT. **No se aplican las fórmulas relativistas de un objeto ordinario a `v_ef`.** | — |
+| R3 | **Condiciones de formación.** (a) gradiente de marea local `τ = Σ 2GMᵢ/rᵢ³ < τ_max`; (b) motor principal apagado y `‖ω‖ < 0,1 °/s` durante toda la formación; (c) acumulador ≥ energía de formación; (d) anillo bajo su temperatura de formación; (e) solución de salida válida a distancia ≤ `D_max`. | `τ_max = 10⁻¹⁰ s⁻²` (≈ 0,09 UA de una estrella solar, 200 000 km de la Tierra, 1,4 M km de Júpiter); formación 90 s; `E_form = 4 GJ`; anillo < 420 K; `D_max = 12 ly` |
+| R4 | **Isopotencial.** El campo sólo conecta puntos de igual potencial gravitatorio Φ (estrella + planetas + lunas + término galáctico). Se admite un desajuste `|ΔΦ| ≤ ΔΦ_max` que se nivela en el lugar: subir cuesta `m·ΔΦ` del acumulador; bajar descarga `m·|ΔΦ|` como calor en el anillo. Si el desajuste real supera la tolerancia (modelo erróneo), la salida **se desliza a lo largo del gradiente** hasta el nivel exacto (*deriva isopotencial*), sin costo de nivelación. | `ΔΦ_max = 2·10⁴ J/kg` (≈ 1,4 GJ para 70 t) |
+| R5 | **Correspondencia de estados.** La velocidad relativa al cuerpo de referencia de salida es igual, como vector en la orientación MT, a la velocidad relativa al cuerpo de referencia de entrada. El cuerpo de referencia es el menor cuerpo cuya esfera de influencia de Laplace contiene el punto. Orientación y rotación de la nave se conservan. | — |
+| R6 | **Energía, potencia y calor.** Formación: `E_form` del acumulador, 15 % como calor inmediato en el anillo. Sostén: `P = P_ref·(v_ef / v_ref)²` desde el bus (reactor y acumulador); el 100 % vuelve como calor que el intercambiador del anillo vuelca al circuito primario, por eso la capacidad de los radiadores limita `v_ef`. El anillo, además, se enfría radiando por su propia superficie (≈ 100 m²). Colapso planificado: 0,4 GJ de calor. Colapso forzado: 1,6 GJ de calor y daño al anillo. | `P_ref = 250 kW`, `v_ref = 400 c`, `50 c ≤ v_ef ≤ 2 000 c` |
+| R7 | **Precisión.** Dispersión de salida `σ = k·D·(v_ef / v_ref)^1,5`, más el error del modelo (posición de los cuerpos y su potencial). | `k = 2·10⁻⁸` → 3,2 ly a 400 c: σ ≈ 610 000 km; salto de 0,1 UA: ≈ 300 m |
+| R8 | **Sin maniobras dentro de la burbuja.** La trayectoria es recta en el MT. En el último 15 % del tramo el **sensor de tensión** percibe Φ y τ del entorno de salida y permite: continuar, tomar la **salida alternativa** preprogramada (+0,5 GJ) o **abortar**. | — |
+| R9 | **Aborto.** Invierte el campo y sale en la superficie isopotencial de partida, con dispersión nueva. Cuesta otra `E_form`: por eso se reserva energía. | — |
+| R10 | **Colapso forzado.** Si se agota el acumulador o el anillo supera 600 K, la burbuja colapsa sobre el extremo isopotencial más cercano del tramo con dispersión ×20, 1,6 GJ de calor y daño al anillo. Si la salida real cae dentro de una zona de marea (`τ > τ_max`), colapsa en la frontera de esa zona con las mismas consecuencias. | — |
+| R11 | **Ciclo entre tramos.** Formar requiere anillo < 420 K y acumulador recargado (≤ 450 kW de carga). | 10 GJ de capacidad |
+| R12 | **Masa.** `E_form` depende del volumen de la burbuja, no de la masa; la nivelación sí escala con la masa. | — |
+
+### 5.1 Por qué no hay energía ni propulsante gratis
+
+Sea `ε = ½|v_rel|² + Φ` la energía mecánica específica medida en el marco del cuerpo de referencia. R4 conserva Φ (salvo la nivelación, que se paga o se disipa) y R5 conserva `|v_rel|`; entonces **todo pliegue conserva ε**. Entre pliegues, la nave obedece mecánica ordinaria, que también conserva ε en cada marco salvo asistencias gravitatorias reales. Ningún pliegue devuelve energía al acumulador y cada uno consume `E_form + ∫P dt > 0`. Por lo tanto, ningún ciclo de activaciones puede producir energía mecánica neta ni ahorrar propulsante más allá de lo que permitiría la mecánica real; lo único que el motor “regala” es cambiar de marco de referencia —su razón de ser— y eso tiene costo. El test `warp.test.ts` recorre ciclos aleatorios y verifica que ε se conserva y que el acumulador sólo baja.
+
+El caso clásico de abuso —caer hasta el periastro y saltar hacia afuera conservando la velocidad— queda bloqueado: al salir más arriba en el pozo hay que pagar la diferencia de Φ (imposible con 10 GJ para diferencias grandes), y R3 prohíbe formar el campo cerca de los cuerpos donde las velocidades son altas.
+
+### 5.2 Consecuencias jugables
+
+* Desde una órbita circular se llega a otra estrella con la misma rapidez, y como en un punto isopotencial la velocidad circular es la misma (`v_c² = GM/r = |Φ|`), **si la dirección es tangente llegás en órbita circular**. Como la dirección se conserva, elegir *cuándo* saltar en tu órbita define el plano y el sentido de tu órbita de llegada.
+* Salir desde el apoastro, donde te movés lento respecto de tu cuerpo de referencia, te hace llegar lento.
+* Si el modelo sobreestima la masa de la estrella destino, salís más adentro de lo planeado. El radio real de salida, con Φ conocido, da `M = |Φ|·r/G`: **el tránsito es un instrumento**.
+* Volver a casa exige volver al *nivel* de la estación. Si te quedaste más abajo en un pozo (por falta de propulsante), llegás más cerca de tu estrella que la estación y tenés que pedir que te busquen.
+
+### 5.3 Decisiones del viaje
+
+* **Pocos tramos largos o tramos de reconocimiento:** directo al gigante con datos de hace 3 años, o salida segura lejos de él, observación y salto corto.
+* **Reserva para una salida alternativa:** 4 GJ más en el acumulador habilitan abortar.
+* **Velocidad efectiva vs. precisión y calor:** más rápido = menos tiempo de soporte vital, más dispersión y más calor; con un radiador dañado, el límite térmico baja `v_ef`.
+* **Cuándo interrumpir:** el sensor de tensión compara el potencial que percibe con el modelado; una discrepancia grande significa que el modelo está mal.
+
+---
+
+## 6. La nave: *Golondrina* (ECV-7)
+
+| Sistema | Especificación | Interacciones |
+|---|---|---|
+| Masa | 42 t en seco (anillo 9 t) + 30 t LH₂ + 0,6 t hidracina | Δv total ≈ 4,8 km/s |
+| Propulsión principal | Cohete térmico nuclear bimodal, 60 kN, Isp 900 s | Durante el empuje, el reactor entrega menos potencia eléctrica; calor de decaimiento posterior al circuito primario |
+| Control de actitud | 4 giróscopos de control de momento (800 N·m, 25 000 N·m·s) + 16 RCS de hidracina (450 N, Isp 220 s) | Los asistentes giran con los CMG (≈0,46 °/s, sin propulsante); el RCS traslada y desatura. Girar 70 t sólo con RCS costaría 10–18 kg de hidracina por maniobra |
+| Energía | Reactor en modo potencia 600 kWe (eficiencia 25 %); batería 1,5 GJ; acumulador de campo 10 GJ | Potencia ≠ energía: el reactor limita lo sostenible y las baterías permiten picos |
+| Térmico | Circuito primario (reactor + anillo), circuito de cabina, 2 alas de radiadores de 55 m² (ε 0,88) | Radiadores iluminados rechazan menos; el eclipse enfría |
+| Soporte vital | 15 kW; reserva de O₂ y agua; refugio blindado contra tormentas | Dosis acumulada del piloto |
+| Sensores | Ver sección 7 | Cada uno con potencia, calentamiento y tiempo de integración |
+| Comunicaciones | Antena de alta ganancia 10 kW; recepción de balizas | Sólo a velocidad de la luz |
+| Computadora de navegación | Filtro de Kalman, predictor, planificador de maniobras y de pliegues | Sólo usa datos medidos |
+| Sondas | 2 sondas de muestreo, 1 dron de servicio | El dron repara y captura |
+| Compartimentos | Cabina, laboratorio, bodega, sala de máquinas, anillo | Componentes con salud 0–100 % y causas de falla |
+
+### 6.1 Averías con causa física
+
+| Causa | Síntoma | Consecuencia | Recuperación |
+|---|---|---|---|
+| Impacto de polvo en un radiador | Caída de presión de un lazo, temperatura del primario en alza | Menos rechazo térmico: hay que limitar reactor, instrumentos y `v_ef` | Aislar el lazo; reparar con el dron (tiempo + dosis); operar en eclipse |
+| Saturación de ruedas | Actitud que deriva | Pérdida de puntería durante observaciones | Descarga con RCS (hidracina) |
+| Sobretemperatura del anillo | Formación bloqueada | Esperar, enfriar, bajar `v_ef` | Orientar radiadores a la sombra, reducir cargas |
+| Evento de partículas | Dosis alta, errores en electrónica | Ruido en instrumentos, reinicios | Refugio, esperar, re-medir |
+| Colapso forzado | Anillo dañado | Más calor por formación | Reparación parcial en estación |
+
+---
+
+## 7. Instrumentos
+
+| Instrumento | Mide | Alcance / límites | Potencia | Tiempo |
+|---|---|---|---|---|
+| Cámara óptica (0,5 m) | Dirección, brillo, fase | Campo de adquisición 2°; resolución 1,2 µrad; magnitud límite 18 + 1,25·log₁₀(t/60 s) | 0,4 kW | 10 s – 1 h |
+| Infrarrojo térmico (3–25 µm) | Temperatura de brillo, flujo térmico | Campo 1°; resolución 24 µrad; requiere enfriar 20 min | 2 kW | 30 s – 1 h |
+| Espectrómetro | Composición (absorción/emisión) | Necesita SNR alta; ideal en ocultaciones | 1,2 kW | 5 min – 2 h |
+| Radar | Distancia y velocidad radial | ∝ (P·σ)^¼: 1 m² a ~50 000 km; una luna a ~10 M km | 25 kW | 1 – 60 s |
+| Lidar | Distancia y actitud del blanco | ≤ 500 km, cm de precisión | 3 kW | continuo |
+| Magnetómetro | Campo local in situ | Sólo donde está la nave | 0,1 kW | continuo |
+| Detector de partículas | Polvo, iones, radiación in situ | Sólo donde está la nave; sonificado | 0,3 kW | continuo |
+| Sonda de muestreo | Composición in situ de una pluma | Un solo uso | — | horas |
+| Sensor de tensión (ficción) | Φ y τ del entorno de salida | Último 15 % del tramo | — | — |
+
+Los instrumentos ópticos están fijos al casco: **para observar hay que apuntar la nave**. Pilotar es parte de la ciencia.
+
+Modos de observación: *medir* (una integración), *barrido* (mosaico sobre la región de incertidumbre; para una luna se centra en su planeta) y *seguimiento* (cámara + radar cada 20 min). Determinar una órbita exige observar ≥ 30 % de ella; pesar un planeta exige seguirlo con radar ≥ 6 h desde dentro de su esfera de influencia (radiociencia).
+
+**Física emergente verificada al jugar:** un barrido puede no encontrar a Ámbar porque está eclipsado por Cierzo (sólo el infrarrojo lo vería); el informe de la Petrel conserva el plano de las órbitas pero no la fase, perdida tras 3,4 años.
+
+---
+
+## 8. El universo
+
+* **Catálogo real**: 3 369 sistemas del mapa de Imperial (vecindario solar hasta ~460 ly, Híades, Pléyades) con posición 3D reconstruida, tipo espectral, componentes binarias y bandera de exoplanetas confirmados. Cada dato conserva su procedencia.
+* **Sistemas generados**: a partir del tipo espectral (masa, luminosidad, temperatura), se generan órbitas con espaciado aproximadamente geométrico, estabilidad aproximada por separación en radios de Hill mutuos, temperatura de equilibrio `T = T★·√(R★/2a)·(1−A)^¼`, densidad según tipo (rocoso/helado/gaseoso) y atmósferas según escape térmico. Todo lo generado lleva la etiqueta *generado*.
+* **Escalas**: unidades SI internas; el mapa usa escalas logarítmicas declaradas y reglas de distancia.
+* **Rarezas**: los fenómenos extremos (estrellas variables, enanas blancas, planetas errantes) conservan su frecuencia y consecuencias.
+
+---
+
+## 9. La primera misión: *Expedición Golondrina*
+
+**Contexto.** Hace tres años y dos meses la sonda automática *Petrel* llegó a GJ 784, una enana roja a 3,2 ly de la estación Umbral. Su último mensaje, que llegó hace dos meses a velocidad luz, describía un gigante gaseoso, dos lunas y “calor inexplicable” en una de ellas. Después, silencio. La *Golondrina* es la primera nave tripulada en ir.
+
+| Paso | Qué hace el jugador | Qué aprende |
+|---|---|---|
+| 1. Preparar y desacoplar | Lista de chequeo (reactor, radiadores, alineación), desacople con RCS, alejarse 200 m | La masa, traslación vs. rotación, referencias de velocidad |
+| 2. Maniobra convencional | Elevar el apoastro sobre Ceniza para salir de la zona de marea (τ) | Nodos de maniobra, prógrado, combustible, por qué no se puede saltar desde cualquier lado |
+| 3. Planificar el tránsito | Mapa galáctico, datos viejos, nivel isopotencial, estrategia de salida, `v_ef`, reserva | La regla del pliegue, la antigüedad de los datos |
+| 4. Llegar con información incompleta | Salida: la deriva radial revela la masa real de GJ 784 | Que el modelo estaba mal y por cuánto |
+| 5. Observar y corregir | Fijar posición; detectar el gigante y las lunas; rastrear la firma IR de la *Petrel* | Observado vs. inferido; la elipse que se achica |
+| 6. Investigar | Salto corto al gigante, inserción en órbita de trabajo, IR durante el eclipse, ocultación espectral, cruce del toro | Formular y descartar hipótesis |
+| 7. Complicación | El toro de polvo daña un radiador (según la órbita elegida): menos rechazo térmico, `v_ef` limitada | Diagnóstico y decisión: reparar, enfriar en sombra o volver despacio |
+| 8. Regresar | Volver al nivel de Umbral, saltar, acoplar con asistente de aproximación, entregar | Que pudiste llegar porque entendiste |
+
+**Rescate (opcional, recomendado):** encontrar la *Petrel* por su RTG todavía tibio, encontrarse en órbita y capturarla con el dron para recuperar tres años de datos que explican por qué calló: el mismo toro de polvo.
+
+**Fracasos recuperables:** abortar el tránsito, volver con datos parciales, abandonar una sonda, o volver por debajo del nivel de la estación y pedir remolque (el pedido viaja a velocidad luz; el remolque llega en horas; el informe lo registra).
+
+### 9.1 Lo que el recorrido completo enseñó (validado jugando)
+
+* Después del salto corto, la nave cae hacia Cierzo: hay ~1,5 días antes de cruzar el límite de marea (≈ 960 000 km). Quien se queda investigando queda atrapado: no puede saltar y va camino a impactar. Salir cuesta ≈ 2,3 km/s de los ≈ 4,2 disponibles. Es la complicación natural de la misión, derivada de una decisión del jugador.
+* Como el pliegue conserva nivel y velocidad relativa, quien regresa desde lo hondo del pozo de Cierzo llega a casa "más abajo y más rápido" que la estación: no puede acoplarse por sus medios y debe pedir remolque. Volver limpio exige saltar desde donde uno se mueve lento y a la altura de la partida (p. ej., cerca del apoastro de la órbita alrededor de Cierzo).
+* **El regreso limpio son dos saltos.** A 3,2 ly la dispersión de salida (`k·D` ≈ ±600 000 km) supera la esfera de influencia de Ceniza (≈ 380 000 km): ningún salto largo cae con seguridad dentro de ella, y fuera de ella la referencia es la estrella, así que la nave aparece casi quieta respecto de HR 7703 mientras Ceniza pasa a 28 km/s. Las propias reglas dan la salida: un salto corto (600 000 km → dispersión de metros) hacia la esfera de Ceniza conserva la velocidad respecto de la referencia (R5), y la nave llega casi quieta respecto de Ceniza (~20 m/s). Luego, encuentro de dos encendidos con Umbral (≈ 0,9 km/s, ≈ 7 t LH₂, ~4 días), dos o tres correcciones cortas hasta ~3 km y aproximación con RCS (≈ 150–220 kg de hidracina). Verificado de punta a punta en `tests/return.test.ts` y en un recorrido scriptado.
+* **El nivel de casa respira.** Ceniza tiene e ≈ 0,02: el potencial de la estrella en su vecindad cambia ≈ 0,15 MJ/kg por día. La ventana de salida dentro de su esfera abarca ≈ ±2 MJ/kg según el acimut (hacia la estrella los pozos se suman; del lado opuesto se restan), así que un viaje de días sigue teniendo salida, pero de otro lado del planeta.
+* **Precisión que exige el regreso.** Φ ≈ −8·10⁸ J/kg y el pozo de Ceniza en la ventana vale ~10⁵ J/kg: el GM del sistema propio debe conocerse a ~10⁻⁴ o mejor. Umbral lo conoce a 2·10⁻⁷ (décadas de telemetría); con el ±0,3 % inicial del prototipo, todo salto de regreso caía a 500 000 km.
+* Recorrido de referencia verificado: desacople (12 min), escape de marea (≈ 33 h), tránsito de 3,22 ly (≈ 3 d), medición de la masa real de GJ 784 (−9 %), salto corto a 1,5 M km de Cierzo, radiociencia (Cierzo 0,340 M♃), órbita de Ámbar (a = 239 982 km, e = 0,0115 ± 0,0018 vs. 240 000 km / 0,0115 reales), eclipse, serie térmica, sonda en la pluma: H1 y H2 descartadas, H3 y H4 fuertemente apoyadas.
+
+---
+
+## 10. Arquitectura
+
+```
+src/
+  core/       vectores, cuaterniones, unidades, RNG determinista
+  physics/    Kepler, gravedad/potencial/marea, integradores, cuerpo rígido
+  universe/   VERDAD: catálogo, astrofísica estelar, generador, escenario, efemérides
+  ship/       VERDAD de la nave: propulsión, RCS, energía, térmico, soporte vital, averías, pliegue
+  sensors/    VERDAD → MEDICIÓN (tiempo de luz, ruido, integración)
+  nav/        MODELO: base de conocimiento (EKF), predictor, maniobras, planificador de pliegue
+  science/    hipótesis y evidencia
+  sim/        bucle maestro, aceleración temporal, eventos, guardado
+  mission/    guion de la expedición
+  render/     Three.js (lo que la luz muestra por la ventana)
+  ui/         cabina, paneles, HUD (sólo lee MODELO y telemetría)
+  audio/      sonido sintetizado y sonificaciones
+```
+
+**Regla de separación.** `ui/` y `nav/` nunca importan `universe/` para leer estado verdadero. La ventana (`render/`) muestra lo que la luz física permite ver (magnitud aparente y tamaño angular desde la verdad, con posición retardada): es el ojo del piloto, no información privilegiada; las etiquetas y marcadores salen sólo del modelo.
+
+**Coordenadas.** Galácticas en años luz (float64) para estrellas; por sistema, metros con origen en la estrella y ejes alineados con los galácticos (= orientación MT). El render es relativo a la cámara (se resta en float64 antes de pasar a float32) y comprime distancias lejanas conservando el tamaño angular.
+
+**Tiempo.** Segundos MT desde la época de la campaña (float64). Aceleración hasta ×100 000 con sub-pasos; el empuje limita a ×100; la simulación corta el paso en los eventos detectados por la nave.
+
+## 11. Verificación
+
+| Tema | Test |
+|---|---|
+| Conservación y deriva | Energía y momento angular en 100 órbitas (DOPRI5) |
+| Maniobras | Hohmann numérico vs. analítico; encuentro |
+| Propulsante | Δv integrado vs. Tsiolkovsky |
+| Térmico | Equilibrio radiativo analítico; eclipse |
+| Instrumentos | Tiempo de luz; σ ∝ 1/√t |
+| Pliegue | Invariante ε; ciclos sin ganancia; deriva isopotencial → masa; colapso por marea; primer cruce isopotencial sobre el rayo |
+| Regreso | Salto corto a la esfera de Ceniza con v_rel < 100 m/s (R5); Lambert vs. propagación; aproximación desde 3 km hasta el acople |
+| Aceleración temporal | Mismo resultado a ×1 y ×1000 en crucero; corte en eventos |
+| Guardado | Guardar → cargar → avanzar = avanzar sin guardar |
+
+## 12. Accesibilidad y niveles
+
+* **Asistido** y **Experto** comparten la misma física. Asistido agrega explicaciones contextuales, previsiones, maniobras automatizables y diagnóstico guiado. Experto muestra datos crudos y deja la ejecución en manos del piloto.
+* Toda señal sonora tiene equivalente visual. Las sonificaciones se rotulan como tales.
+* Teclado completo; reasignable en versiones futuras.
+
+## 13. Límites y dependencias reales de esta versión
+
+* Navegador moderno con WebGL; sin servidor.
+* Sin N cuerpos para planetas, sin atmósferas para aerofrenado ni aterrizajes.
+* El modelo de navegación es un EKF por cuerpo, no un ajuste orbital global.
+* La galaxia fuera del vecindario de Imperial no tiene datos estelares individuales.

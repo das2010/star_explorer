@@ -1,0 +1,324 @@
+// MODELO: predicción de trayectorias, maniobras y planificación de pliegues usando SÓLO la base de conocimiento.
+import type { Vec3 } from '../core/vec3.ts';
+import { v3, add, sub, scale, len, norm, cross, dot } from '../core/vec3.ts';
+import type { KnowledgeBase, Track } from './knowledge.ts';
+import { G, LY, G_GALACTIC, C } from '../core/units.ts';
+import { dopri5Integrate } from '../physics/integrators.ts';
+import type { Deriv } from '../physics/integrators.ts';
+import { orbitSummary, propagate } from '../physics/kepler.ts';
+import { lambert } from '../physics/lambert.ts';
+import { WARP } from '../ship/config.ts';
+import { exitSigma, transitTime, holdPower, isoOnRay } from '../ship/warp.ts';
+
+export interface ModelBody { id: string; name: string; mu: number; muSig: number; p: Vec3; v: Vec3; r: number; sigma: number; kind: string }
+
+export interface NavSystemInfo { id: string; galPos: Vec3; name: string }
+
+/** Cuerpos masivos del modelo en t (estrella + pistas con masa estimada). */
+export function modelBodies(kb: KnowledgeBase, sid: string, t: number): ModelBody[] {
+  const out: ModelBody[] = [];
+  for (const tr of kb.tracks.values()) {
+    if (tr.systemId !== sid) continue;
+    let mu = 0, muSig = 0;
+    if (tr.kind === 'star') { const m = kb.starMass.get(sid); if (!m) continue; mu = G * m.v; muSig = G * m.s; }
+    else if (tr.mass && tr.mass.v > 1e18) { mu = G * tr.mass.v; muSig = G * tr.mass.s; }
+    else continue;
+    const p = kb.predict(tr.id, t);
+    if (!p) continue;
+    out.push({ id: tr.id, name: tr.name, mu, muSig, p: p.r, v: p.v, r: tr.radius?.v ?? 1e3, sigma: p.sigma, kind: tr.kind });
+  }
+  return out;
+}
+
+export function modelPhi(kb: KnowledgeBase, sys: NavSystemInfo, x: Vec3, t: number, bodies?: ModelBody[]): number {
+  const bs = bodies ?? modelBodies(kb, sys.id, t);
+  let phi = -G_GALACTIC * (sys.galPos.x * LY + x.x);
+  for (const b of bs) phi -= b.mu / len(sub(x, b.p));
+  return phi;
+}
+
+export function modelTau(bodies: ModelBody[], x: Vec3): number {
+  let tau = 0;
+  for (const b of bodies) { const r = len(sub(x, b.p)); tau += (2 * b.mu) / (r * r * r); }
+  return tau;
+}
+
+/** Esfera de influencia en el modelo (Laplace) — requiere padre y masa estimados. */
+export function modelSoi(kb: KnowledgeBase, tr: Track, t: number): number {
+  if (!tr.parent || !tr.mass) return Infinity;
+  const par = kb.tracks.get(tr.parent)!;
+  const mPar = par.kind === 'star' ? kb.starMass.get(tr.systemId)?.v ?? 1 : par.mass?.v ?? 1;
+  const p = kb.predict(tr.id, t), pp = kb.predict(par.id, t);
+  if (!p || !pp) return Infinity;
+  const a = len(sub(p.r, pp.r));
+  return a * Math.pow(tr.mass.v / mPar, 0.4);
+}
+
+/** Cuerpo de referencia según el modelo. */
+export function modelReference(kb: KnowledgeBase, sid: string, x: Vec3, t: number): { id: string; name: string; p: Vec3; v: Vec3; mu: number } {
+  const star = [...kb.tracks.values()].find(tr => tr.systemId === sid && tr.kind === 'star')!;
+  let best = { id: star.id, name: star.name, p: v3(), v: v3(), mu: G * (kb.starMass.get(sid)?.v ?? 0) };
+  let parent = star.id;
+  for (let depth = 0; depth < 3; depth++) {
+    let found: Track | null = null;
+    for (const tr of kb.tracks.values()) {
+      if (tr.systemId !== sid || tr.parent !== parent || !tr.mass || tr.mass.v < 1e18) continue;
+      const p = kb.predict(tr.id, t);
+      if (!p) continue;
+      if (len(sub(x, p.r)) < modelSoi(kb, tr, t)) { found = tr; best = { id: tr.id, name: tr.name, p: p.r, v: p.v, mu: G * tr.mass.v }; break; }
+    }
+    if (!found) break;
+    parent = found.id;
+  }
+  return best;
+}
+
+// ── Predicción de trayectoria ─────────────────────────────────────────────────────
+export interface Maneuver {
+  id: number; t: number; dv: Vec3; frame: 'orbital'; refId: string; // dv = (prógrado, normal, radial)
+  auto?: boolean;          // el asistente la arma solo cuando se acerca
+  matchTarget?: string;    // al armarla, recalcular dv para igualar la velocidad de este objetivo en t
+  armed?: boolean;
+}
+
+export interface TrajPoint { t: number; r: Vec3 }
+export interface TrajEvent { t: number; kind: 'impacto' | 'periapsis' | 'maniobra' | 'aproximacion' | 'soi'; text: string; r: Vec3; bodyId?: string; value?: number }
+
+/** Convierte un Δv orbital (prógrado, normal, radial hacia afuera) a inercial. */
+export function orbitalToInertial(dvo: Vec3, rRel: Vec3, vRel: Vec3): Vec3 {
+  const pro = norm(vRel);
+  const nrm = norm(cross(rRel, vRel));
+  const rad = cross(pro, nrm); // apunta aproximadamente hacia afuera (+ = radial afuera)
+  return add(add(scale(pro, dvo.x), scale(nrm, dvo.y)), scale(rad, dvo.z));
+}
+
+export function predictTrajectory(kb: KnowledgeBase, sid: string, r0: Vec3, v0: Vec3, t0: number, duration: number, maneuvers: Maneuver[], opts: { samples?: number; targetId?: string } = {}) {
+  const pts: TrajPoint[] = [{ t: t0, r: r0 }];
+  const events: TrajEvent[] = [];
+  const samples = opts.samples ?? 400;
+  let y: Float64Array = Float64Array.from([r0.x, r0.y, r0.z, v0.x, v0.y, v0.z]);
+  let t = t0;
+  const dtS = duration / samples;
+  const mans = maneuvers.filter(m => m.t >= t0 && m.t <= t0 + duration).sort((a, b) => a.t - b.t);
+  let bodiesCache: { t: number; b: ModelBody[] } = { t: NaN, b: [] };
+  const getBodies = (tt: number) => {
+    if (Math.abs(tt - bodiesCache.t) > Math.max(30, dtS * 0.25)) bodiesCache = { t: tt, b: modelBodies(kb, sid, tt) };
+    return bodiesCache.b;
+  };
+  const f: Deriv = (tt, yy, out) => {
+    const bs = getBodies(tt);
+    let ax = 0, ay = 0, az = 0;
+    for (const b of bs) {
+      const dx = b.p.x - yy[0], dy = b.p.y - yy[1], dz = b.p.z - yy[2];
+      const r2 = dx * dx + dy * dy + dz * dz, rr = Math.sqrt(r2), k = b.mu / (r2 * rr);
+      ax += dx * k; ay += dy * k; az += dz * k;
+    }
+    out[0] = yy[3]; out[1] = yy[4]; out[2] = yy[5]; out[3] = ax; out[4] = ay; out[5] = az;
+  };
+  let h = Math.min(60, dtS);
+  let prevD: Record<string, number> = {};
+  let prevDd: Record<string, number> = {};
+  let closestTarget = { d: Infinity, t: 0, r: v3() };
+  for (let i = 1; i <= samples; i++) {
+    const t1 = t0 + i * dtS;
+    while (mans.length && mans[0].t <= t1) {
+      const m = mans.shift()!;
+      const res = dopri5Integrate(f, t, y, m.t, { atol: 1, rtol: 1e-9, hInit: h, hMax: dtS });
+      y = res.y; t = m.t; h = res.h;
+      const ref = kb.predict(m.refId, t) ?? { r: v3(), v: v3() };
+      const rr = sub(v3(y[0], y[1], y[2]), ref.r), vr = sub(v3(y[3], y[4], y[5]), ref.v);
+      const dv = orbitalToInertial(m.dv, rr, vr);
+      y[3] += dv.x; y[4] += dv.y; y[5] += dv.z;
+      events.push({ t, kind: 'maniobra', text: `Maniobra Δv ${len(m.dv).toFixed(1)} m/s`, r: v3(y[0], y[1], y[2]) });
+    }
+    const res = dopri5Integrate(f, t, y, t1, { atol: 1, rtol: 1e-9, hInit: h, hMax: dtS, maxSteps: 4000 });
+    y = res.y; t = t1; h = res.h;
+    const r = v3(y[0], y[1], y[2]);
+    pts.push({ t, r });
+    for (const b of getBodies(t)) {
+      const d = len(sub(r, b.p));
+      if (d < b.r) { events.push({ t, kind: 'impacto', text: `Impacto previsto con ${b.name}`, r, bodyId: b.id }); return { pts, events, closestTarget }; }
+      const pd = prevD[b.id];
+      if (pd !== undefined && prevDd[b.id] !== undefined && prevDd[b.id] < 0 && d - pd >= 0 && b.kind !== 'star') {
+        events.push({ t, kind: 'periapsis', text: `Máx. acercamiento a ${b.name}`, r, bodyId: b.id, value: pd - b.r });
+      }
+      if (pd !== undefined) prevDd[b.id] = d - pd;
+      prevD[b.id] = d;
+    }
+    if (opts.targetId) {
+      const tp = kb.predict(opts.targetId, t);
+      if (tp) { const d = len(sub(r, tp.r)); if (d < closestTarget.d) closestTarget = { d, t, r }; }
+    }
+  }
+  return { pts, events, closestTarget, final: { r: v3(y[0], y[1], y[2]), v: v3(y[3], y[4], y[5]) } };
+}
+
+/** Elementos de la órbita de la nave respecto del cuerpo de referencia del modelo. */
+export function shipOrbit(kb: KnowledgeBase, sid: string, r: Vec3, v: Vec3, t: number) {
+  const ref = modelReference(kb, sid, r, t);
+  const rr = sub(r, ref.p), vr = sub(v, ref.v);
+  return { ref, rRel: rr, vRel: vr, sum: orbitSummary({ r: rr, v: vr }, ref.mu) };
+}
+
+// ── Planificación de pliegue ─────────────────────────────────────────────────────
+export interface WarpSolution {
+  ok: boolean; problems: string[]; warnings: string[];
+  exit: Vec3; phiEntry: number; distance: number; tTransit: number; tArrive: number;
+  sigmaDisp: number; sigmaModel: number; sigmaTotal: number;
+  refName: string; refId: string; vRel: Vec3; tauExit: number;
+  orbit: ReturnType<typeof orbitSummary> | null;
+  energy: number; holdP: number; heatEstimate: number;
+}
+
+/**
+ * Resuelve el punto de salida sobre la superficie isopotencial del destino a lo largo de un rayo desde un cuerpo,
+ * con el modelo actual. dir: dirección en el marco del sistema destino.
+ */
+export function solveWarp(kb: KnowledgeBase, from: NavSystemInfo, shipR: Vec3, shipV: Vec3, tDep: number,
+  dest: NavSystemInfo, centerId: string, dir: Vec3, vEffC: number, shipMassKg: number, reservePlanned: boolean): WarpSolution {
+  const problems: string[] = [];
+  const bFrom = modelBodies(kb, from.id, tDep);
+  const phiEntry = modelPhi(kb, from, shipR, tDep, bFrom);
+  const refDep = modelReference(kb, from.id, shipR, tDep);
+  const vRel = sub(shipV, refDep.v);
+  const sameSys = from.id === dest.id;
+  // primera estimación del tiempo de llegada
+  const galA = add(scale(from.galPos, LY), shipR);
+  const centerPred0 = kb.predict(centerId, tDep);
+  if (!centerPred0) return failed('El cuerpo elegido no tiene posición en el modelo.');
+  let tArr = tDep + WARP.formationTime + len(sub(add(scale(dest.galPos, LY), centerPred0.r), galA)) / (vEffC * C);
+  let exit = v3();
+  for (let it = 0; it < 3; it++) {
+    const bodies = modelBodies(kb, dest.id, tArr);
+    const cp = kb.predict(centerId, tArr);
+    if (!cp) return failed('Sin predicción del cuerpo central.');
+    const cb = bodies.find(b => b.id === centerId);
+    // primero el primer cruce fuera de la zona de marea del cuerpo; si no hay, el más cercano (se informa como problema)
+    const rTidal = cb ? Math.cbrt((2 * cb.mu) / WARP.tauMax) * 1.02 : 1e7;
+    const rMin = cb ? Math.max(cb.r * 1.5, rTidal * 0.5) : 1e7;
+    const phiF = (x: Vec3) => modelPhi(kb, dest, x, tArr, bodies);
+    const r = isoOnRay(phiF, cp.r, dir, phiEntry, Math.max(rMin, rTidal), 2e13) ?? isoOnRay(phiF, cp.r, dir, phiEntry, rMin, 2e13);
+    if (r === null) return failed('El nivel de partida no corta ese rayo en el destino (cambiá la dirección o el nivel).');
+    exit = add(cp.r, scale(norm(dir), r));
+    const D = len(sub(add(scale(dest.galPos, LY), exit), galA));
+    tArr = tDep + WARP.formationTime + transitTime(D, vEffC);
+  }
+  const bodies = modelBodies(kb, dest.id, tArr);
+  const D = len(sub(add(scale(dest.galPos, LY), exit), galA));
+  if (D > WARP.maxRangeLy * LY) problems.push('Tramo mayor que el alcance del campo.');
+  if (D < WARP.minRange) problems.push('Tramo demasiado corto.');
+  const tau = modelTau(bodies, exit);
+  if (tau >= WARP.tauMax) problems.push(`La salida cae en zona de marea (τ = ${tau.toExponential(1)}).`);
+  const ref = modelReference(kb, dest.id, exit, tArr);
+  const orbit = ref.mu > 0 ? orbitSummary({ r: sub(exit, ref.p), v: vRel }, ref.mu) : null;
+  const warnings: string[] = [];
+  if (orbit && orbit.rp < (bodies.find(b => b.id === ref.id)?.r ?? 0) * 1.05) {
+    const aImp = (len(sub(exit, ref.p)) + orbit.rp) / 2;
+    const tImp = Math.PI * Math.sqrt(Math.max(aImp, 1) ** 3 / ref.mu);
+    const msg = `La órbita de llegada cae hacia ${ref.name} (impacto en ~${(tImp / 86400).toFixed(1)} d si no maniobrás).`;
+    if (tImp < 2 * 86400) problems.push(msg); else warnings.push(msg);
+  }
+  const sigmaDisp = exitSigma(D, vEffC);
+  // error del modelo: masa de la estrella (desliza radialmente) + posición del cuerpo central
+  const star = bodies.find(b => b.kind === 'star');
+  const rStar = len(exit);
+  const radialFromMass = star && star.mu > 0 ? rStar * (star.muSig / star.mu) : 0;
+  const cpS = kb.predict(centerId, tArr)?.sigma ?? 0;
+  const sigmaModel = Math.hypot(radialFromMass, cpS, kb.ship.sigR * (sameSys ? 1 : 0));
+  const tT = transitTime(D, vEffC);
+  const holdP = holdPower(vEffC);
+  const energy = WARP.formationEnergy + Math.max(0, holdP - 420_000) * tT + (reservePlanned ? WARP.formationEnergy : 0);
+  const heatEstimate = holdP * tT; // calor de sostén que debe rechazar el circuito primario
+  void shipMassKg;
+  return {
+    ok: problems.length === 0, problems, warnings, exit, phiEntry, distance: D, tTransit: tT, tArrive: tArr,
+    sigmaDisp, sigmaModel, sigmaTotal: Math.hypot(sigmaDisp, sigmaModel), refName: ref.name, refId: ref.id, vRel, tauExit: tau,
+    orbit, energy, holdP, heatEstimate,
+  };
+  function failed(msg: string): WarpSolution {
+    return { ok: false, problems: [msg], warnings: [], exit: v3(), phiEntry, distance: 0, tTransit: 0, tArrive: tDep, sigmaDisp: 0, sigmaModel: 0, sigmaTotal: 0,
+      refName: '', refId: '', vRel, tauExit: 0, orbit: null, energy: 0, holdP: 0, heatEstimate: 0 };
+  }
+}
+
+/** Dirección unitaria desde azimut/elevación en el marco local de un cuerpo: x̂ = opuesto a la estrella. */
+export function localDir(centerPos: Vec3, azDeg: number, elDeg: number, planeNormal: Vec3): Vec3 {
+  const away = len(centerPos) > 1 ? norm(centerPos) : v3(1, 0, 0);
+  const nrm = norm(sub(planeNormal, scale(away, dot(planeNormal, away))));
+  const side = cross(nrm, away);
+  const az = azDeg * Math.PI / 180, el = elDeg * Math.PI / 180;
+  return norm(add(add(scale(away, Math.cos(el) * Math.cos(az)), scale(side, Math.cos(el) * Math.sin(az))), scale(nrm, Math.sin(el))));
+}
+
+// ── Encuentro orbital (asistente) ─────────────────────────────────────────────────
+export interface RendezvousPlan {
+  ok: boolean; reason?: string; refId: string; refName: string;
+  t1: number; dv1: Vec3; t2: number; dv2: Vec3; dvTotal: number; rpTransfer: number;
+}
+
+/** Δv inercial → (prógrado, normal, radial hacia afuera) respecto del estado relativo dado. */
+export function inertialToOrbital(dv: Vec3, rRel: Vec3, vRel: Vec3): Vec3 {
+  const pro = norm(vRel);
+  const nrm = norm(cross(rRel, vRel));
+  const rad = cross(pro, nrm);
+  return v3(dot(dv, pro), dot(dv, nrm), dot(dv, rad));
+}
+
+/**
+ * Transferencia de dos encendidos hacia un objetivo que orbita el mismo cuerpo que la nave (modelo kepleriano
+ * alrededor del cuerpo padre del objetivo). Barre el instante del primer encendido y el tiempo de vuelo
+ * y elige el menor Δv total con periastro de transferencia seguro. Devuelve Δv inerciales.
+ */
+export function planRendezvous(kb: KnowledgeBase, sid: string, targetId: string, shipR: Vec3, shipV: Vec3, t: number): RendezvousPlan {
+  const fail = (reason: string): RendezvousPlan => ({ ok: false, reason, refId: '', refName: '', t1: t, dv1: v3(), t2: t, dv2: v3(), dvTotal: 0, rpTransfer: 0 });
+  const tgt = kb.tracks.get(targetId);
+  if (!tgt || tgt.systemId !== sid || !tgt.parent) return fail('El objetivo no tiene órbita conocida en este sistema.');
+  const ref = modelReference(kb, sid, shipR, t);
+  if (ref.id !== tgt.parent) return fail(`La nave no está en la esfera de influencia de ${kb.tracks.get(tgt.parent)?.name ?? tgt.parent} (referencia actual: ${ref.name}).`);
+  const mu = ref.mu;
+  const refR = kb.tracks.get(ref.id)?.radius?.v ?? 0;
+  const relAt = (id: string, tt: number) => {
+    const p = kb.predict(id, tt), q = kb.predict(ref.id, tt);
+    return p && q ? { r: sub(p.r, q.r), v: sub(p.v, q.v) } : null;
+  };
+  const tgt0 = relAt(targetId, t);
+  if (!tgt0) return fail('Sin predicción del objetivo.');
+  const ship0 = { r: sub(shipR, ref.p), v: sub(shipV, ref.v) };
+  const hShip = cross(ship0.r, ship0.v), hT = cross(tgt0.r, tgt0.v);
+  const normal = hT; // transferencia en el sentido de giro del objetivo
+  void hShip;
+  const aT = orbitSummary(tgt0, mu).a;
+  const PT = 2 * Math.PI * Math.sqrt(Math.abs(aT) ** 3 / mu);
+  const aH = (len(ship0.r) + len(tgt0.r)) / 2;
+  const PH = 2 * Math.PI * Math.sqrt(aH ** 3 / mu);
+  let best: RendezvousPlan | null = null;
+  const tryOne = (t1: number, tof: number) => {
+    const s1 = propagate(ship0, mu, t1 - t);
+    const tg = relAt(targetId, t1 + tof);
+    if (!tg) return;
+    const sol = lambert(s1.r, tg.r, tof, mu, normal);
+    if (!sol) return;
+    const sum = orbitSummary({ r: s1.r, v: sol.v1 }, mu);
+    // periastro sólo si se recorre durante la transferencia: aproximación conservadora
+    if (sum.rp < refR * 1.15) return;
+    const dv1 = sub(sol.v1, s1.v), dv2 = sub(tg.v, sol.v2);
+    // penalización por duración (≈0,36 m/s por hora): irrelevante en transferencias grandes; de cerca prefiere
+    // tramos cortos, donde las perturbaciones que el modelo kepleriano ignora tienen menos tiempo de actuar
+    const cost = len(dv1) + len(dv2) + 1e-4 * (t1 + tof - t);
+    if (!best || cost < best.dvTotal) best = { ok: true, refId: ref.id, refName: ref.name, t1, dv1, t2: t1 + tof, dv2, dvTotal: cost, rpTransfer: sum.rp };
+  };
+  const horizon = Math.min(Math.max(PT, 6 * 3600), 3 * 86400);
+  for (let i = 0; i <= 48; i++) for (let j = 0; j <= 40; j++) tryOne(t + 600 + horizon * (i / 48), PH * (0.03 + 1.2 * (j / 40)));
+  if (!best) return fail('No se encontró una transferencia segura.');
+  // refinamiento local
+  let b = best as RendezvousPlan;
+  let st1 = horizon / 48, stof = PH * 1.2 / 40;
+  for (let it = 0; it < 30; it++) {
+    const c = b;
+    for (const [d1, d2] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) tryOne(Math.max(t + 300, c.t1 + d1 * st1), Math.max(600, c.t2 - c.t1 + d2 * stof));
+    b = best as RendezvousPlan;
+    if (b === c) { st1 /= 2; stof /= 2; }
+  }
+  b.dvTotal = len(b.dv1) + len(b.dv2);
+  return b;
+}

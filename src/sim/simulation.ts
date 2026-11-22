@@ -1,0 +1,1143 @@
+// Bucle maestro: verdad (universo + nave) → mediciones → modelo; aceleración temporal y eventos.
+import type { Vec3 } from '../core/vec3.ts';
+import { v3, add, sub, scale, len, norm, dot, cross } from '../core/vec3.ts';
+import { qRotate, qLookAt } from '../core/quat.ts';
+import { Rng } from '../core/rng.ts';
+import { C, G, DEG, HOUR, LY } from '../core/units.ts';
+import { Universe } from '../universe/universe.ts';
+import type { Catalog } from '../universe/universe.ts';
+import { buildScenario } from '../universe/scenario.ts';
+import { gravAccel, nearestSurface } from '../universe/system.ts';
+import type { ShipState, Controls, Actuation, InstrumentId } from '../ship/ship.ts';
+import { newShip, actuate, stepAttitude, stepSystems, shipMass, zeroControls, thrustAccelInertial } from '../ship/ship.ts';
+import type { WarpState, WarpPlan } from '../ship/warp.ts';
+import { newWarpState, formationBlockers, beginFormation, stepFormation, resolveExit, transitLoads, tensionReading, transitProgress, holdPower } from '../ship/warp.ts';
+import { WARP, SHIP } from '../ship/config.ts';
+import type { AutopilotState, NavContext } from '../ship/autopilot.ts';
+import { newAutopilot, autopilotControls, consumeBurn, burnDuration } from '../ship/autopilot.ts';
+import type { KnowledgeBase } from '../nav/knowledge.ts';
+import { buildPriors } from './priors.ts';
+import { computeEnvironment } from '../sensors/environment.ts';
+import { measure, survey, INSTRUMENTS, retardedState, reflectedFlux, appMag } from '../sensors/instruments.ts';
+import type { Measurement } from '../sensors/instruments.ts';
+import type { Maneuver, NavSystemInfo } from '../nav/planner.ts';
+import { modelReference, orbitalToInertial, modelBodies, modelPhi, planRendezvous, inertialToOrbital } from '../nav/planner.ts';
+import { dopri5Integrate, rk4Step } from '../physics/integrators.ts';
+import type { Deriv } from '../physics/integrators.ts';
+import { elementsFromState, stateAt, propagate } from '../physics/kepler.ts';
+import type { ScienceBoard } from '../science/science.ts';
+import { newScienceBoard, onAmbarThermal, onAmbarSpectrum, onAmbarOrbit, onProbeSample, onInduced, onPetrelData } from '../science/science.ts';
+import type { MissionState } from '../mission/mission.ts';
+import { newMission, updateMission } from '../mission/mission.ts';
+
+export type LogLevel = 'info' | 'aviso' | 'alarma' | 'ciencia' | 'mision' | 'asistente';
+export interface LogEntry { t: number; level: LogLevel; text: string }
+
+export interface Observation {
+  inst: InstrumentId; targetId: string; mode: 'medir' | 'barrido' | 'seguir';
+  nextShot?: number;
+  duration: number; elapsed: number; needed: number; status: string; coneDeg: number;
+}
+export interface ProbeFlight { targetId: string; tLaunch: number; tArrive: number; tData: number; stage: 'vuelo' | 'datos' | 'hecho'; speed: number }
+export interface DroneTask { kind: 'reparar' | 'capturar'; target: string; tEnd: number }
+
+export const WARP_LEVELS = [1, 2, 5, 10, 50, 100, 1_000, 10_000, 100_000];
+
+export interface SimSettings { assisted: boolean }
+
+export class Simulation {
+  u: Universe;
+  ship: ShipState;
+  warp: WarpState;
+  kb: KnowledgeBase;
+  ap: AutopilotState;
+  rng: Rng;
+  t = 0;
+  warpIdx = 0;
+  science: ScienceBoard;
+  mission: MissionState;
+  maneuvers: Maneuver[] = [];
+  obs: Observation | null = null;
+  probes: ProbeFlight[] = [];
+  drone: DroneTask | null = null;
+  log: LogEntry[] = [];
+  pilot: Controls = zeroControls();
+  targetId: string | null = 'umbral';
+  refId: string | null = null;          // referencia elegida para velocidades (null = automática)
+  settings: SimSettings = { assisted: true };
+  flags: Record<string, boolean | number | string> = {};
+  petrelRecovered = false;
+  lastAct: Actuation | null = null;
+  private stopRequested = false;
+  private dopriH = 10;
+  private navCtx: NavContext | null = null;
+  private lastRef = '';
+  private lastIllum = 1;
+  private lastDustAlarm = -1e9;
+  private lastTension = -1e9;
+  maneuverId = 1;
+
+  constructor(catalog: Catalog | null = null, seed = 7703) {
+    const sc = buildScenario();
+    this.u = new Universe([sc.home, sc.dest], catalog);
+    this.rng = new Rng(seed);
+    this.kb = buildPriors(this.u, new Rng(seed ^ 0x5eed));
+    const home = this.u.sys('hr7703');
+    const st = home.stateOf('umbral', 0);
+    this.ship = newShip('hr7703', st.r, st.v, 0);
+    this.ship.docked = 'umbral';
+    this.ship.dockOffset = scale(this.portAxis(0), 60 + SHIP.length / 2);
+    this.ship.r = add(st.r, this.ship.dockOffset);
+    this.ship.q = qLookAt(scale(this.portAxis(0), -1), v3(0, 0, 1));
+    this.warp = newWarpState();
+    this.ap = newAutopilot();
+    this.science = newScienceBoard();
+    this.mission = newMission();
+    this.kb.ship = { systemId: 'hr7703', err: v3(), errV: v3(), sigR: 5, sigV: 0.005, fixTime: 0 };
+    this.say('mision', 'Estación Umbral, órbita de Ceniza (HR 7703). La Golondrina está acoplada al puerto cenital.');
+  }
+
+  get warpLevel() { return WARP_LEVELS[this.warpIdx]; }
+
+  say(level: LogLevel, text: string) {
+    this.log.push({ t: this.t, level, text });
+    if (this.log.length > 500) this.log.shift();
+    if (level === 'alarma') this.stopRequested = true;
+  }
+
+  // ── Geometría de la estación ─────────────────────────────────────────────────
+  /** Eje del puerto de acople: cenital (radial hacia afuera de Ceniza). Estación estabilizada por gradiente. */
+  portAxis(t: number): Vec3 {
+    const home = this.u.sys('hr7703');
+    return norm(sub(home.posOf('umbral', t), home.posOf('ceniza', t)));
+  }
+  portPos(t: number): Vec3 { return add(this.u.sys('hr7703').posOf('umbral', t), scale(this.portAxis(t), 60)); }
+  shipNose(): Vec3 { return add(this.ship.r, qRotate(this.ship.q, v3(SHIP.length / 2, 0, 0))); }
+
+  // ── Navegación estimada (MODELO) ─────────────────────────────────────────────
+  shipEst() { return this.kb.shipEstimate(this.ship.r, this.ship.v); }
+  navInfo(sid: string): NavSystemInfo { const s = this.u.sys(sid); return { id: sid, galPos: s.def.galPos, name: s.def.name }; }
+
+  /** Referencia para la velocidad mostrada y los asistentes (modelo). */
+  reference() {
+    const sid = this.ship.systemId;
+    if (sid === 'transito') return null;
+    const est = this.shipEst();
+    if (this.refId) {
+      const p = this.kb.predict(this.refId, this.t);
+      const tr = this.kb.tracks.get(this.refId);
+      if (p && tr && tr.systemId === sid) {
+        const mu = tr.kind === 'star' ? G * (this.kb.starMass.get(sid)?.v ?? 0) : G * (tr.mass?.v ?? 0);
+        return { id: this.refId, name: tr.name, p: p.r, v: p.v, mu, auto: false };
+      }
+    }
+    const r = modelReference(this.kb, sid, est.r, this.t);
+    return { ...r, auto: true };
+  }
+
+  computeNav(): NavContext {
+    const est = this.shipEst();
+    const ref = this.reference();
+    const ctx: NavContext = { vRelRef: ref ? sub(est.v, ref.v) : v3(1, 0, 0), rRelRef: ref ? sub(est.r, ref.p) : v3(0, 0, 1), target: null, nodeDir: null };
+    if (this.targetId && this.ship.systemId !== 'transito') {
+      const tr = this.kb.tracks.get(this.targetId);
+      if (tr && tr.systemId === this.ship.systemId) {
+        const p = this.kb.predict(this.targetId, this.t);
+        if (p) {
+          let rRel = sub(p.r, est.r);
+          let portAxis: Vec3 | undefined;
+          if (this.targetId === 'umbral') {
+            // el puerto se ve con el lidar/balizas de acople: geometría de la estación (aproximación: balizas activas)
+            const nose = this.shipNose();
+            rRel = sub(this.portPos(this.t), nose);
+            portAxis = this.portAxis(this.t);
+          }
+          let vRelT = sub(p.v, est.v);
+          // con navegación relativa al planeta (radar reciente), las lunas se apuntan en el marco del planeta
+          if (tr.parent && tr.kind !== 'planet' && this.t - Number(this.flags[`radar:${tr.parent}`] ?? -1e12) < 3 * 86400) {
+            const sys = this.u.sys(this.ship.systemId);
+            const pr = this.kb.propagateTrack(tr, this.t);
+            if (pr && sys.byId.has(tr.parent)) {
+              const ps = sys.stateOf(tr.parent, this.t);
+              rRel = add(sub(ps.r, this.ship.r), v3(pr.x[0], pr.x[1], pr.x[2]));
+              vRelT = add(sub(ps.v, this.ship.v), v3(pr.x[3], pr.x[4], pr.x[5]));
+            }
+          }
+          // cámara de navegación (30°): un blanco brillante visible se sigue por su dirección observada
+          if (this.targetId !== 'umbral') {
+            const sys = this.u.sys(this.ship.systemId);
+            const b = sys.byId.get(this.targetId);
+            if (b) {
+              const ret = retardedState(sys, this.targetId, this.ship.r, this.t);
+              const dTrue = norm(sub(ret.r, this.ship.r));
+              const bright = appMag(reflectedFlux(sys, b, ret.r, this.ship.r, ret.tEmit)) < 4;
+              const veryBright = appMag(reflectedFlux(sys, b, ret.r, this.ship.r, ret.tEmit)) < -3; // inconfundible en todo el cielo
+              if (bright && (veryBright || Math.acos(Math.max(-1, Math.min(1, dot(dTrue, norm(rRel))))) < 15 * DEG)) rRel = scale(dTrue, len(rRel));
+            }
+          }
+          ctx.target = { rRel, vRel: vRelT, portAxis };
+          // con lidar en alcance usamos la velocidad relativa medida (mejor que el modelo)
+          if (this.ship.instruments.lidar && len(rRel) < 5e5 && this.ship.systemId === 'hr7703' || (this.ship.instruments.lidar && len(rRel) < 5e5)) {
+            const sys = this.u.sys(this.ship.systemId);
+            const b = sys.byId.get(this.targetId);
+            if (b) {
+              const tv = sys.stateOf(this.targetId, this.t).v;
+              ctx.target.vRel = sub(tv, this.ship.v);
+              if (this.targetId !== 'umbral') ctx.target.rRel = sub(sys.posOf(this.targetId, this.t), this.ship.r);
+            }
+          }
+        }
+      }
+    }
+    const node = this.nextManeuver();
+    if (node && ref) {
+      const pr = this.kb.predict(node.refId, this.t);
+      if (pr) ctx.nodeDir = norm(orbitalToInertial(node.dv, sub(est.r, pr.r), sub(est.v, pr.v)));
+    }
+    if (this.ap.burn?.active) ctx.nodeDir = norm(this.ap.burn.dvRemaining);
+    return ctx;
+  }
+
+  nextManeuver(): Maneuver | null {
+    const m = this.maneuvers.filter(x => x.t > this.t - 600).sort((a, b) => a.t - b.t);
+    return m[0] ?? null;
+  }
+
+  // ── Bucle principal ──────────────────────────────────────────────────────────
+  maxWarpIdx(): number {
+    const thrusting = this.pilot.throttle > 0 || len(this.pilot.trans) > 0.01 || len(this.pilot.rot) > 0.01;
+    const burnSoon = this.ap.burn && this.ap.burn.active && this.t > this.ap.burn.tStart - 120;
+    if (this.warp.phase === 'forming') return 3;
+    if (thrusting || burnSoon || this.ap.trans !== 'off') return 3;
+    if (this.ship.systemId !== 'transito' && !this.ship.docked) {
+      const ns = nearestSurface(this.ship.r, this.u.sys(this.ship.systemId).gravBodies(this.t));
+      if (ns.alt < 2e6) return 5;
+      const tgt = this.targetId === 'umbral' ? len(sub(this.portPos(this.t), this.ship.r)) : Infinity;
+      if (tgt < 50e3) return 3;
+    }
+    return WARP_LEVELS.length - 1;
+  }
+
+  setWarp(idx: number) {
+    const mx = this.maxWarpIdx();
+    this.warpIdx = Math.max(0, Math.min(idx, mx));
+    if (idx > mx) this.say('aviso', `Aceleración temporal limitada a ×${WARP_LEVELS[mx]} (empuje, formación o proximidad).`);
+  }
+
+  advance(realDt: number) {
+    realDt = Math.min(realDt, 0.1);
+    if (this.warpIdx > this.maxWarpIdx()) this.warpIdx = this.maxWarpIdx();
+    let remaining = realDt * this.warpLevel;
+    this.navCtx = this.computeNav();
+    this.stopRequested = false;
+    let guard = 0;
+    while (remaining > 1e-9 && guard++ < 5000) {
+      const h = Math.min(remaining, this.substepMax());
+      this.step(h);
+      remaining -= h;
+      if (this.stopRequested) { this.warpIdx = 0; break; }
+    }
+    updateMission(this.mission, this);
+  }
+
+  private substepMax(): number {
+    const w = this.warpLevel;
+    const active = this.pilot.throttle > 0 || len(this.pilot.trans) > 0.01 || this.ap.burn?.active || this.ap.trans !== 'off' || this.warp.phase === 'forming';
+    if (active || w <= 10) return Math.min(0.1 * Math.max(1, w / 2), 0.25);
+    if (w <= 100) return 1;
+    if (w <= 1000) return 10;
+    if (w <= 10000) return 60;
+    return 300;
+  }
+
+  private step(h: number) {
+    const s = this.ship;
+    const t0 = this.t;
+    // maniobras encadenadas (p. ej. el frenado de un encuentro): el asistente las arma 30 min antes
+    if (!this.ap.burn?.active && !s.docked && s.systemId !== 'transito') {
+      const nx = this.maneuvers.find(m => m.auto && !m.armed && m.t - t0 < 1800);
+      if (nx) { this.armBurn(nx); this.navCtx = this.computeNav(); }
+    }
+    // controles: piloto + asistentes
+    const nav = this.navCtx ?? this.computeNav();
+    let ctrl = autopilotControls(this.ap, s, this.pilot, nav, t0, h);
+    if (s.docked) ctrl = zeroControls();
+    else if (this.warp.phase === 'transit') ctrl = { ...ctrl, throttle: 0, trans: v3() };
+    // a gran aceleración temporal la actitud va sobre rieles (asistente convergido): no se integran ni consumen torques
+    if (!(this.warpLevel <= 100 && h <= 1)) ctrl = { ...ctrl, rot: v3() };
+    const act = actuate(s, ctrl);
+    this.lastAct = act;
+    const mass = shipMass(s);
+
+    // ── traslación ──
+    if (s.docked) {
+      const st = this.u.sys(s.systemId).stateOf(s.docked, t0 + h);
+      s.r = add(st.r, scale(this.portAxis(t0 + h), 60 + SHIP.length / 2));
+      s.v = st.v;
+      s.q = qLookAt(scale(this.portAxis(t0 + h), -1), v3(0, 0, 1)); s.w = v3();
+    } else if (s.systemId !== 'transito') {
+      const aT = thrustAccelInertial(s, act, mass);
+      const sys = this.u.sys(s.systemId);
+      const f: Deriv = (tt, y, out) => {
+        const g = gravAccel(v3(y[0], y[1], y[2]), sys.gravBodies(tt));
+        out[0] = y[3]; out[1] = y[4]; out[2] = y[5];
+        out[3] = g.x + aT.x; out[4] = g.y + aT.y; out[5] = g.z + aT.z;
+      };
+      const y0 = Float64Array.from([s.r.x, s.r.y, s.r.z, s.v.x, s.v.y, s.v.z]);
+      let y: Float64Array;
+      if (len(aT) > 0) {
+        y = y0; const n = Math.max(1, Math.ceil(h / 0.25)), hh = h / n;
+        for (let k = 0; k < n; k++) y = rk4Step(f, t0 + k * hh, y, hh);
+        consumeBurn(this.ap, aT, h);
+      } else {
+        const res = dopri5Integrate(f, t0, y0, t0 + h, { atol: Float64Array.from([1e-2, 1e-2, 1e-2, 1e-6, 1e-6, 1e-6]), rtol: 1e-11, hInit: this.dopriH, hMax: h, hMin: 1e-3 });
+        y = res.y; this.dopriH = res.h;
+      }
+      s.r = v3(y[0], y[1], y[2]); s.v = v3(y[3], y[4], y[5]);
+      // propagar error del estimador propio
+      this.kb.ship.err = add(this.kb.ship.err, scale(this.kb.ship.errV, h));
+      this.kb.ship.sigR += this.kb.ship.sigV * h;
+    }
+
+    // ── actitud ──
+    if (!s.docked) {
+      if (this.warpLevel <= 100 && h <= 1) stepAttitude(s, act, h);
+      else {
+        // aproximación declarada: a gran aceleración temporal, los asistentes de actitud se consideran convergidos
+        const want = this.ap.point;
+        if (want !== 'off' && want !== 'hold' && want !== 'killrot') {
+          const d = this.pointDirection(nav);
+          if (d) s.q = qLookAt(d, v3(0, 0, 1));
+          s.w = v3();
+        } else if (want === 'hold' || want === 'killrot') s.w = v3();
+      }
+    }
+
+    // ── motor de pliegue ──
+    const mainOn = act.thrustMain > 0;
+    if (this.warp.phase === 'forming') for (const m of stepFormation(this.warp, this.u, s, t0, h, mainOn, this.rng)) this.say(m.startsWith('Formación abortada') ? 'alarma' : 'info', m);
+    const wl = transitLoads(this.warp);
+
+    // ── sistemas ──
+    const envSys = s.systemId;
+    const env = computeEnvironment(this.u, s.systemId, s.r, s.v, t0);
+    const evs = stepSystems(s, env, { act, warpPowerDraw: wl.power, warpHeatToRing: wl.heat, stationUmbilical: !!s.docked }, h, () => this.rng.next());
+    for (const e of evs) this.say(e.startsWith('¡IMPACTO') || e.startsWith('Desconexión') || e.includes('excesiva') ? 'alarma' : 'aviso', e);
+    if (s.instruments.ir && s.irCool < 1) s.irCool = Math.min(1, s.irCool + h / 1200);
+    if (!s.instruments.ir) s.irCool = Math.max(0, s.irCool - h / 600);
+    // relatividad ordinaria: dτ/dt ≈ 1 − v²/2c² + Φ/c² (Φ local, en el marco del sistema)
+    if (s.systemId !== 'transito') {
+      const phiLoc = -this.u.sys(s.systemId).gravBodies(t0).reduce((a, b) => a + b.mu / len(sub(s.r, b.p)), 0);
+      s.properTimeOffset += (-(dot(s.v, s.v)) / (2 * C * C) + phiLoc / (C * C)) * h;
+    }
+    s.mt = t0 + h;
+    this.t = t0 + h;
+
+    // ── tránsito ──
+    if (this.warp.phase === 'transit' && this.warp.transit) {
+      const tr = this.warp.transit;
+      const prog = transitProgress(tr, this.t);
+      if (s.accumulator <= 0 && s.tel.powerShed.includes('Pliegue (sostén)')) this.forceCollapse('energía insuficiente para sostener el campo');
+      else if (s.tRing > WARP.ringFailT) this.forceCollapse('anillo sobre 600 K');
+      if (!tr.aborted && prog >= 1 - WARP.tensionSensingFrac && this.lastTension < tr.tStart) {
+        this.lastTension = this.t;
+        const tens = tensionReading(this.warp, this.u, this.t);
+        this.flags.tensionDPhi = tens.dPhi; this.flags.tensionTau = tens.tau;
+        this.say('alarma', `Sensor de tensión activo: el potencial real en la salida difiere del de partida en ${(tens.dPhi / 1e6).toFixed(2)} MJ/kg; τ = ${tens.tau.toExponential(1)} s⁻². Podés continuar, tomar la salida alternativa o abortar.`);
+      }
+      const done = tr.aborted ? prog <= 0 : prog >= 1;
+      if (this.warp.phase === 'transit' && done) this.completeExit();
+    }
+
+    // ── observación en curso ──
+    if (this.obs) this.stepObservation(h);
+    // ── sondas y dron ──
+    this.stepProbes();
+    this.stepDrone();
+    this.stepTug();
+    // ── eventos detectados por la nave ──
+    if (envSys === s.systemId) this.detectEvents(env.dustDensity, env.illuminated);
+  }
+
+  pointDirection(nav: NavContext): Vec3 | null {
+    switch (this.ap.point) {
+      case 'prograde': return norm(nav.vRelRef);
+      case 'retrograde': return norm(scale(nav.vRelRef, -1));
+      case 'normal': return norm(cross(nav.rRelRef, nav.vRelRef));
+      case 'antinormal': return norm(cross(nav.vRelRef, nav.rRelRef));
+      case 'radialout': return norm(nav.rRelRef);
+      case 'radialin': return norm(scale(nav.rRelRef, -1));
+      case 'target': return nav.target ? norm(nav.target.rRel) : null;
+      case 'antitarget': return nav.target ? norm(scale(nav.target.rRel, -1)) : null;
+      case 'node': return nav.nodeDir;
+      case 'custom': return this.ap.customDir;
+      default: return null;
+    }
+  }
+
+  private detectEvents(dust: number, illum: number) {
+    const s = this.ship;
+    if (s.systemId === 'transito') { this.lastIllum = 1; return; }
+    const sys = this.u.sys(s.systemId);
+    if (!s.docked) {
+      const ns = nearestSurface(s.r, sys.gravBodies(this.t));
+      const b = sys.byId.get(ns.id);
+      if (b && ns.alt < Math.max(50e3, b.radius * 0.3)) {
+        const p = sys.stateOf(ns.id, this.t);
+        const closing = dot(sub(s.v, p.v), norm(sub(p.r, s.r)));
+        if (closing > 0 && ns.alt / closing < 1800 && !this.flags[`alt:${ns.id}`]) { this.flags[`alt:${ns.id}`] = true; this.say('alarma', `Altímetro: ${(ns.alt / 1e3).toFixed(0)} km sobre ${b.name}, acercándose a ${closing.toFixed(0)} m/s.`); }
+        if (ns.alt < 0) { this.flags.crashed = true; this.say('alarma', `Impacto contra ${b.name}. La simulación se detiene.`); this.warpIdx = 0; }
+      } else if (b) delete this.flags[`alt:${ns.id}`];
+    }
+    // el campo del motor percibe el gradiente de marea (ficción): avisar al cruzar el límite de formación
+    const tauNow = this.u.tau(s.systemId, s.r, this.t);
+    const inTidal = tauNow >= WARP.tauMax;
+    if (inTidal !== !!this.flags.inTidal && !s.docked) {
+      this.flags.inTidal = inTidal;
+      if (inTidal && this.t > 1) this.say('alarma', `Entrando en zona de marea (τ = ${tauNow.toExponential(1)} s⁻²): desde acá el pliegue no puede formarse. Para saltar habrá que salir con el motor.`);
+      else if (!inTidal && this.t > 1) this.say('aviso', 'Fuera de la zona de marea: el pliegue vuelve a ser posible.');
+    }
+    const doseH = s.doseRate * 3600;
+    if (doseH > 2e-3 && !this.flags.radAlarm && !s.shelter) { this.flags.radAlarm = true; this.say('alarma', `Radiación alta: ${(doseH * 1e3).toFixed(1)} mSv/h. Al refugio de tormentas (SIS) o alejate de los cinturones.`); }
+    if (doseH < 5e-4) this.flags.radAlarm = false;
+    if (dust > 1e-4 && this.t - this.lastDustAlarm > 3 * HOUR) { this.lastDustAlarm = this.t; this.say('alarma', `Detector de partículas: densidad de polvo en aumento (${dust.toExponential(1)} /m³). Riesgo de impactos.`); }
+    if ((illum < 0.5) !== (this.lastIllum < 0.5)) this.say('info', illum < 0.5 ? 'Entrando en sombra (eclipse).' : 'Saliendo de la sombra.');
+    this.lastIllum = illum;
+    const ref = this.reference();
+    if (ref && ref.auto && ref.id !== this.lastRef) {
+      if (this.lastRef) this.say('aviso', `Cambio de cuerpo de referencia: ahora ${ref.name}.`);
+      this.lastRef = ref.id;
+    }
+    const m = this.ap.burn;
+    if (m?.active && this.t > m.tStart - 30 && this.t < m.tStart && !this.flags[`burnwarn:${m.tStart}`]) { this.flags[`burnwarn:${m.tStart}`] = true; this.say('alarma', `Encendido en 30 s: ${m.label}.`); }
+  }
+
+  // ── Acciones del piloto ─────────────────────────────────────────────────────
+  undock() {
+    if (!this.ship.docked) return;
+    if (!this.ship.radDeployed) { this.say('aviso', 'Desplegá los radiadores antes de desacoplar: sin el umbilical de la estación el reactor se sobrecalentaría.'); return; }
+    const axis = this.portAxis(this.t);
+    this.ship.docked = null;
+    this.ship.v = add(this.ship.v, scale(axis, 0.25));
+    this.ap.point = 'hold'; this.ap.holdQ = { ...this.ship.q };
+    this.say('mision', 'Desacople. Resortes de separación: 0,25 m/s respecto de Umbral.');
+  }
+
+  tryDock(): boolean {
+    if (this.ship.docked || this.ship.systemId !== 'hr7703') return false;
+    const nose = this.shipNose();
+    const port = this.portPos(this.t);
+    const d = len(sub(nose, port));
+    if (d > 30) this.flags.dockArmed = true;
+    if (!this.flags.dockArmed) return false;
+    const st = this.u.sys('hr7703').stateOf('umbral', this.t);
+    const rv = len(sub(this.ship.v, st.v));
+    const fwd = qRotate(this.ship.q, v3(1, 0, 0));
+    const ang = Math.acos(Math.max(-1, Math.min(1, dot(fwd, scale(this.portAxis(this.t), -1))))) / DEG;
+    if (d < 4 && rv < 0.35 && ang < 10) {
+      this.ship.docked = 'umbral'; this.ap.trans = 'off'; this.flags.dockArmed = false;
+      this.say('mision', `Contacto y captura en el puerto de Umbral (${rv.toFixed(2)} m/s, ${ang.toFixed(1)}°).`);
+      return true;
+    }
+    return false;
+  }
+
+  setInstrument(id: InstrumentId, on: boolean) { this.ship.instruments[id] = on; }
+
+  startObservation(inst: InstrumentId, targetId: string, duration: number, mode: 'medir' | 'barrido' | 'seguir' = 'medir') {
+    if (this.ship.systemId === 'transito') { this.say('aviso', 'Los sensores no ven fuera de la burbuja.'); return; }
+    if (!this.ship.instruments[inst]) { this.say('aviso', `${INSTRUMENTS[inst].name} está apagado.`); return; }
+    let needed = duration;
+    let coneDeg = INSTRUMENTS[inst].fovDeg;
+    if (mode === 'barrido') {
+      const p = this.kb.predict(targetId, this.t);
+      const est = this.shipEst();
+      let sigAng = p ? (3 * p.sigma) / Math.max(1, len(sub(p.r, est.r))) : Math.PI;
+      // una luna no puede estar lejos de su planeta: el barrido se limita a la región orbital alrededor del padre
+      const trk = this.kb.tracks.get(targetId);
+      if (trk?.parent && trk.kind !== 'planet' && this.kb.tracks.get(trk.parent)?.kind !== 'star') {
+        const pp = this.kb.predict(trk.parent, this.t);
+        const aEst = trk.x ? Math.hypot(trk.x[0], trk.x[1], trk.x[2]) : this.trackSemiMajor(targetId);
+        if (pp && aEst) {
+          sigAng = (1.4 * aEst + pp.sigma * 2) / Math.max(1, len(sub(pp.r, est.r)));
+          // el barrido de una luna se centra en su planeta: cubre toda su región orbital
+          this.ap.point = 'target'; this.targetId = trk.parent; this.flags.barridoReturn = targetId;
+          this.say('ciencia', `Barrido centrado en ${this.kb.tracks.get(trk.parent)?.name}: cubre la región orbital de ${trk.name}.`);
+        }
+      }
+      const half = (INSTRUMENTS[inst].fovDeg * DEG) / 2;
+      const coneHalf = Math.max(half, Math.min(sigAng, Math.PI / 2));
+      coneDeg = (2 * coneHalf) / DEG;
+      // el barrido cubre el cono con mosaicos del campo del instrumento; la sensibilidad por mosaico baja si el total excede 24 h
+      needed = Math.min(duration * Math.pow(coneHalf / half, 2), 24 * HOUR);
+    }
+    if (mode === 'seguir') { needed = duration; this.ap.point = 'target'; this.targetId = targetId; }
+    this.obs = { inst, targetId, mode, duration, elapsed: 0, needed, status: 'Integrando…', coneDeg, nextShot: 0 };
+    this.say('ciencia', `${mode === 'barrido' ? 'Barrido' : 'Observación'} con ${INSTRUMENTS[inst].name}: ${this.kb.tracks.get(targetId)?.name ?? targetId}, ${Math.round(needed)} s.`);
+  }
+
+  private stepObservation(h: number) {
+    const o = this.obs!;
+    const s = this.ship;
+    if (s.systemId === 'transito') { this.obs = null; return; }
+    // la puntería se verifica con la física (dirección verdadera retardada): si el modelo está mal, el blanco no está en el campo
+    const sys = this.u.sys(s.systemId);
+    const b = sys.byId.get(o.targetId);
+    let inField = false;
+    if (b) {
+      const ret = retardedState(sys, o.targetId, s.r, this.t);
+      const dir = norm(sub(ret.r, s.r));
+      const fwd = qRotate(s.q, v3(1, 0, 0));
+      const fov = o.mode === 'barrido' ? o.coneDeg : INSTRUMENTS[o.inst].fovDeg;
+      inField = Math.acos(Math.max(-1, Math.min(1, dot(dir, fwd)))) <= (fov * DEG) / 2 || fov >= 360;
+    }
+    if (o.mode === 'seguir') {
+      o.elapsed += h;
+      if (o.elapsed >= (o.nextShot ?? 0)) {
+        o.nextShot = o.elapsed + 1200;
+        // cada 20 min: cámara (dirección) y, si está encendido, radar (distancia y Doppler)
+        this.ingest(measure(this.u, s, 'cam', o.targetId, 10, this.t, this.rng), true);
+        if (s.instruments.radar) this.ingest(measure(this.u, s, 'radar', o.targetId, 5, this.t, this.rng), true);
+      }
+      o.status = `Seguimiento ${fmtKm(this.kb.relSigma(o.targetId, this.t))} (relativa) · ${Math.round(o.elapsed / 60)}/${Math.round(o.needed / 60)} min`;
+      if (o.elapsed >= o.needed) { this.obs = null; this.say('ciencia', `Seguimiento de ${this.kb.tracks.get(o.targetId)?.name} terminado.`); }
+      return;
+    }
+    const stable = len(s.w) < 0.002 || o.mode === 'barrido';
+    if (stable) o.elapsed += h;
+    o.status = !stable ? 'Puntería inestable: la integración se pausa' : `Integrando ${Math.round(o.elapsed)}/${Math.round(o.needed)} s`;
+    if (o.elapsed >= o.needed) {
+      this.obs = null;
+      if (o.mode === 'barrido') {
+        const perTile = o.needed / Math.max(1, Math.pow(o.coneDeg / INSTRUMENTS[o.inst].fovDeg, 2));
+        const found = survey(this.u, s, o.inst === 'ir' ? 'ir' : 'cam', o.coneDeg, Math.min(o.duration, perTile), this.t);
+        if (this.flags.barridoReturn && !found.length) { this.targetId = String(this.flags.barridoReturn); delete this.flags.barridoReturn; }
+        if (!found.length) { this.say('ciencia', 'Barrido completado: nada sobre el umbral de detección en la región.'); return; }
+        for (const f of found) this.ingestDetection(f.id, f.dir, o.inst);
+        if (this.flags.barridoReturn) { this.targetId = String(this.flags.barridoReturn); delete this.flags.barridoReturn; }
+        return;
+      }
+      if (!inField && b) { this.say('ciencia', `Sin detección: el objetivo no estuvo en el campo de ${INSTRUMENTS[o.inst].name}. ¿El modelo es impreciso? Probá un barrido.`); return; }
+      const m = measure(this.u, s, o.inst, o.targetId, o.duration, this.t, this.rng);
+      this.ingest(m);
+    }
+  }
+
+  /** Detección de un objeto en un barrido: crea o actualiza su pista. */
+  private ingestDetection(id: string, dirTrue: Vec3, inst: InstrumentId) {
+    const sys = this.u.sys(this.ship.systemId);
+    const b = sys.byId.get(id)!;
+    const sig = INSTRUMENTS[inst].resolution * 2;
+    const dir = norm(add(dirTrue, v3(this.rng.gauss(0, sig), this.rng.gauss(0, sig), this.rng.gauss(0, sig))));
+    let tr = this.kb.tracks.get(id);
+    const est = this.shipEst();
+    if (!tr) {
+      tr = this.kb.addTrack({ id, name: `${sys.def.name} — objeto nuevo (${id === 'tizon' ? 'c' : id})`, kind: b.kind, parent: b.parent, systemId: sys.def.id, provenance: 'Descubierto por la Golondrina' });
+      this.say('ciencia', `¡Descubrimiento! Objeto no catalogado en ${sys.def.name}. Designación provisoria: ${tr.name}.`);
+      tr.radius = { v: b.radius * (1 + this.rng.gauss(0, 0.3)), s: b.radius * 0.4 };
+      if (b.mass > 1e18) tr.mass = { v: b.mass * (1 + this.rng.gauss(0, 0.5)), s: b.mass * 0.6 };
+    }
+    if (!tr.x || this.trackLost(tr.id, dir)) this.initTrackFromDirection(tr.id, dir, est.r);
+    else { this.setParentRel(id); this.kb.updateDirection(id, dir, this.t, sig, est.r, 0, !!this.kb.parentRel); this.kb.parentRel = null; }
+    this.say('ciencia', `Detectado ${tr.name} (${inst === 'ir' ? 'firma térmica' : 'luz reflejada'}). Elipse 1σ: ${fmtKm(this.kb.predict(id, this.t)?.sigma ?? 0)}.`);
+  }
+
+  /** Inicializa la órbita de una pista con sólo una dirección: región admisible (distancia supuesta). */
+  private initTrackFromDirection(id: string, dir: Vec3, shipR: Vec3) {
+    const tr = this.kb.tracks.get(id)!;
+    this.setParentRel(id);
+    const rel0 = this.kb.parentRel;
+    this.kb.parentRel = null;
+    const parPred = tr.parent ? this.kb.predict(tr.parent, this.t) : null;
+    // con navegación relativa, el padre se ubica respecto de la nave (consistente con la puntería)
+    const par = parPred && rel0 ? { ...parPred, r: add(shipR, rel0.r), sigma: 0 } : parPred;
+    if (!par || !tr.parent) return;
+    const parTr = this.kb.tracks.get(tr.parent)!;
+    const muP = parTr.kind === 'star' ? G * (this.kb.starMass.get(tr.systemId)?.v ?? 0) : G * (parTr.mass?.v ?? 0);
+    // distancia supuesta: radio inferido si existe, si no, la distancia al padre
+    const prevR = tr.x ? Math.hypot(tr.x[0], tr.x[1], tr.x[2]) : null;
+    const aGuess = tr.inferred?.a ?? tr.nominalA ?? prevR ?? Math.max(1e7, len(sub(par.r, shipR)) * 0.2);
+    // intersección rayo–esfera de radio aGuess alrededor del padre
+    const oc = sub(shipR, par.r);
+    const bq = dot(oc, dir), cq = dot(oc, oc) - aGuess * aGuess;
+    const disc = bq * bq - cq;
+    let dist = disc > 0 ? Math.max(1e6, -bq - Math.sqrt(disc) > 0 ? -bq - Math.sqrt(disc) : -bq + Math.sqrt(disc)) : len(oc);
+    // con plano orbital conocido, elegir la intersección más cercana a ese plano
+    if (disc > 0 && tr.planeN) {
+      const roots = [-bq - Math.sqrt(disc), -bq + Math.sqrt(disc)].filter(x => x > 1e6);
+      const off = (dd: number) => Math.abs(dot(sub(add(shipR, scale(dir, dd)), par.r), tr.planeN!));
+      if (roots.length) dist = roots.reduce((a, b) => (off(a) <= off(b) ? a : b));
+    }
+    const pos = add(shipR, scale(dir, dist));
+    const rel = sub(pos, par.r);
+    const planeKnown = !!tr.planeN;
+    const nrm = tr.planeN ?? this.kb.planeNormal.get(tr.systemId) ?? v3(0, 0, 1);
+    const vc = Math.sqrt(muP / Math.max(len(rel), 1));
+    // velocidad circular en el plano (proyectando la posición sobre él si el plano es conocido)
+    const relIn = sub(rel, scale(nrm, dot(rel, nrm)));
+    const vel = scale(norm(cross(nrm, len(relIn) > 1 ? relIn : rel)), vc);
+    const sigPerp = rel0 ? dist * 2e-6 + 2e4 : Math.max(dist * 2e-6, this.kb.ship.sigR + par.sigma * 0.1);
+    const sigLos = tr.nominalA ? 0.08 * tr.nominalA + par.sigma : Math.max(dist * 0.25, (tr.inferred?.aSig ?? 0) * 2);
+    this.kb.initOrbitLos(id, { r: rel, v: vel }, this.t - dist / C, dir, sigLos, sigPerp, vc * (planeKnown ? 0.08 : 0.6));
+    tr.inferred = null;
+    tr.status = 'observado';
+    tr.lastEmit = this.t - dist / C; tr.lastRecv = this.t; tr.nObs = 1;
+  }
+
+  /** Semieje mayor estimado de una pista (del estado del EKF). */
+  trackSemiMajor(id: string): number | null {
+    const tr = this.kb.tracks.get(id);
+    if (!tr?.x) return null;
+    const mu = this.kb.muParent(tr);
+    if (mu <= 0) return null;
+    const r = Math.hypot(tr.x[0], tr.x[1], tr.x[2]), v2 = tr.x[3] ** 2 + tr.x[4] ** 2 + tr.x[5] ** 2;
+    const a = 1 / (2 / r - v2 / mu);
+    return a > 0 && Number.isFinite(a) ? a : r;
+  }
+
+  /** Pista 'perdida': su incertidumbre supera el tamaño de la órbita (el EKF lineal ya no sirve). */
+  /** Dirección prevista (unitaria) del cuerpo vista desde la nave, en el mismo marco que la puntería. */
+  predictedDir(id: string): Vec3 | null {
+    const tr = this.kb.tracks.get(id);
+    if (!tr || this.ship.systemId === 'transito') return null;
+    const est = this.shipEst();
+    if (tr.parent && tr.kind !== 'planet' && this.t - Number(this.flags[`radar:${tr.parent}`] ?? -1e12) < 3 * 86400) {
+      const sys = this.u.sys(this.ship.systemId);
+      const pr = this.kb.propagateTrack(tr, this.t);
+      if (pr && sys.byId.has(tr.parent)) return norm(add(sub(sys.stateOf(tr.parent, this.t).r, this.ship.r), v3(pr.x[0], pr.x[1], pr.x[2])));
+    }
+    const p = this.kb.predict(id, this.t);
+    return p ? norm(sub(p.r, est.r)) : null;
+  }
+
+  trackLost(id: string, measuredDir?: Vec3): boolean {
+    const tr = this.kb.tracks.get(id);
+    if (!tr?.x || !tr.parent || tr.kind === 'planet') return false;
+    if (measuredDir) {
+      // innovación angular enorme: el filtro lineal no puede absorberla → reiniciar desde la detección
+      const pd = this.predictedDir(id);
+      const dist = len(sub(this.kb.predict(id, this.t)?.r ?? v3(), this.shipEst().r)) || 1;
+      const sigAngPred = this.kb.relSigma(id, this.t) / dist;
+      if (pd && Math.acos(Math.max(-1, Math.min(1, dot(pd, measuredDir)))) > Math.max(0.6 * DEG, 4 * sigAngPred)) return true;
+    }
+    const r = Math.hypot(tr.x[0], tr.x[1], tr.x[2]);
+    return this.kb.relSigma(id, this.t) > 0.3 * r;
+  }
+
+  /** Aplica una medición al modelo y a la investigación. */
+  /** Radiociencia: seguir con radar al propio cuerpo de referencia ≥ 6 h dentro de su esfera de influencia revela su masa
+   *  (la curvatura de nuestra trayectoria relativa). Estimador simulado con σ = 0,3 %. */
+  private planetMassFromTracking(id: string) {
+    const tr = this.kb.tracks.get(id);
+    if (!tr || tr.kind !== 'planet' || !tr.mass || tr.mass.s / tr.mass.v < 0.004 || this.ship.systemId === 'transito') return;
+    const sys = this.u.sys(this.ship.systemId);
+    if (sys.referenceBody(this.ship.r, this.t).id !== id) { delete this.flags[`massArc:${id}`]; return; }
+    const k = `massArc:${id}`;
+    const prev = String(this.flags[k] ?? '').split(',').filter(Boolean).map(Number);
+    prev.push(this.t);
+    this.flags[k] = prev.join(',');
+    if (prev.length >= 4 && this.t - prev[0] >= 6 * 3600) {
+      const truth = sys.byId.get(id)!.mass;
+      const before = tr.mass.v;
+      tr.mass = { v: truth * (1 + this.rng.gauss(0, 0.003)), s: truth * 0.003 };
+      this.kb.addFact(id, { key: 'masa', label: 'Masa (dinámica de nuestra trayectoria)', value: `${(tr.mass.v / 1.8982e27).toFixed(4)} ± ${(tr.mass.s / 1.8982e27).toFixed(4)} M♃`, source: 'medido', tEmit: this.t, tRecv: this.t });
+      this.say('ciencia', `Radiociencia: tras ${((this.t - prev[0]) / 3600).toFixed(1)} h de seguimiento, la masa de ${tr.name} es ${(tr.mass.v / 1.8982e27).toFixed(3)} M♃ (${((tr.mass.v / before - 1) * 100).toFixed(1)} % respecto del valor de la Petrel). Las órbitas de sus lunas se recalculan.`);
+    }
+  }
+
+  /** Navegación relativa a un planeta medido con radar en las últimas 24 h: vector nave→planeta (con su ruido). */
+  private setParentRel(trackId: string) {
+    this.kb.parentRel = null;
+    const tr = this.kb.tracks.get(trackId);
+    if (!tr?.parent || this.ship.systemId === 'transito') return;
+    const tRad = Number(this.flags[`radar:${tr.parent}`] ?? -1e12);
+    if (this.t - tRad > 3 * 86400) return; // cámara de navegación de gran campo + rango de radar de hasta 3 días
+    const sys = this.u.sys(this.ship.systemId);
+    if (!sys.byId.has(tr.parent)) return;
+    const st = sys.stateOf(tr.parent, this.t);
+    const r = sub(st.r, this.ship.r), d = len(r);
+    const nz = 1.5e-6 * d + 20;
+    this.kb.parentRel = { id: tr.parent, r: add(r, v3(this.rng.gauss(0, nz), this.rng.gauss(0, nz), this.rng.gauss(0, nz))), v: add(sub(st.v, this.ship.v), v3(this.rng.gauss(0, 0.05), this.rng.gauss(0, 0.05), this.rng.gauss(0, 0.05))) };
+  }
+
+  ingest(m: Measurement, quiet = false) {
+    const name = this.kb.tracks.get(m.targetId)?.name ?? m.targetId;
+    if (m.ok && m.instrument === 'radar') { this.flags[`radar:${m.targetId}`] = this.t; this.planetMassFromTracking(m.targetId); }
+    this.setParentRel(m.targetId);
+    if (!m.ok) { if (!quiet) this.say('ciencia', `${INSTRUMENTS[m.instrument].name} → ${name}: ${m.reason}`); return; }
+    const est = this.shipEst();
+    const tr = this.kb.tracks.get(m.targetId);
+    if (m.dir && m.sigAng !== undefined && tr) {
+      if (!tr.x || this.trackLost(m.targetId, m.dir)) this.initTrackFromDirection(m.targetId, m.dir, est.r);
+      else this.kb.updateDirection(m.targetId, m.dir, m.tRecv, m.sigAng, est.r, 0, !!this.kb.parentRel);
+    }
+    if (m.range !== undefined && m.rangeSig !== undefined && tr?.x) {
+      const rr = m.range + (tr.kind === 'probe' || tr.kind === 'station' ? 0 : (tr.radius?.v ?? 0));
+      const diff = !!this.kb.parentRel;
+      this.kb.updateRange(m.targetId, rr, m.tRecv, m.rangeSig + (tr.radius?.s ?? 0), est.r, diff);
+      if (m.rangeRate !== undefined) this.kb.updateRangeRate(m.targetId, m.rangeRate, m.tRecv, 0.02, est.r, est.v, diff);
+      // navegación relativa: radar + ángulo a un cuerpo masivo fijan la posición propia respecto de él
+      if (m.instrument === 'radar' && (tr.kind === 'planet' || tr.kind === 'moon')) this.relativeNav(m.targetId, m.rangeSig);
+    }
+    if (m.angDiam && tr && m.range === undefined) {
+      const p = this.kb.predict(m.targetId, this.t);
+      if (p) {
+        const d = len(sub(p.r, est.r));
+        const R = (m.angDiam * d) / 2;
+        const sR = Math.hypot((m.angDiamSig ?? 0) * d / 2, R * p.sigma / d);
+        if (!tr.radius || sR < tr.radius.s) tr.radius = { v: R, s: sR };
+      }
+    }
+    const p = this.kb.predict(m.targetId, this.t);
+    let text = `${INSTRUMENTS[m.instrument].name} → ${name}:`;
+    if (m.magnitude !== undefined) text += ` mag ${m.magnitude.toFixed(2)};`;
+    if (m.range !== undefined) text += ` distancia ${fmtKm(m.range)} ± ${m.rangeSig! < 1 ? m.rangeSig!.toFixed(2) + ' m' : Math.round(m.rangeSig!) + ' m'};`;
+    if (m.rangeRate !== undefined) text += ` vel. radial ${m.rangeRate.toFixed(2)} m/s;`;
+    if (m.thermal) text += ` disco ${m.thermal.tDisk.toFixed(0)} K${m.thermal.tHot ? `, zona caliente ${m.thermal.tHot.toFixed(0)} ± ${m.thermal.tHotSig.toFixed(0)} K` : ''}${m.thermal.eclipsed ? ' (en eclipse)' : ''};`;
+    if (m.spectrum) text += ` ${m.spectrum.geometry}: ${m.spectrum.species.map(s => `${s.name} (SNR ${s.snr.toFixed(0)})`).join(', ')};`;
+    if (p) text += ` posición ±${fmtKm(p.sigma)}.`;
+    this.kb.parentRel = null;
+    if (!quiet) this.say('ciencia', text);
+    this.science.dataValue += 1;
+    // investigación
+    if (m.targetId === 'ambar') {
+      if (m.thermal) {
+        const amb = this.u.sys('gj784').byId.get('ambar')!.elements!;
+        void amb;
+        const meanAnom = this.ambarMeanAnomalyEstimate(m.tEmit);
+        onAmbarThermal(this.science, this.t, m.thermal, meanAnom);
+      }
+      if (m.spectrum) onAmbarSpectrum(this.science, this.t, m.spectrum.species, m.spectrum.geometry);
+    }
+    if (m.targetId === 'ambar' || m.targetId === 'plomo') this.checkAmbarOrbit();
+  }
+
+  /** Anomalía media de Ámbar según el MODELO (para ordenar la serie térmica). */
+  ambarMeanAnomalyEstimate(t: number): number {
+    const tr = this.kb.tracks.get('ambar');
+    const cz = this.kb.tracks.get('cierzo');
+    if (!tr?.x || !cz?.mass) return 0;
+    const pr = this.kb.propagateTrack(tr, t);
+    if (!pr) return 0;
+    const el = elementsFromState({ r: v3(pr.x[0], pr.x[1], pr.x[2]), v: v3(pr.x[3], pr.x[4], pr.x[5]) }, G * cz.mass.v, t);
+    return (el.M0 * 180) / Math.PI;
+  }
+
+  private checkAmbarOrbit() {
+    const a = this.kb.tracks.get('ambar'), p = this.kb.tracks.get('plomo'), cz = this.kb.tracks.get('cierzo');
+    if (!a?.x || !a.P || !cz?.mass || a.nObs < 6) return;
+    const aEst = this.trackSemiMajor('ambar') ?? 0;
+    const P = 2 * Math.PI * Math.sqrt(Math.max(aEst, 1) ** 3 / (G * cz.mass.v));
+    if (this.t - (a.arcStart ?? this.t) < 0.3 * P) { if (this.t - Number(this.flags.arcNoteT ?? -1e9) > 7200) { this.flags.arcNoteT = this.t; this.science.notes.push(`Órbita de Ámbar: arco observado ${((this.t - (a.arcStart ?? this.t)) / 3600).toFixed(1)} h de ~${(P / 3600).toFixed(0)} h; hace falta ≥ 30 % para estimar la excentricidad.`); } return; }
+    const mu = G * cz.mass.v;
+    const el = elementsFromState({ r: v3(a.x[0], a.x[1], a.x[2]), v: v3(a.x[3], a.x[4], a.x[5]) }, mu, a.epoch);
+    // σ de e aproximada desde la covarianza de velocidad
+    const sv = Math.sqrt((a.P.d[21] + a.P.d[28] + a.P.d[35]) / 3);
+    const vc = Math.sqrt(mu / el.a);
+    const eSig = Math.max(0.0005, (2 * sv) / vc, 0.6 * cz.mass.s / cz.mass.v); // la masa del planeta mal conocida distorsiona la forma ajustada
+    let ratio: number | null = null;
+    if (p?.x && p.nObs >= 6 && this.t - (p.arcStart ?? this.t) > 0.3 * P * 2) {
+      const ep = elementsFromState({ r: v3(p.x[0], p.x[1], p.x[2]), v: v3(p.x[3], p.x[4], p.x[5]) }, mu, p.epoch);
+      ratio = Math.pow(ep.a / el.a, 1.5);
+    }
+    onAmbarOrbit(this.science, this.t, el.e, eSig, ratio);
+  }
+
+  /** Navegación relativa (aproximación declarada): tras medir distancia y dirección a un cuerpo, el error de la posición
+   *  propia queda igual al error del modelo de ese cuerpo (más el ruido de la medición): la geometría relativa es exacta. */
+  relativeNav(bodyId: string, rangeSig: number) {
+    if (this.ship.systemId === 'transito') return;
+    const p = this.kb.predict(bodyId, this.t);
+    const sys = this.u.sys(this.ship.systemId);
+    if (!p || !sys.byId.has(bodyId)) return;
+    const st = sys.stateOf(bodyId, this.t);
+    const d = len(sub(st.r, this.ship.r));
+    const noise = Math.hypot(rangeSig, 1.5e-6 * d);
+    const errBody = sub(p.r, st.r);
+    const errVBody = sub(p.v, st.v);
+    {
+      this.kb.ship.err = add(errBody, v3(this.rng.gauss(0, noise), this.rng.gauss(0, noise), this.rng.gauss(0, noise)));
+      this.kb.ship.errV = add(errVBody, v3(this.rng.gauss(0, 0.05), this.rng.gauss(0, 0.05), this.rng.gauss(0, 0.05)));
+      this.kb.ship.sigR = Math.max(noise, p.sigma);
+      this.kb.ship.sigV = 0.1;
+      this.kb.ship.fixTime = this.t;
+    }
+  }
+
+  // ── Navegación: fijar posición, maniobras ────────────────────────────────────
+  navFix() {
+    const s = this.ship;
+    if (s.systemId === 'transito') return;
+    const nav = this.kb.ship;
+    if (s.systemId === 'hr7703') {
+      nav.err = v3(this.rng.gauss(0, 5), this.rng.gauss(0, 5), this.rng.gauss(0, 5)); nav.errV = v3(); nav.sigR = 8; nav.sigV = 0.005;
+      // las balizas también transmiten la efeméride de la estación (su órbita envejece si no se renueva)
+      const home = this.u.sys('hr7703');
+      const st = home.stateOf('umbral', this.t), pc = home.stateOf('ceniza', this.t);
+      const n = () => this.rng.gauss(0, 3);
+      this.kb.initOrbit('umbral', { r: add(sub(st.r, pc.r), v3(n(), n(), n())), v: sub(st.v, pc.v) }, this.t, 5, 0.002);
+      this.say('info', 'Fijación con balizas de Umbral: ±8 m (efeméride de la estación actualizada).');
+      return;
+    }
+    // dirección a la estrella (rastreador estelar, 1 µrad) + distancia por radar a un cuerpo bien rastreado
+    const r = len(s.r);
+    let sigRad = nav.sigR;
+    let source = 'sin referencia de distancia mejor que la actual';
+    if (s.instruments.radar) {
+      for (const tr of this.kb.tracks.values()) {
+        if (tr.systemId !== s.systemId || tr.kind === 'star' || !tr.x) continue;
+        const p = this.kb.predict(tr.id, this.t);
+        if (!p) continue;
+        const d = len(sub(p.r, this.shipEst().r));
+        const b = this.u.sys(s.systemId).byId.get(tr.id)!;
+        const sigma = b.surface.crossSection ?? Math.PI * b.radius * b.radius * 0.1;
+        if (d < 5e7 * Math.pow(sigma, 0.25) && p.sigma < sigRad) { sigRad = Math.max(p.sigma, 50); source = `radar a ${tr.name}`; }
+      }
+    }
+    const sigTan = Math.max(1e-6 * r, 20);
+    const sig = Math.hypot(sigTan, sigRad);
+    // medición sintética de la posición (verdad + ruido) y combinación de Kalman con la estimación previa
+    const k = (nav.sigR * nav.sigR) / (nav.sigR * nav.sigR + sig * sig);
+    const z = v3(this.rng.gauss(0, sig / Math.sqrt(3)), this.rng.gauss(0, sig / Math.sqrt(3)), this.rng.gauss(0, sig / Math.sqrt(3)));
+    nav.err = add(nav.err, scale(sub(z, nav.err), k));
+    nav.sigR = Math.sqrt(1 / (1 / (nav.sigR * nav.sigR) + 1 / (sig * sig)));
+    nav.errV = scale(nav.errV, 0.3); nav.sigV = Math.max(0.01, nav.sigV * 0.3);
+    nav.fixTime = this.t;
+    this.say('info', `Fijación de posición (rastreador estelar + ${source}): ±${fmtKm(nav.sigR)}.`);
+  }
+
+  addManeuver(t: number, dv: Vec3, refId: string) {
+    const m: Maneuver = { id: this.maneuverId++, t, dv, frame: 'orbital', refId };
+    this.maneuvers.push(m);
+    return m;
+  }
+
+  /** Programa el asistente para ejecutar la próxima maniobra con el motor principal. */
+  armBurn(m: Maneuver) {
+    const sh = this.shipStateAt(m.refId, m.t);
+    if (!sh) return;
+    // igualar velocidad con un objetivo: Δv recalculado con el estado actual (corrige errores del primer encendido)
+    if (m.matchTarget) {
+      const tp = this.kb.predict(m.matchTarget, m.t), rp = this.kb.predict(m.refId, m.t);
+      if (tp && rp) m.dv = inertialToOrbital(sub(sub(tp.v, rp.v), sh.v), sh.r, sh.v);
+    }
+    m.armed = true;
+    // dirección inercial evaluada en el instante de la maniobra (propagación kepleriana del modelo)
+    const dvI = orbitalToInertial(m.dv, sh.r, sh.v);
+    const dur = burnDuration(this.ship, len(m.dv));
+    this.ap.burn = { active: true, dvRemaining: dvI, tStart: m.t - dur / 2, label: `Δv ${len(m.dv).toFixed(1)} m/s (${dur.toFixed(0)} s)` };
+    this.ap.point = 'node';
+    this.say('asistente', `Asistente: orientando al vector de maniobra; encendido de ${dur.toFixed(0)} s centrado en el nodo.`);
+  }
+
+  /** Estado estimado de la nave relativo a un cuerpo, propagado (Kepler, modelo) hasta t. */
+  shipStateAt(refId: string, t: number): { r: Vec3; v: Vec3 } | null {
+    const est = this.shipEst();
+    const p0 = this.kb.predict(refId, this.t);
+    const p1 = this.kb.predict(refId, t);
+    if (!p0 || !p1) return null;
+    const rel = { r: sub(est.r, p0.r), v: sub(est.v, p0.v) };
+    const tr = this.kb.tracks.get(refId);
+    const mu = tr?.kind === 'star' ? G * (this.kb.starMass.get(this.ship.systemId)?.v ?? 0) : G * (tr?.mass?.v ?? 0);
+    return mu > 0 && Math.abs(t - this.t) > 1 ? propagate(rel, mu, t - this.t) : rel;
+  }
+
+  /** Asistente de encuentro: dos encendidos (transferencia de Lambert sobre el modelo) hacia el objetivo. */
+  planRendezvous(): boolean {
+    const s = this.ship;
+    if (!this.targetId || s.systemId === 'transito' || s.docked) { this.say('aviso', 'Encuentro: elegí un objetivo en este sistema.'); return false; }
+    const est = this.shipEst();
+    const p = planRendezvous(this.kb, s.systemId, this.targetId, est.r, est.v, this.t);
+    if (!p.ok) { this.say('aviso', `Encuentro: ${p.reason}`); return false; }
+    const sh1 = this.shipStateAt(p.refId, p.t1)!;
+    this.maneuvers = [];
+    this.ap.burn = null;
+    const m1 = this.addManeuver(p.t1, inertialToOrbital(p.dv1, sh1.r, sh1.v), p.refId);
+    const m2 = this.addManeuver(p.t2, v3(), p.refId);
+    m2.auto = true; m2.matchTarget = this.targetId;
+    this.armBurn(m1);
+    const name = this.kb.tracks.get(this.targetId)?.name ?? this.targetId;
+    const ve = SHIP.main.isp * 9.80665;
+    const prop = shipMass(s) * (1 - Math.exp(-p.dvTotal / ve));
+    this.say('asistente', `Encuentro con ${name}: encendido de ${len(p.dv1).toFixed(0)} m/s en ${((p.t1 - this.t) / 60).toFixed(0)} min, vuelo de ${((p.t2 - p.t1) / 3600).toFixed(1)} h y frenado de ~${len(p.dv2).toFixed(0)} m/s (Δv total ${p.dvTotal.toFixed(0)} m/s, ~${(prop / 1e3).toFixed(1)} t LH₂). El frenado se arma solo; después, aproximación con lidar.`);
+    return true;
+  }
+
+  // ── Pliegue ──────────────────────────────────────────────────────────────────
+  armWarp(plan: WarpPlan, predictedExitModel: Vec3, sigma: number) {
+    this.warp.plan = plan;
+    this.flags.planSigma = sigma;
+    (this.flags as Record<string, unknown>).planExitModel = JSON.stringify(predictedExitModel);
+    this.say('info', `Plan de pliegue cargado: ${this.u.sys(plan.destSystem).def.name}, ${plan.vEffC.toFixed(0)} c, dispersión prevista ±${fmtKm(sigma)}.`);
+  }
+
+  warpBlockers(): string[] {
+    return formationBlockers(this.u, this.ship, this.warp.plan, this.t, { mainOn: (this.lastAct?.thrustMain ?? 0) > 0 });
+  }
+
+  formWarp(): boolean {
+    const bl = this.warpBlockers();
+    if (bl.length) { this.say('aviso', `No se puede formar el campo: ${bl.join(' ')}`); return false; }
+    this.ap.point = 'killrot';
+    beginFormation(this.warp, this.u, this.ship, this.t);
+    this.say('info', 'Formación del campo: 90 s. Mantené la nave quieta y el motor apagado.');
+    return true;
+  }
+
+  abortTransit() {
+    const tr = this.warp.transit;
+    if (!tr || this.warp.phase !== 'transit' || tr.aborted) return;
+    if (this.ship.accumulator < WARP.formationEnergy) { this.say('alarma', `Aborto imposible: el acumulador tiene ${(this.ship.accumulator / 1e9).toFixed(2)} GJ y se necesitan ${WARP.formationEnergy / 1e9} GJ.`); return; }
+    this.ship.accumulator -= WARP.formationEnergy;
+    tr.aborted = true; tr.tAbort = this.t;
+    this.say('aviso', 'Aborto: el campo se invierte hacia la superficie isopotencial de partida.');
+  }
+
+  takeAltExit() {
+    const tr = this.warp.transit;
+    if (!tr || !tr.plan.altExit || tr.usingAlt) return;
+    if (this.ship.accumulator < WARP.altExitEnergy) { this.say('aviso', 'Energía insuficiente para la salida alternativa.'); return; }
+    this.ship.accumulator -= WARP.altExitEnergy;
+    tr.usingAlt = true;
+    this.say('aviso', 'Salida alternativa seleccionada.');
+  }
+
+  private forceCollapse(why: string) {
+    const tr = this.warp.transit!;
+    const prog = transitProgress(tr, this.t);
+    this.say('alarma', `¡COLAPSO FORZADO del campo: ${why}!`);
+    if (prog < 0.5) { tr.aborted = true; tr.tAbort = this.t; tr.tArrive = this.t; tr.tStart = this.t - 1; }
+    tr.dispersion = scale(tr.dispersion, WARP.forcedDispersionMul);
+    this.ship.tRing += WARP.forcedHeat / 9e6;
+    this.ship.components.ring.health = Math.max(0, this.ship.components.ring.health - WARP.forcedRingDamage);
+    this.ship.components.ring.status = 'degradado';
+    this.completeExit();
+  }
+
+  private completeExit() {
+    const tr = this.warp.transit!;
+    const planExit = tr.usingAlt && tr.plan.altExit ? tr.plan.altExit : tr.plan.exit;
+    const phiEntry = tr.phiEntry;
+    const res = resolveExit(this.warp, this.u, this.ship, this.t, this.rng);
+    for (const m of res.messages) this.say(res.forced ? 'alarma' : 'mision', m);
+    this.warpIdx = 0;
+    this.stopRequested = true; // no seguir integrando a la aceleración del tránsito después de salir
+    // el estimador propio: la computadora cree estar en la salida planificada, con la velocidad del modelo
+    const sid = res.sysId;
+    const ref = modelReference(this.kb, sid, planExit, this.t);
+    const vRelModel = sub(this.ship.v, this.u.sys(sid).stateOf(res.refId, this.t).v);
+    const estV = add(ref.v, vRelModel);
+    this.kb.ship.systemId = sid;
+    this.kb.ship.err = sub(planExit, this.ship.r);
+    this.kb.ship.errV = sub(estV, this.ship.v);
+    this.kb.ship.sigR = Math.max(Number(this.flags.planSigma) || 1e6, len(this.kb.ship.err) * 0.5);
+    this.kb.ship.sigV = Math.max(1, len(this.kb.ship.errV));
+    // medición de salida: nivel del campo (Φ) + sensor de tensión (τ) → distancia y masa de la estrella
+    this.exitMeasurement(sid, phiEntry);
+    this.navCtx = this.computeNav();
+  }
+
+  /** El tránsito como instrumento: r★ = √(2|Φ★|/τ★), M★ = |Φ★|·r★/G (sensor de tensión: postulado ficticio). */
+  private exitMeasurement(sid: string, phiEntry: number) {
+    const s = this.ship;
+    const tauTrue = this.u.tau(sid, s.r, this.t);
+    const tauMeas = tauTrue * (1 + this.rng.gauss(0, 0.001));
+    const info = this.navInfo(sid);
+    const est = this.shipEst();
+    const bodies = modelBodies(this.kb, sid, this.t).filter(b => b.kind !== 'star');
+    let phiPl = 0, tauPl = 0;
+    for (const b of bodies) { const d = len(sub(est.r, b.p)); phiPl -= b.mu / d; tauPl += (2 * b.mu) / (d * d * d); }
+    const phiGal = modelPhi(this.kb, info, est.r, this.t, []);
+    const phiStar = phiEntry - phiGal - phiPl;
+    const tauStar = tauMeas - tauPl;
+    if (tauPl > 0.15 * tauMeas || phiStar >= 0) { this.say('ciencia', 'Medición de salida: cerca de un planeta; la contribución estelar no se puede separar con confianza.'); return; }
+    const known = this.kb.starMass.get(sid)!;
+    if (known.s / known.v < 0.01) {
+      // masa ya conocida: el nivel Φ basta para la distancia (r = GM/|Φ★|) → fijación de posición
+      const rK = (G * known.v) / Math.abs(phiStar);
+      const dirK = norm(scale(s.r, -1));
+      this.kb.ship.err = sub(scale(norm(add(dirK, v3(this.rng.gauss(0, 1e-6), this.rng.gauss(0, 1e-6), this.rng.gauss(0, 1e-6)))), -rK), s.r);
+      this.kb.ship.sigR = Math.max(rK * known.s / known.v, 1e-6 * rK);
+      this.say('ciencia', `Salida en sistema conocido: posición fijada por el nivel del campo (±${fmtKm(this.kb.ship.sigR)}).`);
+      return;
+    }
+    const r = Math.sqrt((2 * Math.abs(phiStar)) / tauStar);
+    const M = (Math.abs(phiStar) * r) / G;
+    const sigFrac = Math.hypot(0.0005, tauPl / tauMeas * 0.3);
+    const prior = this.kb.starMass.get(sid)!;
+    const sM = M * sigFrac * 2;
+    const w = 1 / (prior.s * prior.s), wm = 1 / (sM * sM);
+    const Mnew = (prior.v * w + M * wm) / (w + wm);
+    const ratio = (Mnew / prior.v - 1) * 100;
+    this.kb.starMass.set(sid, { v: Mnew, s: Math.sqrt(1 / (w + wm)) });
+    // posición propia: dirección a la estrella medida + distancia r
+    const dirStar = norm(scale(s.r, -1));
+    const noisy = norm(add(dirStar, v3(this.rng.gauss(0, 1e-6), this.rng.gauss(0, 1e-6), this.rng.gauss(0, 1e-6))));
+    const rMeas = r;
+    const estR = scale(noisy, -rMeas);
+    this.kb.ship.err = sub(estR, s.r);
+    this.kb.ship.sigR = Math.hypot(rMeas * sigFrac, 1e-6 * rMeas);
+    this.kb.addFact(sid, { key: 'masa', label: 'Masa (medición de salida)', value: `${(Mnew / 1.98847e30).toFixed(4)} ± ${(Math.sqrt(1 / (w + wm)) / 1.98847e30).toFixed(4)} M☉`, source: 'ficcion', tEmit: this.t, tRecv: this.t, note: 'Nivel del campo Φ (motor) + gradiente de marea τ (sensor de tensión): postulado ficticio.' });
+    this.say('ciencia', `Medición de salida: r★ = ${(rMeas / 1.495978707e11).toFixed(4)} UA, M★ = ${(M / 1.98847e30).toFixed(3)} M☉. ${Math.abs(ratio) > 1 ? `La estrella es ${Math.abs(ratio).toFixed(1)} % ${ratio < 0 ? 'menos' : 'más'} masiva de lo que suponíamos: por eso salimos ${ratio < 0 ? 'más adentro' : 'más afuera'} de lo planeado.` : 'Coincide con el modelo previo.'}`);
+    this.flags.massMeasured = true;
+  }
+
+  // ── Remolque (fracaso recuperable) ───────────────────────────────────────────
+  /** Pide a Umbral que envíe un remolque. El pedido viaja a velocidad luz; el remolque, a ~60 km/s tras 6 h de preparación. */
+  requestTug() {
+    const s = this.ship;
+    if (s.systemId !== 'hr7703' || s.docked || this.flags.tugEta) return;
+    const port = this.portPos(this.t);
+    const d = len(sub(s.r, port));
+    const eta = this.t + d / C + 6 * HOUR + d / 60e3;
+    this.flags.tugEta = eta;
+    this.say('mision', `Pedido de remolque transmitido. Umbral lo recibirá en ${(d / C / 60).toFixed(1)} min (luz); el remolque llegará en ~${((eta - this.t) / 3600).toFixed(0)} h.`);
+  }
+
+  private stepTug() {
+    const eta = Number(this.flags.tugEta || 0);
+    if (!eta || this.t < eta || this.ship.docked) return;
+    const st = this.u.sys('hr7703').stateOf('umbral', this.t);
+    this.ship.docked = 'umbral';
+    this.ship.r = add(st.r, scale(this.portAxis(this.t), 60 + SHIP.length / 2)); this.ship.v = st.v; this.ship.w = v3();
+    this.flags.tugEta = 0; this.flags.towed = true;
+    this.say('mision', 'El remolque de Umbral nos acopló a la estación. Volvimos, aunque no por nuestros medios.');
+  }
+
+  // ── Sondas y dron ───────────────────────────────────────────────────────────
+  launchProbe(targetId: string) {
+    const s = this.ship;
+    if (s.probes <= 0) { this.say('aviso', 'No quedan sondas de muestreo.'); return; }
+    if (s.systemId === 'transito') return;
+    const sys = this.u.sys(s.systemId);
+    const p = this.kb.predict(targetId, this.t);
+    if (!p) return;
+    const d = len(sub(p.r, this.shipEst().r));
+    if (d > 3e9) { this.say('aviso', 'Objetivo fuera del alcance de las sondas (3 millones de km).'); return; }
+    const rs = this.kb.relSigma(targetId, this.t);
+    if (rs > 2e4) { this.say('aviso', `La posición del objetivo respecto de su planeta es demasiado incierta (±${fmtKm(rs)}) para guiar una sonda: refiná el modelo con radar y cámara.`); return; }
+    const vt = sys.stateOf(targetId, this.t).v;
+    const speed = Math.max(3000, len(sub(vt, s.v)));
+    const tof = Math.max(4 * HOUR, d / 12000);
+    s.probes--;
+    this.probes.push({ targetId, tLaunch: this.t, tArrive: this.t + tof, tData: this.t + tof + d / C, stage: 'vuelo', speed });
+    this.say('ciencia', `Sonda de muestreo lanzada hacia ${this.kb.tracks.get(targetId)?.name}. Llegada en ${(tof / 3600).toFixed(1)} h; los datos tardarán ${(d / C).toFixed(1)} s más en llegar.`);
+  }
+
+  private stepProbes() {
+    for (const pf of this.probes) {
+      if (pf.stage === 'vuelo' && this.t >= pf.tArrive) pf.stage = 'datos';
+      if (pf.stage === 'datos' && this.t >= pf.tData) {
+        pf.stage = 'hecho';
+        const b = this.u.sys('gj784').byId.get(pf.targetId);
+        if (b?.surface.plume) {
+          onProbeSample(this.science, this.t, b.surface.plume.species, pf.speed / 1000);
+          const k = b.surface.magnetic?.induced ?? 0;
+          onInduced(this.science, this.t, k + this.rng.gauss(0, 0.08), 0.08, 'sonda');
+          this.say('ciencia', `Datos de la sonda: atravesó la pluma de ${b.name}. Composición in situ: ${b.surface.plume.species.join(', ')}. La sonda se perdió por impactos tras el paso.`);
+        } else this.say('ciencia', 'Datos de la sonda: sobrevuelo sin plumas activas detectadas.');
+      }
+    }
+  }
+
+  isolateComponent(id: string) {
+    const c = this.ship.components[id];
+    if (!c) return;
+    c.status = 'aislado';
+    this.say('info', `${c.name} aislado: se detiene la fuga, se pierde su capacidad.`);
+  }
+
+  droneRepair(id: string) {
+    const c = this.ship.components[id];
+    if (!c || this.ship.drone !== 'bay' || this.drone) return;
+    if (this.warp.phase !== 'idle') { this.say('aviso', 'El dron no puede salir durante el pliegue.'); return; }
+    this.ship.drone = 'out';
+    this.drone = { kind: 'reparar', target: id, tEnd: this.t + 2.5 * HOUR };
+    this.say('info', `Dron afuera: reparación de ${c.name} (≈2,5 h). Evitá encender motores.`);
+  }
+
+  droneCapture() {
+    if (this.ship.drone !== 'bay' || this.drone || this.ship.systemId !== 'gj784') return;
+    const sys = this.u.sys('gj784');
+    const p = sys.stateOf('petrel', this.t);
+    const d = len(sub(p.r, this.ship.r)), rv = len(sub(p.v, this.ship.v));
+    if (d > 2000 || rv > 1.5) { this.say('aviso', `El dron necesita la Petrel a < 2 km y < 1,5 m/s (lidar: ${fmtKm(d)}, ${rv.toFixed(1)} m/s).`); return; }
+    this.ship.drone = 'out';
+    this.drone = { kind: 'capturar', target: 'petrel', tEnd: this.t + 50 * 60 };
+    this.say('info', 'Dron en camino a la Petrel. Mantené la posición relativa.');
+  }
+
+  private stepDrone() {
+    const dt = this.drone;
+    if (!dt) return;
+    const s = this.ship;
+    if (s.tel.thrustN > 0 || s.doseRate > 2e-6) {
+      const lost = s.doseRate > 2e-6 && this.rng.next() < 0.002;
+      if (lost) { this.drone = null; s.drone = 'lost'; this.say('alarma', 'Perdimos el dron: la radiación dañó su electrónica.'); return; }
+    }
+    if (this.t < dt.tEnd) return;
+    this.drone = null; s.drone = 'bay';
+    if (dt.kind === 'reparar') {
+      const c = s.components[dt.target];
+      c.health = Math.max(c.health, 0.7); c.status = 'degradado'; c.leak = 0; c.note = 'Parche del dron: 70 % de capacidad.';
+      const wing = dt.target.startsWith('rad_p') ? 'port' : 'stbd';
+      const refill = Math.min(s.coolantReserve, 1 - s.coolant[wing]);
+      s.coolant[wing] += refill; s.coolantReserve -= refill;
+      this.say('info', `Reparación completada: ${c.name} al 70 %. Lazo recargado con ${(refill * 100).toFixed(0)} % de la reserva.`);
+    } else {
+      const sys = this.u.sys('gj784');
+      const p = sys.stateOf('petrel', this.t);
+      if (len(sub(p.r, s.r)) < 3000) {
+        this.petrelRecovered = true; s.cargo += 1150;
+        sys.byId.get('petrel')!.elements = undefined;
+        sys.def.bodies = sys.def.bodies.filter(b => b.id !== 'petrel');
+        sys.order = sys.order.filter(b => b.id !== 'petrel');
+        this.say('mision', 'La Petrel está en la bodega. Su registrador sobrevivió: tres años de datos.');
+        onPetrelData(this.science, this.t);
+      } else this.say('aviso', 'El dron no alcanzó a la Petrel: nos alejamos demasiado.');
+    }
+  }
+
+  // ── Guardado ────────────────────────────────────────────────────────────────
+  save(): string {
+    const kbTracks = [...this.kb.tracks.values()].map(tr => ({ ...tr, x: tr.x ? Array.from(tr.x) : null, P: tr.P ? { n: 6, m: 6, d: Array.from(tr.P.d) } : null }));
+    return JSON.stringify({
+      v: 1, t: this.t, warpIdx: this.warpIdx, ship: this.ship, warp: this.warp,
+      kb: { tracks: kbTracks, starMass: [...this.kb.starMass], ship: this.kb.ship, log: this.kb.log, planeNormal: [...this.kb.planeNormal] },
+      ap: this.ap, rng: this.rng.save(), science: this.science, mission: this.mission, maneuvers: this.maneuvers, maneuverId: this.maneuverId,
+      obs: this.obs, probes: this.probes, drone: this.drone, log: this.log, targetId: this.targetId, refId: this.refId, settings: this.settings,
+      flags: this.flags, petrelRecovered: this.petrelRecovered, dopriH: this.dopriH, lastRef: this.lastRef, lastIllum: this.lastIllum, lastDustAlarm: this.lastDustAlarm, lastTension: this.lastTension,
+    }, (_k, v) => (v === Infinity ? 'Infinity' : v === -Infinity ? '-Infinity' : v));
+  }
+
+  static load(json: string, catalog: Catalog | null = null): Simulation {
+    const d = JSON.parse(json, (_k, v) => (v === 'Infinity' ? Infinity : v === '-Infinity' ? -Infinity : v));
+    const sim = new Simulation(catalog);
+    sim.log = [];
+    sim.t = d.t; sim.warpIdx = d.warpIdx; sim.ship = d.ship; sim.warp = d.warp; sim.ap = d.ap;
+    sim.rng.load(d.rng); sim.science = d.science; sim.mission = d.mission; sim.maneuvers = d.maneuvers; sim.maneuverId = d.maneuverId;
+    sim.obs = d.obs; sim.probes = d.probes; sim.drone = d.drone; sim.log = d.log; sim.targetId = d.targetId; sim.refId = d.refId; sim.settings = d.settings;
+    sim.flags = d.flags; sim.petrelRecovered = d.petrelRecovered; sim.dopriH = d.dopriH; sim.lastRef = d.lastRef; sim.lastIllum = d.lastIllum; sim.lastDustAlarm = d.lastDustAlarm; sim.lastTension = d.lastTension;
+    sim.kb.tracks.clear();
+    for (const tr of d.kb.tracks) sim.kb.tracks.set(tr.id, { ...tr, x: tr.x ? Float64Array.from(tr.x) : null, P: tr.P ? { n: 6, m: 6, d: Float64Array.from(tr.P.d) } : null });
+    sim.kb.starMass = new Map(d.kb.starMass); sim.kb.ship = d.kb.ship; sim.kb.log = d.kb.log; sim.kb.planeNormal = new Map(d.kb.planeNormal);
+    if (sim.petrelRecovered) {
+      const sys = sim.u.sys('gj784');
+      sys.def.bodies = sys.def.bodies.filter(b => b.id !== 'petrel');
+      sys.order = sys.order.filter(b => b.id !== 'petrel');
+    }
+    return sim;
+  }
+}
+
+export function fmtKm(m: number): string {
+  if (!Number.isFinite(m)) return "—";
+  const a = Math.abs(m);
+  const g = (x: number, d = 0) => x.toLocaleString("es-AR", { maximumFractionDigits: d, minimumFractionDigits: d });
+  if (a < 1000) return `${g(m, a < 10 ? 1 : 0)} m`;
+  if (a < 1e9) return `${g(m / 1e3, a < 1e4 ? 1 : 0)} km`;
+  if (a < 0.05 * 1.495978707e11) return `${g(m / 1e9, 2)} M km`;
+  return `${g(m / 1.495978707e11, 3)} UA`;
+}
+
+export { holdPower, LY, stateAt };
