@@ -63,6 +63,15 @@ export class CockpitScene {
   private userExposure = 1;
   /** Adaptación ocular (0 oscuridad … ~1,5 sol en la vista): rápida al encandilarse, lenta al volver a la oscuridad. */
   adapt = 0.3;
+  // entorno para los reflejos del exterior (cielo, planetas, estrella): se regenera cada pocos segundos en la vista V
+  private pmrem: THREE.PMREMGenerator | null = null;
+  private envRT: THREE.WebGLRenderTarget | null = null;
+  private envT = -1e9;
+  /** Dirección a la estrella (mundo) en el cuadro actual; null en tránsito o en eclipse. */
+  private sunWorld: THREE.Vector3 | null = null;
+  /** Destello de lente de la cámara externa (fantasmas a lo largo de la línea sol → centro). */
+  private flare: { s: THREE.Sprite; t: number; size: number; a: number }[] = [];
+  private flareRay = new THREE.Raycaster();
 
   constructor(canvas: HTMLCanvasElement, cockpit: Cockpit, opts: { antialias?: boolean } = {}) {
     // en desarrollo se conserva el búfer para poder capturar la imagen aunque la pestaña esté oculta
@@ -294,7 +303,7 @@ export class CockpitScene {
     const fovNow = this.external ? 42 : this.fovDeg;
     if (Math.abs(this.camera.fov - fovNow) > 0.01) { this.camera.fov = fovNow; this.camera.updateProjectionMatrix(); }
     // exterior de la nave: radiadores, anillo, tobera y pluma, antena, luces (sólo se ve en la vista externa)
-    if (this.external) this.exterior.update(sim, Math.min(0.1, dtReal), performance.now() / 1000);
+    if (this.external) { this.exterior.setCamera(this.camera.position); this.exterior.update(sim, Math.min(0.1, dtReal), performance.now() / 1000); }
     this.exterior.updateJets(sim, Math.min(0.1, dtReal), performance.now() / 1000);
 
     for (const o of this.bodies.values()) o.visible = false;
@@ -308,6 +317,7 @@ export class CockpitScene {
       this.renderer.setClearColor(0x05030c);
       this.planetShine.intensity = 0;
       this.cockpit.sunDirLocal = null;
+      this.sunWorld = null; this.updateFlare();
       this.finish();
       return;
     }
@@ -323,21 +333,26 @@ export class CockpitScene {
     // sombras del sol: en cabina, ±1,6 m alrededor del piloto; en la vista externa, toda la nave (±24 m)
     const sc = this.sunLight.shadow.camera as THREE.OrthographicCamera;
     const ext = this.external;
-    const half = ext ? 24 : 1.6, reach = ext ? 60 : 4;
-    if (sc.right !== half) {
+    // vista externa: el encuadre de la sombra sigue a la cámara (de cerca, más resolución sobre lo que se mira)
+    const half = ext ? Math.round(Math.max(7, Math.min(24, this.extS.dist * 0.7 + this.extS.target.length() * 0.3))) : 1.6, reach = ext ? 60 : 4;
+    if (sc.right !== half || sc.layers.mask !== (ext ? 1 : 1 << COCKPIT_LAYER)) {
       sc.left = -half; sc.right = half; sc.top = half; sc.bottom = -half; sc.near = 0.1; sc.far = reach * 2;
       sc.layers.set(ext ? 0 : COCKPIT_LAYER);
       this.sunLight.shadow.bias = ext ? -0.0006 : -0.0004; this.sunLight.shadow.normalBias = ext ? 0.04 : 0.01;
       sc.updateProjectionMatrix();
     }
-    const focus = ext ? new THREE.Vector3(0, 0, 0) : rig.position;
+    const focus = ext ? (() => { const f = qRotate(s.q, { x: this.extS.target.x, y: this.extS.target.y, z: this.extS.target.z }); return new THREE.Vector3(f.x, f.y, f.z); })() : rig.position;
     this.sunLight.target.position.copy(focus);
     this.sunLight.position.set(focus.x + sd.x * reach, focus.y + sd.y * reach, focus.z + sd.z * reach);
     this.sunLight.target.updateMatrixWorld();
     let shine = { k: 0, dir: v3(1, 0, 0), col: [1, 1, 1] as [number, number, number] };
     this.cockpit.sunDirLocal = new THREE.Vector3(sd.x, sd.y, sd.z).applyQuaternion(shipQ.clone().invert());
     const lumFactor = Math.min(3, Math.max(0.15, ((sys.star.lum ?? 3.8e26) / (4 * Math.PI * dStar * dStar)) / 400));
-    this.sunLight.intensity = 1.2 + lumFactor;
+    // eclipse: la sombra del planeta apaga el sol (con penumbra: fracción iluminada del disco)
+    const illum = Math.max(0, Math.min(1, sim.illumination));
+    this.sunLight.intensity = (1.2 + lumFactor) * illum;
+    if (illum < 0.02) this.cockpit.sunDirLocal = null;
+    this.sunWorld = illum < 0.02 ? null : new THREE.Vector3(sd.x, sd.y, sd.z);
     this.sunLight.color.setRGB(...blackbodyRGB(sys.star.teff ?? 5000));
     const vpH = this.renderer.domElement.height || 800;
     const pxPerRad = vpH / (this.fovDeg * Math.PI / 180);
@@ -393,6 +408,8 @@ export class CockpitScene {
     this.planetShine.target.position.copy(rig.position);
     this.planetShine.position.set(rig.position.x + shine.dir.x * 4, rig.position.y + shine.dir.y * 4, rig.position.z + shine.dir.z * 4);
     this.planetShine.target.updateMatrixWorld();
+    if (this.external) this.updateEnv(sim);
+    this.updateFlare();
     this.adaptEyes(dtReal);
     // ambiente interior: de noche, rojo y más tenue
     this.interiorAmbient.color.lerp(this.cockpit.night ? AMB_NIGHT : AMB_DAY, Math.min(1, dtReal * 4));
@@ -400,13 +417,84 @@ export class CockpitScene {
     this.finish();
   }
 
+  /** Destello de lente (sólo vista externa, con «resplandor» activo): fantasmas de colores sobre la línea que une el
+   *  sol con el centro de la imagen, más intensos cuanto más centrado está; desaparece si la nave tapa el sol. */
+  private updateFlare() {
+    if (!this.flare.length) {
+      const ring = (() => {
+        const c = document.createElement('canvas'); c.width = c.height = 128; const x = c.getContext('2d')!;
+        const gr = x.createRadialGradient(64, 64, 34, 64, 64, 62);
+        gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(0.55, 'rgba(255,255,255,0.5)'); gr.addColorStop(0.75, 'rgba(255,255,255,0.15)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+        x.fillStyle = gr; x.fillRect(0, 0, 128, 128); return new THREE.CanvasTexture(c);
+      })();
+      const disc = glowTexture();
+      // [posición sobre la línea (1 = sol, 0 = centro, <0 = al otro lado), tamaño relativo, intensidad, color, anillo]
+      const G: [number, number, number, number, boolean][] = [[0.62, 0.05, 0.35, 0xffd9a0, false], [0.35, 0.09, 0.18, 0x9fd0ff, true], [-0.15, 0.04, 0.3, 0xb8ffc8, false],
+        [-0.45, 0.16, 0.12, 0xc9a8ff, true], [-0.8, 0.07, 0.22, 0xffb0a0, false], [-1.15, 0.24, 0.08, 0x9fe0ff, true]];
+      for (const [t, size, a, col, isRing] of G) {
+        const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: isRing ? ring : disc, color: col, transparent: true, opacity: 0, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false }));
+        sp.renderOrder = 50; sp.visible = false; this.scene.add(sp);
+        this.flare.push({ s: sp, t, size, a });
+      }
+    }
+    const sun = this.sunWorld;
+    let k = 0;
+    const cam = this.camera;
+    const p = new THREE.Vector3();
+    if (this.external && this.glow && sun) {
+      p.copy(cam.position).addScaledVector(sun, 1000).project(cam);
+      if (p.z < 1 && Math.abs(p.x) < 1.15 && Math.abs(p.y) < 1.15) {
+        // ¿la nave tapa el sol?
+        this.flareRay.set(cam.position, sun); this.flareRay.camera = cam; this.flareRay.layers.set(0);
+        const hit = this.flareRay.intersectObject(this.shipMesh, true).some(h => (h.object as THREE.Mesh).isMesh && h.object.visible && !((h.object as THREE.Mesh).material as THREE.Material).transparent);
+        if (!hit) k = Math.min(1, 2.2 * Math.max(0, 1 - Math.hypot(p.x, p.y) / 1.8));
+      }
+    }
+    for (const f of this.flare) {
+      f.s.visible = k > 0.01;
+      if (!f.s.visible) continue;
+      const q = new THREE.Vector3(p.x * f.t, p.y * f.t, 0.5).unproject(cam).sub(cam.position).normalize();
+      f.s.position.copy(cam.position).addScaledVector(q, 10);
+      const sz = 10 * f.size * Math.tan((cam.fov * Math.PI) / 360) * 2;
+      f.s.scale.set(sz, sz, 1);
+      (f.s.material as THREE.SpriteMaterial).opacity = f.a * k;
+    }
+  }
+
+  /** Mapa de entorno visto desde la nave (sin la nave): los metales, el vidrio y la MLI reflejan el planeta, la
+   *  estrella y el cielo reales. Barato (cubo de 128 px) y espaciado: el cielo cambia despacio. */
+  private updateEnv(sim: Simulation) {
+    const now = performance.now() / 1000;
+    if (now - this.envT < 2.5 && this.envRT) return;
+    this.envT = now;
+    this.pmrem ??= new THREE.PMREMGenerator(this.renderer);
+    const hide: THREE.Object3D[] = [this.shipMesh, this.exterior.jets, this.fx.group, this.sunHalo, this.cockpit.hud.group, ...this.flare.map(f => f.s)];
+    const was = hide.map(o => o.visible);
+    hide.forEach(o => { o.visible = false; });
+    const exp = this.renderer.toneMappingExposure;
+    const old = this.envRT;
+    this.envRT = this.pmrem.fromScene(this.scene, 0.015, 1, 1e9, { size: 128 });
+    this.renderer.toneMappingExposure = exp;
+    hide.forEach((o, i) => { o.visible = was[i]; });
+    this.exterior.setEnv(this.envRT.texture, sim.ship.systemId === 'transito' ? 0.4 : 1);
+    old?.dispose();
+  }
+
   /** Adaptación ocular: con el sol cerca de la línea de vista, la cabina iluminada o las pantallas brillantes, el ojo
    *  se cierra y las estrellas débiles y la Vía Láctea se apagan; en la oscuridad (modo nocturno, pantallas tenues)
    *  aparecen más. Rápida al encandilarse (≈ 0,4 s), lenta al volver a la oscuridad (≈ 5 s). */
   private adaptEyes(dt: number) {
     const ck = this.cockpit, sun = ck.sunDirLocal, look = ck.view.lookDir();
-    const sunView = sun ? Math.pow(Math.max(0, look.dot(sun)), 4) * 1.2 * (1 - ck.visorSunBlock) : 0;
-    const sunCabin = sun ? 0.12 * Math.max(0, Math.min(1, (sun.x + 0.3) / 0.8)) : 0;
+    let sunView = sun ? Math.pow(Math.max(0, look.dot(sun)), 4) * 1.2 * (1 - ck.visorSunBlock) : 0;
+    let sunCabin = sun ? 0.12 * Math.max(0, Math.min(1, (sun.x + 0.3) / 0.8)) : 0;
+    if (this.external) {
+      // cámara externa: el sol en el encuadre y la nave iluminada llenando la imagen cierran el diafragma
+      // (como en una foto real, junto al casco al sol no se ven las estrellas débiles)
+      const fwd = new THREE.Vector3(); this.camera.getWorldDirection(fwd);
+      sunView = this.sunWorld ? Math.pow(Math.max(0, fwd.dot(this.sunWorld)), 6) * 1.2 : 0;
+      const lit = Math.min(1, this.sunLight.intensity / 2.5);
+      sunCabin = lit * Math.min(0.9, 22 / Math.max(8, this.extS.dist)) * 0.55;
+    }
     const cabin = this.external ? 0 : (ck.night ? 0.04 : 0.16) + 0.16 * ck.screenBright;
     const planet = Math.min(0.35, this.planetShine.intensity * 0.3);
     const target = Math.min(1.5, sunView + sunCabin + cabin + planet);

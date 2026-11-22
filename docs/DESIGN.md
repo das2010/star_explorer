@@ -307,6 +307,19 @@ El exterior de la *Golondrina* sigue la especificación de `config.ts` y coincid
 * **RCS:** 8 bloques de toberas (4 a proa, junto a la cabina, y 4 en la celosía). Cada boca tiene su chorro: un cono aditivo con un núcleo caliente que parpadea. Se encienden con la misma asignación que haría el controlador: dispara la tobera cuyo empuje va a favor de la fuerza pedida, o cuyo par va a favor del par pedido, según la fuerza y el par reales del RCS en cada cuadro. Encienden en ~25 ms y se apagan con una cola breve. Los chorros van en un grupo aparte, así que también se ven desde la cabina: al frenar, adelante; en traslación lateral, por las ventanas de ese lado. Las bocanadas de gas (`effects.ts`) los acompañan. Al girar con los CMG el RCS no dispara (salvo giros fuertes o desaturación), así que tampoco hay chorros.
 * **Instrumentos fijos al casco** bajo la proa (cámara, IR, espectrómetro, lidar), radar en la panza, rastreadores estelares, mástil del magnetómetro, detector de partículas y antenas de baja ganancia.
 * **Luz:** en la vista externa el mapa de sombras del sol cubre toda la nave (±24 m), así que radiadores, anillo y antena dan sombra sobre el casco. La cara no iluminada queda casi negra, como en el espacio.
+* **Calidad de imagen y realismo** (cinco olas):
+  * **Escala de texturas real:** paneles del casco de ≈ 0,9 × 1 m con tapas y remaches, y mantas MLI de ≈ 0,5 m. Antes eran de 22 cm y 8 cm y hacían moiré a distancia. Filtrado anisótropo 16×. La sombra del sol se encuadra en la zona que mira la cámara (de 7 a 24 m de lado), así que de cerca gana resolución.
+  * **Reflejos del entorno:** un mapa PMREM de 128 px, generado cada 2,5 s desde la nave sin la nave, con el cielo, los planetas, la estrella y la estación reales. Cada material refleja según lo que es: metal pulido y vidrio mucho, MLI bastante, pintura y tela poco. En el espacio el entorno es casi negro, así que el reflejo es sobrio, como en las fotos reales.
+  * **Luz:**
+    * **Eclipse:** la sombra del planeta apaga el sol según la fracción iluminada del disco, con penumbra. En la sombra no hay brillo solar en la cabina ni en el parasol.
+    * **Luces de navegación:** son bombillas con carcasa y un destello de tamaño de pantalla constante, que ya no se corta contra el casco. Tienen una luz puntual débil que tiñe el casco cercano: la roja y la verde fijas, las blancas al destellar.
+  * **Superficies:**
+    * **Pintura del casco:** brillo distinto por panel (lotes de pintura), manchas de manipulación y rayas.
+    * **Anillo de pliegue:** carcasa de titanio anodizado en 24 segmentos con bridas abulonadas.
+    * **Hollín:** manchas de hidracina proyectadas con `DecalGeometry` donde un chorro de proa corre pegado al casco.
+  * **Cámara:**
+    * **Exposición:** se adapta al encuadre. El sol en cuadro, o la nave iluminada llenando la imagen, apaga las estrellas débiles, como en una foto.
+    * **Destello de lente:** con «resplandor» activo, fantasmas de colores a lo largo de la línea sol → centro. Desaparece si la nave tapa el sol.
 * **Cámara externa:** órbita suave con un lente de 42°, rueda para la distancia (desde 9 m) y doble clic sobre una parte para orbitar alrededor de ella. Esc vuelve a la vista completa.
 
 ### 10.3 Objetivo y piloto IA (`sim/aipilot.ts`)

@@ -103,6 +103,8 @@ export class Simulation {
   }
 
   get warpLevel() { return WARP_LEVELS[this.warpIdx]; }
+  /** Fracción iluminada del disco de la estrella vista desde la nave (0 en la sombra del planeta). */
+  get illumination() { return this.lastIllum; }
 
   say(level: LogLevel, text: string) {
     this.log.push({ t: this.t, level, text });
