@@ -475,7 +475,7 @@ function rgba(hex: string, a: number) {
  * Teclas virtuales: inactiva = contorno fino y texto gris claro; activa = relleno tenue del color de estado,
  * barra inferior brillante y texto blanco; bajo el cursor = contorno más claro. Encabezados de grupo arriba.
  */
-export function drawTouch(scr: Screen, lit: (act: string, v: string) => boolean, avail: (act: string) => boolean, guideId: string | null = null, pulse = 0) {
+export function drawTouch(scr: Screen, lit: (act: string, v: string) => boolean, avail: (act: string) => boolean, guideId: string | null = null, pulse = 0, now = 0) {
   const x = scr.ctx, W = scr.w, H = scr.h;
   x.fillStyle = '#030405'; x.fillRect(0, 0, W, H);
   const keys = scr.keys ?? [];
@@ -501,6 +501,18 @@ export function drawTouch(scr: Screen, lit: (act: string, v: string) => boolean,
     x.strokeStyle = on ? rgba(k.color, 0.9) : hov ? 'rgba(235,240,245,0.8)' : 'rgba(200,210,220,0.22)';
     x.stroke();
     if (on) { x.fillStyle = k.color; x.fillRect(k.x + k.w * 0.18, k.y + k.h - Math.max(8, k.h * 0.09), k.w * 0.64, Math.max(4, k.h * 0.05)); }
+    // destello de confirmación al tocarla (o al usar su atajo de teclado): relleno claro que se apaga en ~0,35 s
+    const pr = scr.pressed && scr.pressed.id === k.id ? Math.max(0, 1 - (now - scr.pressed.t) / 0.35) : 0;
+    if (pr > 0) { roundRect(x, k.x, k.y, k.w, k.h, r); x.fillStyle = rgba(ok ? k.color : '#ff6a5a', 0.55 * pr); x.fill(); }
+    // atajo de teclado: chip discreto en la esquina superior derecha
+    if (k.hint) {
+      const cs = Math.max(20, Math.round(k.h * 0.26));
+      const cx = k.x + k.w - cs - 8, cy = k.y + 7;
+      roundRect(x, cx, cy, cs, cs, 4);
+      x.lineWidth = 1.5; x.strokeStyle = 'rgba(200,210,220,0.35)'; x.stroke();
+      x.font = '600 ' + Math.round(cs * 0.7) + 'px ' + SANS; x.fillStyle = 'rgba(210,220,230,0.6)'; x.textAlign = 'center'; x.textBaseline = 'middle';
+      x.fillText(k.hint, cx + cs / 2, cy + cs / 2 + 1);
+    }
     if (k.id === guideId) {
       // guía del modo Asistido: halo cian pulsante alrededor de la tecla a tocar
       const a = 0.45 + 0.55 * pulse;

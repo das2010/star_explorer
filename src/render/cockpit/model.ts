@@ -14,7 +14,7 @@ const V3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 const Z = V3(0, 0, 1);
 
 /** Tecla de un panel táctil o celda de un anunciador (coordenadas en píxeles del lienzo). */
-export interface TouchKey { id: string; act: string; v: string; label: string; x: number; y: number; w: number; h: number; color: string; group?: string }
+export interface TouchKey { id: string; act: string; v: string; label: string; x: number; y: number; w: number; h: number; color: string; group?: string; /** Atajo de teclado equivalente. */ hint?: string }
 export interface Screen {
   id: string; canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D; tex: THREE.CanvasTexture;
   mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; w: number; h: number;
@@ -22,12 +22,15 @@ export interface Screen {
   power: number; bootAt: number; lastDraw: number; center: V; normal: V;
   /** Paneles táctiles y anunciadores. */
   keys?: TouchKey[]; kind?: 'touch' | 'ann'; hover?: string | null; r?: V; u?: V;
+  /** Última pulsación (destello de confirmación). */
+  pressed?: { id: string; t: number };
 }
 export interface Control {
   id: string; act: string; v: string; label: string; mesh: THREE.Object3D; cap: THREE.Mesh | null;
   capMat: THREE.MeshStandardMaterial | null; legMat?: THREE.MeshBasicMaterial; kind: 'button' | 'toggle' | 'guarded' | 'lever' | 'stick';
   lit: boolean; color: THREE.Color; lever?: THREE.Object3D; cover?: THREE.Object3D; pos: V;
 }
+export interface SunFilm { mat: THREE.MeshBasicMaterial; center: V; r: V; n: V; w: number; k: number }
 export interface Lamp { id: string; mat: THREE.MeshBasicMaterial; color: THREE.Color; on: boolean; blink: boolean; pos: V; /** Brillo apagado (retroiluminación de la leyenda); por omisión 0,1 con energía. */ idle?: number }
 export interface ConsoleAnchor { id: string; pos: V; right: V; up: V; normal: V; widthM: number; heightM: number }
 
@@ -42,12 +45,16 @@ export interface CockpitModel {
   sciArm: { bezel: THREE.Mesh; arm: THREE.Mesh; pivot: V };
   interiorLights: { flood: THREE.PointLight[]; warn: THREE.PointLight; warp: THREE.PointLight; screenGlow: THREE.PointLight[] };
   throttleLever: THREE.Object3D; stick: THREE.Object3D;
+  /** Parasol enrollable: lámina ahumada que baja desde el arco superior del parabrisas. */
+  visor: { film: THREE.Mesh; bar: THREE.Object3D; top: V; down: V; n: V; width: number; length: number };
   /** Segmentos luminosos del módulo de empuje (empuje solicitado) y anillo del botón del pulgar. */
   throttleLeds: THREE.MeshBasicMaterial[]; thumbMat: THREE.MeshBasicMaterial;
   mats: CockpitMaterials;
   pickables: THREE.Object3D[];
   /** Capas del parabrisas: polvo (contraluz) y reflejo de pantallas. */
   glassFx: { dust: THREE.MeshBasicMaterial; smudge: THREE.MeshBasicMaterial; mirrors: Reflector[]; mirrorFront: Reflector; screenGhosts: THREE.MeshBasicMaterial[] };
+  /** Películas antirreflejo de pantallas y paneles (brillo según el sol que las alcanza). */
+  films: SunFilm[];
 }
 
 function orient(obj: THREE.Object3D, r: V, u: V, n: V, pos: V) {
@@ -137,6 +144,18 @@ export function buildCockpit(): CockpitModel {
 
   const screenGlass = new THREE.MeshPhysicalMaterial({ color: 0x9fb4c8, transparent: true, opacity: 0.06, roughness: 0.08, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.04, depthWrite: false });
   /** Pantalla integrada: marco + vidrio emisivo con textura dinámica. */
+  // película antirreflejo mate sobre pantallas y paneles táctiles: cuando el sol le da de lleno dispersa su luz y
+  // "lava" la imagen (menos contraste). Su brillo lo calcula la cabina: incidencia × fracción de la pantalla que el
+  // sol alcanza (rayos contra la estructura), así la visera y los marcos la protegen como en la realidad.
+  const films: SunFilm[] = [];
+  const sunFilm = (center: V, r: V, u: V, n: V, wm: number, hm: number, off: number) => {
+    const mat = new THREE.MeshBasicMaterial({ color: 0xf2f5f8, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+    const f = new THREE.Mesh(new THREE.PlaneGeometry(wm, hm), mat);
+    orient(f, r, u, n, center.clone().add(n.clone().multiplyScalar(off)));
+    f.renderOrder = 3; f.raycast = () => {};
+    g.add(f);
+    films.push({ mat, center: center.clone().addScaledVector(n, off + 0.004), r: r.clone(), n: n.clone(), w: wm, k: 0 });
+  };
   const screen = (id: string, center: V, r: V, u: V, n: V, wm: number, hm: number, pxW: number) => {
     slab(center.clone().add(n.clone().multiplyScalar(0.004)), r, u, n, wm + 0.026, hm + 0.026, 0.02, M.bezel, 0.006);
     const pxH = Math.round(pxW * hm / wm);
@@ -155,6 +174,7 @@ export function buildCockpit(): CockpitModel {
     // vidrio frontal de la pantalla: casi transparente, capta reflejos especulares de la luz (no es una calcomanía)
     const glassFront = new THREE.Mesh(new THREE.PlaneGeometry(wm + 0.004, hm + 0.004), screenGlass);
     orient(glassFront, r, u, n, center.clone().add(n.clone().multiplyScalar(0.0062)));
+    sunFilm(center, r, u, n, wm, hm, 0.0055);
     glassFront.renderOrder = 4; g.add(glassFront);
     // tornillos del marco
     for (const [su, sv] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) bolts.push({ p: center.clone().add(r.clone().multiplyScalar(su * (wm / 2 + 0.008))).add(u.clone().multiplyScalar(sv * (hm / 2 + 0.008))).add(n.clone().multiplyScalar(0.0045)), n: n.clone() });
@@ -176,6 +196,7 @@ export function buildCockpit(): CockpitModel {
     mesh.userData.screen = id;
     g.add(mesh);
     if (kind === 'touch') pickables.push(mesh);
+    sunFilm(center, r, u, n, wm, hm, 0.0038);
     screens.set(id, { id, canvas, ctx, tex, mesh, mat, w: pxW, h: pxH, power: 0, bootAt: 0, lastDraw: -1, center: center.clone(), normal: n.clone(), keys, kind, hover: null, r: r.clone(), u: u.clone() });
   };
 
@@ -492,14 +513,15 @@ export function buildCockpit(): CockpitModel {
     const keys: TouchKey[] = [];
     const L0 = 236, gap = 12, kh = Math.floor((PH - 3 * gap) / 2), y1 = gap, y2 = gap * 2 + kh;
     const point: [string, string][] = [['off', 'MANUAL'], ['hold', 'MANTENER'], ['killrot', 'ANULAR ROT.'], ['prograde', 'PRÓGRADO'], ['retrograde', 'RETRÓGRADO'], ['normal', 'NORMAL'], ['antinormal', 'ANTINORMAL'], ['radialout', 'RADIAL +'], ['radialin', 'RADIAL −'], ['target', 'OBJETIVO'], ['antitarget', 'OPUESTO OBJ.']];
+    const pointHint: Record<string, string> = { hold: 'T', killrot: 'R', prograde: 'B', retrograde: 'G' };
     const kw = Math.floor((PW - L0 - gap - point.length * gap) / point.length);
-    point.forEach(([v, t], i) => keys.push({ id: 'pt_' + v, act: 'point', v, label: t, color: '#ffb347', group: 'ACTITUD', x: L0 + i * (kw + gap), y: y1, w: kw, h: kh }));
+    point.forEach(([v, t], i) => keys.push({ id: 'pt_' + v, act: 'point', v, label: t, color: '#ffb347', group: 'ACTITUD', x: L0 + i * (kw + gap), y: y1, w: kw, h: kh, hint: pointHint[v] }));
     const trans: [string, string][] = [['matchvel', 'IGUALAR VELOCIDAD'], ['approach', 'APROXIMACIÓN'], ['off', 'TRASLACIÓN MANUAL']];
     const tw = 2 * kw + gap;
     trans.forEach(([v, t], i) => keys.push({ id: 'tr_' + v, act: 'trans', v, label: t, color: '#59d8ff', group: 'TRASLACIÓN', x: L0 + i * (tw + gap), y: y2, w: tw, h: kh }));
-    const warp: [string, string, string][] = [['warp_dn', '-1', 'MÁS LENTO'], ['warp_1', '0', 'TIEMPO REAL'], ['warp_up', '1', 'MÁS RÁPIDO']];
+    const warp: [string, string, string, string][] = [['warp_dn', '-1', 'MÁS LENTO', ','], ['warp_1', '0', 'TIEMPO REAL', '/'], ['warp_up', '1', 'MÁS RÁPIDO', '.']];
     const x3 = PW - gap - 3 * (kw + gap) + gap;
-    warp.forEach(([id, v, t], i) => keys.push({ id, act: 'warp', v, label: t, color: '#eef6ff', group: 'TIEMPO', x: x3 + i * (kw + gap), y: y2, w: kw, h: kh }));
+    warp.forEach(([id, v, t, h], i) => keys.push({ id, act: 'warp', v, label: t, color: '#eef6ff', group: 'TIEMPO', x: x3 + i * (kw + gap), y: y2, w: kw, h: kh, hint: h }));
     touch('tp_flight', 'touch', at(FL, 0, 0), FL.r, FL.u, FL.n, 0.84, 0.068, PW, keys);
     void PH;
   }
@@ -540,6 +562,24 @@ export function buildCockpit(): CockpitModel {
     return { c, r, u, n: tilt };
   };
   const DL = sideDesk(1), DR = sideDesk(-1);
+  // iluminación de cabina: panel táctil en la parte delantera del escritorio izquierdo (DÍA/NOCHE y brillo de pantallas)
+  {
+    const n = DL.n.clone(), r = V3(1, 0, 0);
+    const u = new THREE.Vector3().crossVectors(n, r).normalize();
+    const pos = DL.c.clone().add(V3(0.30, 0, 0)).addScaledVector(n, 0.002);
+    const PW = 1024, PH = Math.round(PW * 0.07 / 0.24), gp = 14, L0 = 250;
+    const kh = Math.floor((PH - 3 * gp) / 2);
+    const dw = Math.floor((PW - L0 - gp - gp) / 2);
+    const keys: TouchKey[] = [
+      { id: 'lt_day', act: 'cablight', v: 'day', label: 'DÍA', color: '#eef6ff', group: 'CABINA', x: L0, y: gp, w: dw, h: kh },
+      { id: 'lt_night', act: 'cablight', v: 'night', label: 'NOCHE', color: '#ff5a46', group: 'CABINA', x: L0 + dw + gp, y: gp, w: dw, h: kh },
+    ];
+    const bw = Math.floor((PW - L0 - gp - 4 * 12) / 5);
+    for (let i = 1; i <= 5; i++) keys.push({ id: 'lt_dim' + i, act: 'dim', v: String(i), label: i === 1 ? 'MÍN' : i === 5 ? 'MÁX' : String(i), color: '#59d8ff', group: 'BRILLO', x: L0 + (i - 1) * (bw + 12), y: gp * 2 + kh, w: bw, h: kh });
+    slab(pos.clone().addScaledVector(n, -0.001), r, u, n, 0.255, 0.082, 0.008, M.bezel, 0.004);
+    touch('tp_light', 'touch', pos.clone().addScaledVector(n, 0.002), r, u, n, 0.24, 0.07, PW, keys);
+    label('ILUMINACIÓN', pos.clone().addScaledVector(u, 0.05).addScaledVector(n, 0.002), r, u, n, 0.11, 0.012);
+  }
   // anclas de las consolas (pantallas HTML montadas en 3D): miran hacia los ojos
   const anchor = (id: string, pos: V, w: number, h: number, desk: { n: V }) => {
     const toEye = pos.clone().multiplyScalar(-1).normalize();
@@ -711,6 +751,43 @@ export function buildCockpit(): CockpitModel {
   bolts.forEach((b, i) => { tmp.position.copy(b.p); tmp.lookAt(b.p.clone().add(b.n)); tmp.updateMatrix(); inst.setMatrixAt(i, tmp.matrix); });
   g.add(inst);
 
+  // ── Parasol enrollable (como en las cabinas reales): casete en el arco superior y lámina ahumada que baja a lo
+  // largo del parabrisas; se tira de la barra con agarre (arrastrar) o con P. Filtra ≈ 85 % de la luz y da sombra.
+  const visor = (() => {
+    const top0 = W.topL.clone().add(W.topR).multiplyScalar(0.5), base0 = W.baseL.clone().add(W.baseR).multiplyScalar(0.5);
+    const down = base0.clone().sub(top0).normalize();
+    const nIn = new THREE.Vector3().crossVectors(V3(0, -1, 0), down.clone().negate()).normalize(); // hacia el piloto
+    const top = top0.clone().addScaledVector(down, 0.035).addScaledVector(nIn, 0.03);
+    const width = 1.22, length = 0.42;
+    const rr = V3(0, -1, 0), uu = down.clone().negate();
+    // casete
+    const cas = new THREE.Mesh(new THREE.CylinderGeometry(0.019, 0.019, width + 0.06, 20), M.metalDark);
+    cas.quaternion.setFromUnitVectors(V3(0, 1, 0), V3(0, 1, 0));
+    cas.position.copy(top).addScaledVector(nIn, 0.012); add(cas);
+    for (const sd of [1, -1]) {
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.012, 20), M.aluminum);
+      cap.position.copy(cas.position).add(V3(0, sd * (width / 2 + 0.036), 0)); add(cap);
+    }
+    // lámina (crece desde el casete hacia abajo)
+    const geo = new THREE.PlaneGeometry(width, 1); geo.translate(0, -0.5, 0);
+    const filmMat = new THREE.MeshStandardMaterial({ color: 0x0f1216, roughness: 0.75, metalness: 0, transparent: true, opacity: 0.86, side: THREE.DoubleSide, depthWrite: false });
+    const film = new THREE.Mesh(geo, filmMat);
+    orient(film, rr, uu, nIn, top);
+    film.scale.y = 0.001; film.castShadow = true; film.receiveShadow = false; film.renderOrder = 7; film.visible = false;
+    g.add(film);
+    // barra inferior con agarre central (se arrastra)
+    const bar = new THREE.Group();
+    const rail = new THREE.Mesh(new RoundedBoxGeometry(width + 0.02, 0.016, 0.01, 2, 0.004), M.aluminum);
+    const grip = new THREE.Mesh(new RoundedBoxGeometry(0.07, 0.022, 0.024, 2, 0.008), M.rubber);
+    grip.position.z = 0.012;
+    bar.add(rail, grip);
+    orient(bar, rr, uu, nIn, top);
+    bar.traverse(c => { c.userData.control = 'visor'; if ((c as THREE.Mesh).isMesh) { c.castShadow = true; pickables.push(c); } });
+    g.add(bar);
+    controls.push({ id: 'visor', act: 'visor', v: '', label: 'PARASOL', mesh: grip, cap: null, capMat: null, kind: 'lever', lit: false, color: new THREE.Color(0xffffff), pos: top.clone() });
+    return { film, bar, top, down, n: nIn, width, length };
+  })();
+
   // ── Reflejo de las pantallas en el parabrisas: imagen virtual de cada pantalla detrás del vidrio ──
   // El parabrisas está tan inclinado que un espejo con su plano real vería las pantallas de canto. Como en el
   // reflejo del tablero de un auto, la imagen asoma sobre la visera: a la distancia del recorrido óptico
@@ -738,7 +815,7 @@ export function buildCockpit(): CockpitModel {
       g.add(gm); screenGhosts.push(mat);
     }
   }
-  return { group: g, screens, controls, lamps, anchors, deployed, sciArm, interiorLights: { flood, warn, warp, screenGlow }, throttleLever, stick, throttleLeds, thumbMat, mats: M, pickables, glassFx: { dust: dustMat, smudge: smudgeMat, mirrors, mirrorFront, screenGhosts } };
+  return { group: g, screens, controls, lamps, anchors, deployed, sciArm, interiorLights: { flood, warn, warp, screenGlow }, throttleLever, stick, visor, throttleLeds, thumbMat, mats: M, pickables, glassFx: { dust: dustMat, smudge: smudgeMat, mirrors, mirrorFront, screenGhosts }, films };
 }
 
 /** Polvo, marcas de limpieza y rayas finas en el cristal (canal de luz: se ve sólo a contraluz). */

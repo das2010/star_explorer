@@ -74,7 +74,7 @@ export function glassSmudgeTexture(): THREE.CanvasTexture {
 
 // ═══════════════════════════════ POLVO EN SUSPENSIÓN ═══════════════════════════════
 
-const DUST_N = 900;
+const DUST_N = 160;
 // volumen de aire visible: entre los ojos y el parabrisas, de lado a lado de la cabina
 const BOX = { x0: -0.55, x1: 1.12, y0: -0.95, y1: 0.95, z0: -0.48, z1: 0.6 };
 
@@ -137,9 +137,9 @@ export class CabinDust {
           float hg = (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * c, 1.5) / 12.566;
           // destello: las pelusas giran y reflejan por instantes
           float glint = 0.35 + 0.65 * pow(0.5 + 0.5 * sin(uTime * (0.6 + aSeed * 2.4) + aSeed * 61.0), 8.0);
-          float sun = uSunK * (1.9 + hg * 13.0) * glint;
+          float sun = uSunK * (0.55 + hg * 4.0) * glint;
           // luz de las pantallas sobre el tablero (tenue, fría)
-          float desk = uGlow * 0.25 * smoothstep(0.9, 0.2, length(position - vec3(0.62, 0.0, -0.38)));
+          float desk = uGlow * 0.07 * smoothstep(0.9, 0.2, length(position - vec3(0.62, 0.0, -0.38)));
           // cantidad visible: varía lentamente (ciclos de ventilación) y según el ajuste de partículas
           float on = step(aSeed, uDensity * (0.72 + 0.28 * sin(uTime * 0.07 + aSeed * 3.0)));
           // fuera de foco (el ojo enfoca lejos): cerca se ve como un disco tenue y grande

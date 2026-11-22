@@ -35,6 +35,11 @@ export function tipFor(id: string, act: string, v: string): TipInfo | null {
     case 'g_undock': return { title: 'Desacople', body: 'Suelta los anclajes del puerto de Umbral (protegido por tapa).' };
     case 'g_form': return { title: 'Formar el campo', body: 'Inicia los 90 s de formación del pliegue con el plan cargado. Requiere nave quieta, motor apagado y fuera de la zona de marea.' };
     case 'g_abort': return { title: 'Abortar tránsito', body: 'Invierte el campo hacia la superficie de partida (consume 4 GJ).' };
+    case 'lt_day': return { title: 'Iluminación de día', body: 'Luces de cabina neutras y frías.' };
+    case 'lt_night': return { title: 'Iluminación nocturna', body: 'Luces rojas y tenues: no deslumbran, reducen los reflejos y dejan ver estrellas débiles.' };
+    case 'lt_dim1': case 'lt_dim2': case 'lt_dim3': case 'lt_dim4': case 'lt_dim5':
+      return { title: 'Brillo de pantallas', body: 'Atenúa todas las pantallas y paneles táctiles; también su reflejo en el parabrisas.' };
+    case 'visor': return { title: 'Parasol', body: 'Lámina ahumada enrollable: arrastrá la barra hacia abajo para desplegarla (un clic la sube o la baja del todo). Filtra el sol y su encandilamiento.', key: 'P' };
     case 'settings': return { title: 'Ajustes del juego', body: 'Ayuda, sonido, cámara, sensibilidad, guardar o cargar la expedición y la lista de controles. La simulación se pausa mientras está abierto. Atajo: O.' };
     case 'master': return { title: 'Alarma maestra', body: 'Clic para reconocer la alarma. El detalle está en el anunciador y en la bitácora.' };
     case 'throttle': return { title: 'Mando de empuje', body: 'Arrastrá hacia arriba para acelerar el motor principal.', key: 'Shift / Ctrl · Z máx · X corte' };

@@ -64,6 +64,7 @@ const applyPrefs = () => {
   audio.enabled = panels.prefs.sound; audio.volume = panels.prefs.volume;
   const P = panels.prefs;
   scene.setGraphics({ renderScale: P.renderScale, shadows: P.shadows, exposure: P.exposure, glow: P.glow, fovScale: P.fovScale, particles: P.particles });
+  cockpit.night = !!P.night; cockpit.dimLevel = P.screenDim ?? 5;
   cockpit.glassFx = P.glassFx; cockpit.reflections = P.reflections ?? 2; cockpit.particles = P.particles;
   cockpit.pxH = scene.bufferSize().h;
   fpsEl.style.display = P.showFps ? 'block' : 'none';
@@ -140,13 +141,14 @@ window.addEventListener('keydown', e => {
     case 'Backquote': case 'IntlBackslash': case 'KeyM': panels.runAction('technical'); return;
     case 'KeyC': if (document.pointerLockElement) document.exitPointerLock(); else { focusConsole(null); void glCanvas.requestPointerLock(); } return;
     case 'KeyV': scene.external = !scene.external; return;
+    case 'KeyP': if (!e.repeat) cockpit.visorTarget = cockpit.visorTarget > 0.5 ? 0 : 1; return;
     case 'KeyO': if (!e.repeat) settings.toggle(); return;
     case 'KeyF': scene.fovDeg = scene.fovDeg > 40 ? 8 : scene.baseFov; return;
     case 'Equal': case 'NumpadAdd': scene.fovDeg = Math.max(1, scene.fovDeg * 0.7); return;
     case 'Minus': case 'NumpadSubtract': scene.fovDeg = Math.min(90, scene.fovDeg / 0.7); return;
-    case 'Comma': sim.setWarp(sim.warpIdx - 1); return;
-    case 'Period': sim.setWarp(sim.warpIdx + 1); return;
-    case 'Slash': sim.setWarp(0); return;
+    case 'Comma': sim.setWarp(sim.warpIdx - 1); cockpit.flashKey('warp', '-1', performance.now() / 1000); return;
+    case 'Period': sim.setWarp(sim.warpIdx + 1); cockpit.flashKey('warp', '1', performance.now() / 1000); return;
+    case 'Slash': sim.setWarp(0); cockpit.flashKey('warp', '0', performance.now() / 1000); return;
   }
   // mandos de vuelo: bloqueados mientras se opera una consola (sin maniobras accidentales)
   if (flightLocked()) return;
@@ -154,10 +156,10 @@ window.addEventListener('keydown', e => {
   switch (e.code) {
     case 'KeyZ': sim.pilot.throttle = 1; break;
     case 'KeyX': sim.pilot.throttle = 0; if (sim.ap.burn) sim.ap.burn.active = false; break;
-    case 'KeyT': sim.ap.point = 'hold'; sim.ap.holdQ = null; break;
-    case 'KeyR': sim.ap.point = 'killrot'; break;
-    case 'KeyB': sim.ap.point = 'prograde'; break;
-    case 'KeyG': sim.ap.point = 'retrograde'; break;
+    case 'KeyT': sim.ap.point = 'hold'; sim.ap.holdQ = null; cockpit.flashKey('point', 'hold', performance.now() / 1000); break;
+    case 'KeyR': sim.ap.point = 'killrot'; cockpit.flashKey('point', 'killrot', performance.now() / 1000); break;
+    case 'KeyB': sim.ap.point = 'prograde'; cockpit.flashKey('point', 'prograde', performance.now() / 1000); break;
+    case 'KeyG': sim.ap.point = 'retrograde'; cockpit.flashKey('point', 'retrograde', performance.now() / 1000); break;
   }
   if (['Space', 'ArrowUp', 'ArrowDown', 'Tab'].includes(e.code)) e.preventDefault();
 });
@@ -203,6 +205,7 @@ function controlOf(o: THREE.Object3D | null) {
 }
 let looking = false, lx = 0, ly = 0;
 let leverDrag: { y: number; thr: number } | null = null;
+let visorDrag: { y: number; s: number; moved: boolean } | null = null;
 /**
  * Pulsación pendiente: al soltar sin haber movido el puntero se resuelve como clic (operar un control, abrir una
  * consola o una pantalla); si el puntero se desplaza más de unos píxeles, es un arrastre y mueve la cabeza.
@@ -220,7 +223,7 @@ function clickAction(clientX: number, clientY: number): (() => void) | null {
     if (scr?.kind === 'touch') {
       const k = touchKeyAt(scr.id);
       const pt = lastHit ? cockpit.rig.worldToLocal(lastHit.point.clone()) : null;
-      return k ? () => { if (pt) audio.touch(pt); panels.runAction(k.act, k.v); scr.lastDraw = -1; } : null;
+      return k ? () => { if (pt) audio.touch(pt); panels.runAction(k.act, k.v); cockpit.flashKey(k.act, k.v, performance.now() / 1000); } : null;
     }
     const id = ud.screen as string;
     return () => focusScreen(id);
@@ -246,6 +249,7 @@ glCanvas.addEventListener('pointerdown', e => {
   if (e.button !== 0) return;
   const ud = controlOf(pick(e.clientX, e.clientY));
   if (ud?.control === 'throttle') { leverDrag = { y: e.clientY, thr: sim.pilot.throttle }; glCanvas.setPointerCapture(e.pointerId); return; }
+  if (ud?.control === 'visor') { visorDrag = { y: e.clientY, s: cockpit.visorTarget, moved: false }; glCanvas.setPointerCapture(e.pointerId); return; }
   if (ud?.control === 'stick' && !flightLocked()) { stickDrag = { x: e.clientX, y: e.clientY }; glCanvas.setPointerCapture(e.pointerId); view.classList.add('looking'); return; }
   beginPress(e, clickAction(e.clientX, e.clientY));
 });
@@ -253,6 +257,9 @@ glCanvas.addEventListener('pointerdown', e => {
 consoles.onPress = (id, e) => beginPress(e, () => focusConsole(id));
 window.addEventListener('pointerup', () => {
   if (press && !press.dragged && press.act) press.act();
+  // parasol: un clic sin arrastre lo sube o lo baja del todo
+  if (visorDrag && !visorDrag.moved) cockpit.visorTarget = cockpit.visorTarget > 0.5 ? 0 : 1;
+  visorDrag = null;
   press = null; looking = false; leverDrag = null;
   stickDrag = null; stickDefl.x = stickDefl.y = stickDefl.z = 0; // el controlador vuelve al centro (resorte)
   view.classList.remove('looking');
@@ -267,6 +274,13 @@ window.addEventListener('pointermove', e => {
     return;
   }
   if (leverDrag) { sim.pilot.throttle = Math.max(0, Math.min(1, leverDrag.thr + (leverDrag.y - e.clientY) / 160)); return; }
+  if (visorDrag) {
+    // la barra sigue al puntero: hacia abajo despliega
+    const d = e.clientY - visorDrag.y;
+    if (Math.abs(d) > 4) visorDrag.moved = true;
+    if (visorDrag.moved) cockpit.visorTarget = Math.max(0, Math.min(1, visorDrag.s + d / 260));
+    return;
+  }
   if (document.pointerLockElement === glCanvas) { cockpit.view.look(e.movementX, e.movementY, panels.prefs.sensitivity); return; }
   if (press && !press.dragged && Math.hypot(e.clientX - press.x, e.clientY - press.y) > DRAG_PX) {
     press.dragged = true; looking = true; view.classList.add('looking');

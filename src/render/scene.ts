@@ -12,6 +12,7 @@ import { SHIP } from '../ship/config.ts';
 import { hashSeed, Rng } from '../core/rng.ts';
 import type { Cockpit } from './cockpit/cockpit.ts';
 import { COCKPIT_LAYER } from './cockpit/cockpit.ts';
+const AMB_DAY = new THREE.Color(0x26303f), AMB_NIGHT = new THREE.Color(0x3a0c08);
 import { ShipEffects } from './effects.ts';
 
 const NEAR_LIMIT = 2e4;      // m: hasta acá, escala real
@@ -52,6 +53,10 @@ export class CockpitScene {
   /** Halo amplio alrededor de la estrella (resplandor en el ojo y el cristal). */
   glow = true;
   private vw = 1; private vh = 1;
+  /** Exposición elegida en los ajustes; la adaptación ocular la modula. */
+  private userExposure = 1;
+  /** Adaptación ocular (0 oscuridad … ~1,5 sol en la vista): rápida al encandilarse, lenta al volver a la oscuridad. */
+  adapt = 0.3;
 
   constructor(canvas: HTMLCanvasElement, cockpit: Cockpit, opts: { antialias?: boolean } = {}) {
     // en desarrollo se conserva el búfer para poder capturar la imagen aunque la pestaña esté oculta
@@ -116,7 +121,7 @@ export class CockpitScene {
     const sl = this.sunLight, want = o.shadows > 0;
     sl.castShadow = want;
     if (want && sl.shadow.mapSize.x !== o.shadows) { sl.shadow.mapSize.set(o.shadows, o.shadows); sl.shadow.map?.dispose(); sl.shadow.map = null; }
-    this.renderer.toneMappingExposure = o.exposure;
+    this.userExposure = o.exposure;
     this.glow = o.glow;
     this.fx.density = o.particles;
     this.fovScale = o.fovScale;
@@ -172,8 +177,8 @@ export class CockpitScene {
     g.setAttribute('size', new THREE.Float32BufferAttribute(size, 1));
     const mat = new THREE.ShaderMaterial({
       vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-      uniforms: { uScale: { value: Math.min(2, window.devicePixelRatio || 1) } },
-      vertexShader: `uniform float uScale; attribute float size; varying vec3 vC; void main(){ vC = color; vec4 mv = modelViewMatrix*vec4(position,1.0); gl_Position = projectionMatrix*mv; gl_PointSize = size * uScale; }`,
+      uniforms: { uScale: { value: Math.min(2, window.devicePixelRatio || 1) }, uBright: { value: 1 } },
+      vertexShader: `uniform float uScale; uniform float uBright; attribute float size; varying vec3 vC; void main(){ vC = color * uBright; vec4 mv = modelViewMatrix*vec4(position,1.0); gl_Position = projectionMatrix*mv; gl_PointSize = size * uScale; }`,
       // núcleo nítido y halo gaussiano: las estrellas brillantes se ven como estrellas, no como discos
       fragmentShader: `varying vec3 vC; void main(){ vec2 p = gl_PointCoord-0.5; float r = length(p)*2.0; float core = exp(-r*r*14.0); float halo = exp(-r*r*3.5)*0.35; float a = clamp(core + halo, 0.0, 1.0); gl_FragColor = vec4(vC*a, a); }`,
     });
@@ -332,7 +337,28 @@ export class CockpitScene {
     this.planetShine.target.position.copy(rig.position);
     this.planetShine.position.set(rig.position.x + shine.dir.x * 4, rig.position.y + shine.dir.y * 4, rig.position.z + shine.dir.z * 4);
     this.planetShine.target.updateMatrixWorld();
+    this.adaptEyes(dtReal);
+    // ambiente interior: de noche, rojo y más tenue
+    this.interiorAmbient.color.lerp(this.cockpit.night ? AMB_NIGHT : AMB_DAY, Math.min(1, dtReal * 4));
+    this.interiorAmbient.intensity += ((this.cockpit.night ? 0.045 : 0.09) - this.interiorAmbient.intensity) * Math.min(1, dtReal * 4);
     this.finish();
+  }
+
+  /** Adaptación ocular: con el sol cerca de la línea de vista, la cabina iluminada o las pantallas brillantes, el ojo
+   *  se cierra y las estrellas débiles y la Vía Láctea se apagan; en la oscuridad (modo nocturno, pantallas tenues)
+   *  aparecen más. Rápida al encandilarse (≈ 0,4 s), lenta al volver a la oscuridad (≈ 5 s). */
+  private adaptEyes(dt: number) {
+    const ck = this.cockpit, sun = ck.sunDirLocal, look = ck.view.lookDir();
+    const sunView = sun ? Math.pow(Math.max(0, look.dot(sun)), 4) * 1.2 * (1 - ck.visorSunBlock) : 0;
+    const sunCabin = sun ? 0.12 * Math.max(0, Math.min(1, (sun.x + 0.3) / 0.8)) : 0;
+    const cabin = this.external ? 0 : (ck.night ? 0.04 : 0.16) + 0.16 * ck.screenBright;
+    const planet = Math.min(0.35, this.planetShine.intensity * 0.3);
+    const target = Math.min(1.5, sunView + sunCabin + cabin + planet);
+    this.adapt += (target - this.adapt) * Math.min(1, dt / (target > this.adapt ? 0.4 : 5));
+    const k = THREE.MathUtils.clamp(1.3 - this.adapt * 1.15, 0.1, 1.3);
+    if (this.stars) (this.stars.material as THREE.ShaderMaterial).uniforms.uBright.value = k;
+    (this.sky.material as THREE.MeshBasicMaterial).color.multiplyScalar(THREE.MathUtils.clamp(k, 0.15, 1.2));
+    this.renderer.toneMappingExposure = this.userExposure * (1.1 - 0.22 * Math.min(1, this.adapt));
   }
 
   /** Dos pasadas: exterior (capa 0) y cabina + simbología (capa 1) sobre un búfer de profundidad limpio. */

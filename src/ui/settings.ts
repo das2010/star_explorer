@@ -118,7 +118,7 @@ export class SettingsMenu {
             <span class="k">Tiempo</span><span>, más lento · . más rápido · / ×1</span>
             <span class="k">Mirar</span><span>arrastrar con el ratón (o botón derecho) · rueda: inclinarse · C vista libre · Esc: al frente</span>
             <span class="k">Consolas</span><span>1 navegación · 2 sistemas · 3 ciencia · 4 bitácora · clic en una pantalla para acercarte</span>
-            <span class="k">Vista</span><span>V cabina/exterior · F/+/− campo visual · M modo técnico</span>
+            <span class="k">Vista</span><span>V cabina/exterior · F/+/− campo visual · M modo técnico · P parasol</span>
             <span class="k">Gráficos</span><span>sección Gráficos de este panel: calidad, resolución, sombras, partículas, brillo, campo visual</span>
             <span class="k">Ajustes</span><span>pulsador ⚙ AJUSTES del tablero (a la derecha de la alarma) · O · Esc para cerrar</span>
           </div>

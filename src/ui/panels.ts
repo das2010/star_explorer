@@ -36,6 +36,8 @@ export interface ConsoleHost {
 export type GfxPreset = 'baja' | 'media' | 'alta' | 'ultra' | 'custom';
 export interface Prefs {
   effects: number; technical: boolean; sensitivity: number; sound: boolean; volume: number; invertDrag: boolean;
+  /** Iluminación de cabina nocturna y brillo de pantallas (1…5). */
+  night: boolean; screenDim: number;
   // gráficos
   gfxPreset: GfxPreset; renderScale: number; shadows: number; particles: number; glassFx: boolean; glow: boolean; reflections: number;
   exposure: number; fovScale: number; fpsCap: number; showFps: boolean; msaa: boolean;
@@ -52,7 +54,7 @@ export class Panels {
   sim: Simulation;
   hosts: ConsoleHost[] = [];
   prefs: Prefs = {
-    effects: 0.6, technical: false, sensitivity: 1, sound: true, volume: 1, invertDrag: true,
+    effects: 0.6, technical: false, sensitivity: 1, sound: true, volume: 1, invertDrag: true, night: false, screenDim: 5,
     gfxPreset: 'alta', ...GFX_PRESETS.alta, exposure: 1, fovScale: 1, fpsCap: 0, showFps: false, msaa: true,
   };
   // estado de formularios
@@ -736,6 +738,8 @@ export class Panels {
       case 'technical': this.prefs.technical = !this.prefs.technical; this.onPrefs(); break;
       case 'mode': s.settings.assisted = !s.settings.assisted; break;
       case 'settings': this.onSettings(); break;
+      case 'cablight': this.prefs.night = v === 'night'; this.onPrefs(); break;
+      case 'dim': this.prefs.screenDim = Math.max(1, Math.min(5, +v)); this.onPrefs(); break;
       case 'save': this.onSave(); break;
       case 'load': this.onLoad(); break;
       case 'audio': this.audioToggle(); break;

@@ -53,6 +53,7 @@ Se juega sentado en la cabina, a pantalla completa: parabrisas panorámico, cons
 | Operar | clic en botones, interruptores, pantallas y lámpara de ALARMA (reconoce la alarma) |
 | Vista | V cabina/exterior · F, +, − campo visual (telescopio) · M modo técnico |
 | Ajustes | O (o el pulsador ⚙ AJUSTES del tablero) · Esc para cerrar |
+| Parasol | P, o arrastrar la barra del parasol enrollable del parabrisas |
 
 En modo Asistido, la cabina señala en cian el control que pide el paso actual de la misión, y la pantalla de misión dice qué hacer y dónde. Al pasar el cursor por cualquier control aparece una ayuda con su efecto y su atajo. El HUD muestra el horizonte local de la referencia con el rumbo y el cabeceo.
 

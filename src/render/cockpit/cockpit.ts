@@ -14,6 +14,7 @@ import { STEPS } from '../../mission/mission.ts';
 import { len } from '../../core/vec3.ts';
 
 export const COCKPIT_LAYER = 1;
+const NIGHT_RED = new THREE.Color(0xff3020), FLOOD_DAY = new THREE.Color(0xdfe7f2), DOME_DAY = new THREE.Color(0xd8e4ff);
 import { CabinDust } from './glass.ts';
 
 export class Cockpit {
@@ -27,6 +28,11 @@ export class Cockpit {
   masterActive = false;
   /** Panel de ajustes abierto (enciende el pulsador AJUSTES). */
   settingsOpen = false;
+  /** Iluminación nocturna: luces de cabina rojas y tenues (la vista se adapta a la oscuridad). */
+  night = false;
+  /** Brillo de las pantallas (1 mínimo … 5 máximo). También atenúa su reflejo en el parabrisas. */
+  dimLevel = 5;
+  get screenBright() { return [0.28, 0.42, 0.6, 0.8, 1][Math.max(0, Math.min(4, this.dimLevel - 1))]; }
   /** Polvo y reflejos del parabrisas (ajuste gráfico). */
   glassFx = true;
   /** Reflejos en los vidrios: 0 ninguno, 1 las pantallas del tablero, 2 además espejos reales de la cabina en los vidrios delanteros. */
@@ -35,13 +41,20 @@ export class Cockpit {
   particles = 1;
   /** Alto del búfer de render en píxeles (tamaño aparente de las motas). */
   pxH = 900;
+  /** Parasol: despliegue actual (0 enrollado … 1 abajo) y objetivo (P o clic en el agarre lo alternan). */
+  visor = 0; visorTarget = 0;
+  /** Fracción de la luz del sol que el parasol quita en la línea ojo → sol (0 … 0,85). */
+  visorSunBlock = 0;
+  private filmT = 0;
+  private filmRay = new THREE.Raycaster();
+  private occluders: THREE.Object3D[] | null = null;
   /** Polvo en suspensión en el aire de la cabina. */
   dust = new CabinDust();
   private alarmCount = 0;
   private lastMsg: { text: string; level: string; at: number } | null = null;
   private msgCount = 0;
   private hover: string | null = null;
-  private screenPeriod: Record<string, number> = { target: 0.1, tactical: 0.2, status: 0.25, strip: 0.08, mission: 0.1, chrono: 0.5, tp_flight: 0.08, tp_ped: 0.1, ann_nav: 0.12, ann_sys: 0.12 };
+  private screenPeriod: Record<string, number> = { tp_light: 0.15, target: 0.1, tactical: 0.2, status: 0.25, strip: 0.08, mission: 0.1, chrono: 0.5, tp_flight: 0.08, tp_ped: 0.1, ann_nav: 0.12, ann_sys: 0.12 };
   /** Dirección del sol en el marco de la cabina (la fija la escena cada cuadro; null en tránsito). */
   sunDirLocal: THREE.Vector3 | null = null;
   /** Estado de los anunciadores (paneles de vidrio de las alas). */
@@ -93,6 +106,8 @@ export class Cockpit {
       case 'abort': return sim.warp.phase === 'transit';
       case 'raddeploy': return s.radDeployed;
       case 'inst': return !!s.instruments[v as keyof typeof s.instruments];
+      case 'cablight': return this.night === (v === 'night');
+      case 'dim': return this.dimLevel >= +v;   // barra segmentada
     }
     return false;
   }
@@ -112,6 +127,47 @@ export class Cockpit {
     if (!scr?.keys) return null;
     const px = uvx * scr.w, py = (1 - uvy) * scr.h;
     return scr.keys.find(k => px >= k.x && px <= k.x + k.w && py >= k.y && py <= k.y + k.h) ?? null;
+  }
+  /** Sol sobre pantallas y paneles: incidencia × visibilidad (3 rayos por pantalla contra la estructura, ~4 Hz). */
+  private updateFilms(dt: number, now: number, external: boolean) {
+    const films = this.model.films, sun = this.sunDirLocal;
+    if (!this.occluders) {
+      this.occluders = [];
+      this.model.group.traverse(o => { if ((o as THREE.Mesh).isMesh && o.castShadow) this.occluders!.push(o); });
+    }
+    if (now - this.filmT > 0.25) {
+      this.filmT = now;
+      const g = this.model.group;
+      const dirW = sun ? sun.clone().applyQuaternion(this.rig.getWorldQuaternion(new THREE.Quaternion())) : null;
+      for (const f of films) {
+        let target = 0;
+        const cosI = sun ? sun.dot(f.n) : 0;
+        if (sun && dirW && cosI > 0.05 && !external) {
+          let lit = 0;
+          for (const t of [-0.35, 0, 0.35]) {
+            const o = g.localToWorld(f.center.clone().addScaledVector(f.r, t * f.w));
+            this.filmRay.set(o, dirW); this.filmRay.near = 0.003; this.filmRay.far = 3;
+            if (this.filmRay.intersectObjects(this.occluders, false).length === 0) lit++;
+          }
+          target = cosI * (lit / 3);
+        }
+        f.k = target;
+      }
+    }
+    const kSmooth = Math.min(1, dt * 6);
+    for (const f of films) {
+      const goal = 0.38 * f.k;
+      f.mat.opacity += (goal - f.mat.opacity) * kSmooth;
+      f.mat.visible = f.mat.opacity > 0.004;
+    }
+  }
+  /** Destello de confirmación en la tecla táctil de una acción (al tocarla o al usar su atajo). */
+  flashKey(act: string, v: string, now: number) {
+    for (const scr of this.model.screens.values()) {
+      if (scr.kind !== 'touch') continue;
+      const k = scr.keys?.find(q => q.act === act && q.v === v);
+      if (k) { scr.pressed = { id: k.id, t: now }; scr.lastDraw = -1; }
+    }
   }
   setHoverKey(screenId: string | null, keyId: string | null) {
     for (const scr of this.model.screens.values()) if (scr.kind === 'touch') { const h = scr.id === screenId ? keyId : null; if (scr.hover !== h) { scr.hover = h; scr.lastDraw = -1; } }
@@ -191,7 +247,7 @@ export class Cockpit {
       this.draw(scr, sim, now);
       // brillo: la pantalla se ve igual contra una estrella o en la oscuridad (emisiva, sin mapeo tonal)
       const flick = scr.power < 0.98 && scr.power > 0.05 ? 0.85 + Math.random() * 0.15 : 1;
-      scr.mat.color.setScalar(Math.min(1, scr.power) * flick);
+      scr.mat.color.setScalar(Math.min(1, scr.power) * flick * this.screenBright);
       scr.tex.needsUpdate = true;
     }
 
@@ -242,6 +298,30 @@ export class Cockpit {
     }
     // palanca de empuje y controlador de rotación siguen los mandos
     M.throttleLever.rotation.y = -0.4 + sim.pilot.throttle * 0.8;
+    // parasol: se acerca al objetivo (resorte del rodillo) y se calcula si tapa el sol
+    {
+      const vz = M.visor;
+      this.visor += (this.visorTarget - this.visor) * Math.min(1, dt * 7);
+      const len = this.visor * vz.length;
+      vz.film.visible = this.visor > 0.01;
+      vz.film.scale.y = Math.max(0.001, len);
+      vz.bar.position.copy(vz.top).addScaledVector(vz.down, len);
+      let block = 0;
+      const sun = this.sunDirLocal;
+      if (sun && this.visor > 0.01) {
+        const eye = this.view.localPos();
+        const den = sun.dot(vz.n);
+        if (den < -1e-4) {
+          const t = vz.top.clone().sub(eye).dot(vz.n) / den;
+          if (t > 0) {
+            const hit = eye.clone().addScaledVector(sun, t).sub(vz.top);
+            const a = Math.abs(hit.y), b = hit.dot(vz.down);
+            if (a < vz.width / 2 && b > 0 && b < len) block = 0.85;
+          }
+        }
+      }
+      this.visorSunBlock += (block - this.visorSunBlock) * Math.min(1, dt * 10);
+    }
     // barra del cuadrante: empuje solicitado; el botón del pulgar se enciende con empuje aplicado
     const lit = Math.round(sim.pilot.throttle * 10);
     M.throttleLeds.forEach((m, i) => { if (!powered) m.color.setRGB(0.02, 0.016, 0.01); else if (i < lit) m.color.setRGB(1, i >= 8 ? 0.45 : 0.7, i >= 8 ? 0.2 : 0.28); else m.color.setRGB(0.1, 0.075, 0.035); });
@@ -253,17 +333,22 @@ export class Cockpit {
 
     // ── luces interiores ──
     const L = M.interiorLights;
-    for (const f of L.flood) f.intensity += ((powered ? (f === L.flood[2] ? 0.14 : 0.1) : 0.02) - f.intensity) * Math.min(1, dt * 3);
+    // luz de cabina: neutra y fría de día; de noche, roja y tenue (no deslumbra y deja ver estrellas débiles)
+    const nightK = this.night ? 0.3 : 1;
+    for (const f of L.flood) {
+      f.intensity += ((powered ? (f === L.flood[2] ? 0.14 : 0.1) * nightK : 0.02) - f.intensity) * Math.min(1, dt * 3);
+      f.color.lerp(this.night ? NIGHT_RED : (f === L.flood[2] ? DOME_DAY : FLOOD_DAY), Math.min(1, dt * 4));
+    }
     L.warn.intensity = this.masterActive && powered ? (blinkOn ? 0.4 : 0.05) : 0;
     const forming = sim.warp.phase === 'forming', transit = sim.warp.phase === 'transit';
     const wf = forming ? sim.warp.formEnergyPaid / WARP.formationEnergy : 0;
     L.warp.intensity = forming ? 0.3 + 2.2 * wf * (0.8 + 0.2 * Math.sin(now * 9 * (0.5 + wf))) : transit ? 1.2 + 0.3 * Math.sin(now * 1.7) : 0;
     const scrArr = ['target', 'tactical', 'status'].map(id => M.screens.get(id)!);
-    L.screenGlow.forEach((g, i) => { g.intensity = 0.12 * scrArr[i].power; });
+    L.screenGlow.forEach((g, i) => { g.intensity = 0.12 * scrArr[i].power * this.screenBright; });
 
     // ── cristal: el polvo se enciende a contraluz; el reflejo de las pantallas sigue a su brillo ──
     const look = this.view.lookDir();
-    const glare = this.sunDirLocal ? Math.pow(Math.max(0, look.dot(this.sunDirLocal)), 5) * Math.max(0, this.sunDirLocal.x + 0.3) : 0;
+    const glare = (this.sunDirLocal ? Math.pow(Math.max(0, look.dot(this.sunDirLocal)), 5) * Math.max(0, this.sunDirLocal.x + 0.3) : 0) * (1 - this.visorSunBlock);
     M.glassFx.dust.opacity = this.glassFx ? 0.012 + 0.26 * glare : 0;
     // manchas: apenas visibles con la luz de la cabina, marcadas a contraluz
     const cabinLight = 0.5 * scrArr[1].power + 0.5 * Math.min(1, (L.flood[0]?.intensity ?? 0) * 9);
@@ -272,6 +357,8 @@ export class Cockpit {
     const mirrors = M.glassFx.mirrors;
     for (const m of mirrors) { m.visible = !external && this.reflections >= 2; (m.material as THREE.ShaderMaterial).uniforms.uStrength.value = 2.4; }
     for (const gm of M.glassFx.screenGhosts) gm.visible = this.reflections >= 1;
+    // sol sobre las pantallas: la película mate se ilumina según la incidencia y la parte que el sol alcanza
+    this.updateFilms(dt, now, external);
     // polvo en suspensión: se rezaga con la aceleración propia y brilla a contraluz
     {
       const act = sim.lastAct, mass = s.tel.mass || 72_000;
@@ -280,7 +367,7 @@ export class Cockpit {
       const sunK = sun ? Math.max(0, Math.min(1, (sun.x + 0.35) / 0.8)) : 0;
       const pxScale = this.pxH / (2 * Math.tan(THREE.MathUtils.degToRad(this.view.fovDeg) / 2));
       this.dust.points.visible = this.particles > 0 && !external;
-      if (this.dust.points.visible) this.dust.update(dt, { accel, sun, sunK, eye: this.view.localPos(), density: this.particles, glow: scrArr[1].power }, pxScale);
+      if (this.dust.points.visible) this.dust.update(dt, { accel, sun, sunK: sunK * (1 - this.visorSunBlock * 0.8), eye: this.view.localPos(), density: this.particles, glow: scrArr[1].power }, pxScale);
     }
 
     // ── simbología del parabrisas ──
@@ -299,7 +386,7 @@ export class Cockpit {
       case 'strip': drawStrip(scr, sim); break;
       case 'mission': drawMission(scr, sim, now, this.lastMsg, this.guide?.text ?? null); break;
       case 'chrono': drawChrono(scr, sim); break;
-      case 'tp_flight': case 'tp_ped': drawTouch(scr, (a, v) => this.keyLit(sim, a, v), a => this.keyAvail(sim, a), this.guide?.where === 'key' ? this.guide.id : null, 0.5 + 0.5 * Math.sin(now * 5)); break;
+      case 'tp_flight': case 'tp_ped': case 'tp_light': drawTouch(scr, (a, v) => this.keyLit(sim, a, v), a => this.keyAvail(sim, a), this.guide?.where === 'key' ? this.guide.id : null, 0.5 + 0.5 * Math.sin(now * 5), now); break;
       case 'ann_nav': drawAnn(scr, 'NAVEGACIÓN', id => this.ann.get(id) ?? { on: false, blink: false }, this.blinkOn); break;
       case 'ann_sys': drawAnn(scr, 'SISTEMAS', id => this.ann.get(id) ?? { on: false, blink: false }, this.blinkOn); break;
     }
