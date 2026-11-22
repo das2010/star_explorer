@@ -14,6 +14,8 @@ const V3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 /** Ojos del piloto en el marco de la nave (cockpit/model.ts usa este origen). */
 const EYE = V3(SHIP.length / 2 - 2, 0, 1.5);
 const fromCockpit = (x: number, y: number, z: number) => V3(x, y, z).add(EYE);
+/** Capa de los vidrios de la cabina: en la vista externa se dibujan al final, encima del interior que se ve a través. */
+export const GLASS_LAYER = 3;
 
 // ═══════════════════════════════ TEXTURAS PROCEDURALES ═══════════════════════════════
 
@@ -200,12 +202,6 @@ function hullTopAt(stations: Station[], x: number, y: number) {
   const r = L(s0.r, s1.r), top = L(s0.top ?? s0.r * (s0.kz ?? 1), s1.top ?? s1.r * (s1.kz ?? 1)), n = L(s0.n ?? 2, s1.n ?? 2), zc = L(s0.zc ?? 0, s1.zc ?? 0);
   return Math.abs(y) >= r ? zc : zc + top * Math.pow(1 - Math.pow(Math.abs(y) / r, n), 1 / n);
 }
-function quad(a: V, b: V, c: V, d: V): THREE.BufferGeometry {
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute([a, b, c, a, c, d].flatMap(p => [p.x, p.y, p.z]), 3));
-  g.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1], 2));
-  g.computeVertexNormals(); return g;
-}
 /** Barra (tubo o perfil) entre dos puntos. */
 export function strut(a: V, b: V, r: number, mat: THREE.Material, seg = 8): THREE.Mesh {
   const d = new THREE.Vector3().subVectors(b, a);
@@ -268,7 +264,7 @@ export function buildShipExterior(): ShipExterior {
     graphite: new THREE.MeshStandardMaterial({ color: 0x2a2d31, roughness: 0.65, metalness: 0.3 }),
     black: new THREE.MeshStandardMaterial({ color: 0x111215, roughness: 0.8, metalness: 0.1 }),
     shield: new THREE.MeshStandardMaterial({ color: 0x6b6d70, roughness: 0.42, metalness: 0.88 }),
-    glass: new THREE.MeshPhysicalMaterial({ color: 0x0c1218, roughness: 0.04, metalness: 0.1, clearcoat: 1, clearcoatRoughness: 0.02, emissive: 0x081420, emissiveIntensity: 0.6, transparent: true, opacity: 0.94 }),
+    glass: new THREE.MeshPhysicalMaterial({ color: 0x0c1218, roughness: 0.04, metalness: 0.1, clearcoat: 1, clearcoatRoughness: 0.02, emissive: 0x081420, emissiveIntensity: 0.35, transparent: true, opacity: 0.6, depthWrite: false }),
     rad: (() => { const t = radiatorTextures(); return new THREE.MeshStandardMaterial({ map: t.map, bumpMap: t.bump, bumpScale: 1.0, roughness: 0.42, metalness: 0.05, side: THREE.DoubleSide }); })(),
     nozzle: (() => {
       const t = nozzleTextures();
@@ -309,15 +305,108 @@ export function buildShipExterior(): ShipExterior {
     sideBL: fromCockpit(-0.22, 1.00, -0.30), sideBR: fromCockpit(-0.22, -1.00, -0.30),
     sillL: fromCockpit(0.95, 1.00, -0.33), sillR: fromCockpit(0.95, -1.00, -0.33),
   };
-  const out = (p: V, k = 0.02) => p.clone().add(p.clone().sub(EYE).normalize().multiplyScalar(k));
   const glassPanes: [V, V, V, V][] = [
     [W.baseR, W.baseL, W.topL, W.topR], [W.topR, W.topL, W.roofL, W.roofR],
     [W.baseL, W.sillL, W.topL, W.topL], [W.sillL, W.sideBL, W.roofL, W.topL],
     [W.sillR, W.baseR, W.topR, W.topR], [W.sideBR, W.sillR, W.topR, W.roofR],
   ];
-  for (const [a, b, c, d] of glassPanes) { const m = new THREE.Mesh(quad(out(a, 0.0), out(b, 0.0), out(c, 0.0), out(d, 0.0)), M.glass); m.renderOrder = 2; add(m); }
+  void glassPanes;
   const skinMat = M.hull.clone(); skinMat.side = THREE.DoubleSide;
-  const canopySkin: THREE.Object3D[] = [];
+  const canopySkinEarly: THREE.Object3D[] = [];
+  // ── capota: el revestimiento pasa D por encima del plano de cada vidrio (desplazamiento de Minkowski del poliedro
+  // vidriado: caras planas + montantes cilíndricos de radio D en las aristas + esferas en los vértices). En cada cara
+  // se abre la ventana con el ancho de los montantes interiores (≈ 12 cm entre dos vidrios), esquinas redondeadas,
+  // un burlete oscuro y el vidrio hundido D. Las esquinas de los vidrios son las del interior: la vista del piloto no cambia.
+  const D = 0.05, WIN = 0.06, RC = 0.075;
+  const topM = W.topL.clone().add(W.topR).multiplyScalar(0.5), roofM = W.roofL.clone().add(W.roofR).multiplyScalar(0.5);
+  type Pane = { pts: V[]; inset: number[]; n: V };
+  const pane = (pts: V[], inset: number[]): Pane => {
+    const c = pts.reduce((a, q) => a.add(q), V3(0, 0, 0)).multiplyScalar(1 / pts.length);
+    const n = new THREE.Vector3().crossVectors(pts[1].clone().sub(pts[0]), pts[2].clone().sub(pts[0])).normalize();
+    if (n.dot(c.clone().sub(EYE)) < 0) n.negate();
+    return { pts, inset, n };
+  };
+  const panes = {
+    ws: pane([W.baseR, W.baseL, W.topL, W.topR], [WIN, WIN, WIN, WIN]),
+    roofR: pane([W.topR, topM, roofM, W.roofR], [WIN, 0.028, WIN, WIN]),    // el techo lleva el nervio central del interior
+    roofL: pane([topM, W.topL, W.roofL, roofM], [WIN, WIN, WIN, 0.028]),
+    lTri: pane([W.baseL, W.sillL, W.topL], [WIN, WIN, WIN]),
+    lQuad: pane([W.sillL, W.sideBL, W.roofL, W.topL], [WIN, WIN, WIN, WIN]),
+    rTri: pane([W.sillR, W.baseR, W.topR], [WIN, WIN, WIN]),
+    rQuad: pane([W.sideBR, W.sillR, W.topR, W.roofR], [WIN, WIN, WIN, WIN]),
+  };
+  const revealMat = M.darkAlu.clone(); revealMat.side = THREE.DoubleSide; revealMat.color.setHex(0x23262b);
+  for (const pn of Object.values(panes)) {
+    // marco local: u a lo largo de la primera arista, n hacia afuera; contorno en sentido antihorario visto desde afuera
+    let pts = pn.pts, ins = pn.inset;
+    const u = pts[1].clone().sub(pts[0]).normalize(), v = new THREE.Vector3().crossVectors(pn.n, u);
+    const to2 = (q: V) => new THREE.Vector2(q.clone().sub(pts[0]).dot(u), q.clone().sub(pts[0]).dot(v));
+    let P2 = pts.map(to2);
+    const area = P2.reduce((a, q, i) => { const r = P2[(i + 1) % P2.length]; return a + q.x * r.y - r.x * q.y; }, 0);
+    if (area < 0) { const nn = P2.length; P2 = P2.slice().reverse(); ins = P2.map((_, j) => pn.inset[(nn - 2 - j + nn) % nn]); }
+    const nP = P2.length;
+    // abertura: aristas desplazadas hacia adentro (cada una con su ancho) e intersecadas
+    const lines = P2.map((a, i) => { const b = P2[(i + 1) % nP]; const d = b.clone().sub(a).normalize(); const nin = new THREE.Vector2(-d.y, d.x); return { p: a.clone().addScaledVector(nin, ins[i]), d }; });
+    const corner = (l1: { p: THREE.Vector2; d: THREE.Vector2 }, l2: { p: THREE.Vector2; d: THREE.Vector2 }) => {
+      const den = l1.d.x * l2.d.y - l1.d.y * l2.d.x; const t = ((l2.p.x - l1.p.x) * l2.d.y - (l2.p.y - l1.p.y) * l2.d.x) / den;
+      return l1.p.clone().addScaledVector(l1.d, t);
+    };
+    const A2 = lines.map((l, i) => corner(lines[(i - 1 + nP) % nP], l));
+    // esquinas redondeadas
+    const ap: THREE.Vector2[] = [];
+    for (let i = 0; i < nP; i++) {
+      const c = A2[i], prev = A2[(i - 1 + nP) % nP], next = A2[(i + 1) % nP];
+      const a = c.clone().sub(prev).normalize(), b = next.clone().sub(c).normalize();
+      const th = Math.PI - Math.acos(Math.max(-1, Math.min(1, a.dot(b))));              // ángulo interior
+      let tt = RC / Math.tan(th / 2);
+      tt = Math.min(tt, 0.42 * Math.min(c.distanceTo(prev), c.distanceTo(next)));
+      const r = tt * Math.tan(th / 2);
+      const p0 = c.clone().addScaledVector(a, -tt), bis = b.clone().sub(a).normalize();
+      const center = c.clone().addScaledVector(bis, r / Math.sin(th / 2));
+      const a0 = Math.atan2(p0.y - center.y, p0.x - center.x), p1 = c.clone().addScaledVector(b, tt), a1 = Math.atan2(p1.y - center.y, p1.x - center.x);
+      let da = a1 - a0; while (da < 0) da += Math.PI * 2; while (da > Math.PI * 2) da -= Math.PI * 2;
+      for (let k = 0; k <= 6; k++) { const ang = a0 + da * (k / 6); ap.push(new THREE.Vector2(center.x + Math.cos(ang) * r, center.y + Math.sin(ang) * r)); }
+    }
+    const to3 = (q: THREE.Vector2, h: number) => pts[0].clone().addScaledVector(u, q.x).addScaledVector(v, q.y).addScaledVector(pn.n, h);
+    // cara del marco (revestimiento con su textura de paneles)
+    const shape = new THREE.Shape(P2); shape.holes.push(new THREE.Path(ap.slice().reverse()));
+    const fg = new THREE.ShapeGeometry(shape, 1);
+    { const pa = fg.attributes.position as THREE.BufferAttribute, ua = fg.attributes.uv as THREE.BufferAttribute;
+      for (let i = 0; i < pa.count; i++) { const q = to3(new THREE.Vector2(pa.getX(i), pa.getY(i)), D); ua.setXY(i, pa.getX(i) / 13.8, pa.getY(i) / 4); pa.setXYZ(i, q.x, q.y, q.z); }
+      fg.computeVertexNormals(); }
+    const fm = add(new THREE.Mesh(fg, skinMat)); canopySkinEarly.push(fm);
+    // burlete: pared de la abertura, del marco al vidrio
+    { const pos: number[] = [], idx: number[] = [];
+      ap.forEach((q, i) => { const t = to3(q, D), b = to3(q, 0.002); pos.push(t.x, t.y, t.z, b.x, b.y, b.z); const j = (i + 1) % ap.length; idx.push(2 * i, 2 * i + 1, 2 * j, 2 * j, 2 * i + 1, 2 * j + 1); });
+      const rg = new THREE.BufferGeometry(); rg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); rg.setIndex(idx); rg.computeVertexNormals();
+      add(new THREE.Mesh(rg, revealMat)); }
+    // vidrio hundido
+    { const gg = new THREE.ShapeGeometry(new THREE.Shape(ap), 1); const pa = gg.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < pa.count; i++) { const q = to3(new THREE.Vector2(pa.getX(i), pa.getY(i)), 0.004); pa.setXYZ(i, q.x, q.y, q.z); }
+      gg.computeVertexNormals(); const gm = new THREE.Mesh(gg, M.glass); gm.renderOrder = 2; gm.layers.set(GLASS_LAYER); add(gm); }
+  }
+  // montantes: cilindros de radio D en las aristas entre caras de distinta normal, y esferas en los vértices
+  for (const [a, b] of [[W.topR, W.topL], [W.baseL, W.topL], [W.baseR, W.topR], [W.topL, W.roofL], [W.topR, W.roofR], [W.sillL, W.topL], [W.sillR, W.topR]] as [V, V][]) {
+    const m = add(strut(a, b, D, skinMat, 24)); canopySkinEarly.push(m);
+  }
+  for (const q of [W.topL, W.topR, W.baseL, W.baseR, W.sillL, W.sillR, W.roofL, W.roofR, W.sideBL, W.sideBR]) {
+    const sp = add(new THREE.Mesh(new THREE.SphereGeometry(D, 20, 14), skinMat)); sp.position.copy(q); canopySkinEarly.push(sp);
+  }
+  /** Borde exterior de la capota a lo largo de una cadena de aristas (cada arista con la normal de su cara), con
+   *  arcos de radio D en los vértices donde cambia la cara: así el faldón y el carenado empalman sin rendijas. */
+  const rim = (edges: [V, V, V][], sub = 4) => {
+    const outPts: V[] = [];
+    edges.forEach(([a, b, n], k) => {
+      if (k > 0) {
+        const nPrev = edges[k - 1][2];
+        for (let j = 1; j < 4; j++) { const nn = nPrev.clone().lerp(n, j / 4).normalize(); outPts.push(a.clone().addScaledVector(nn, D)); }
+      }
+      for (let j = 0; j <= sub; j++) { if (k > 0 && j === 0) continue; outPts.push(a.clone().lerp(b, j / sub).addScaledVector(n, D)); }
+    });
+    return outPts;
+  };
+  const roofN = panes.roofL.n;
+  const canopySkin: THREE.Object3D[] = canopySkinEarly;
   /** Malla de filas de puntos (rows[k][j]) con UV por longitud de arco. */
   const gridMesh = (rows: V[][], mat: THREE.Material) => {
     const pos: number[] = [], uv: number[] = [], idx: number[] = [];
@@ -336,7 +425,7 @@ export function buildShipExterior(): ShipExterior {
   };
   const hullZ = (x: number, y: number) => hullTopAt(nose, x, y);
   // faldón: del borde inferior de las ventanas al casco, con perfil de filete cóncavo (vertical arriba, tangente al casco abajo)
-  const chain = [W.sideBL, W.sillL, W.baseL, W.baseR, W.sillR, W.sideBR].map(q => out(q, 0.0));
+  const chain = rim([[W.sideBL, W.sillL, panes.lQuad.n], [W.sillL, W.baseL, panes.lTri.n], [W.baseL, W.baseR, panes.ws.n], [W.baseR, W.sillR, panes.rTri.n], [W.sillR, W.sideBR, panes.rQuad.n]]);
   const centroid = V3(14.0, 0, 0);
   const outward = chain.map((q, i) => {
     const prev = chain[Math.max(0, i - 1)], next = chain[Math.min(chain.length - 1, i + 1)];
@@ -344,6 +433,7 @@ export function buildShipExterior(): ShipExterior {
     let o = V3(e.y, -e.x, 0);
     if (o.dot(V3(q.x - centroid.x, q.y - centroid.y, 0)) < 0) o.negate();
     if (i === 0 || i === chain.length - 1) o = V3(-0.35, Math.sign(q.y), 0).normalize();   // extremos: hacia atrás y afuera
+    else if (i < 3 || i > chain.length - 4) o = o.clone().lerp(V3(-0.35, Math.sign(q.y), 0).normalize(), 0.5).normalize();
     return o;
   });
   const skirtFoot = chain.map((q, i) => { const fx = q.x + outward[i].x * 0.2, fy = q.y + outward[i].y * 0.2; return V3(fx, fy, hullZ(fx, fy) - 0.07); });
@@ -361,7 +451,7 @@ export function buildShipExterior(): ShipExterior {
   }
   // carenado trasero: desde el borde trasero del techo vidriado hasta fundirse con el lomo del módulo de tripulación
   {
-    const front: V[] = [skirtFoot[chain.length - 1], out(W.sideBR, 0.0), out(W.roofR, 0.0), out(W.roofL, 0.0), out(W.sideBL, 0.0), skirtFoot[0]];
+    const front: V[] = [skirtFoot[chain.length - 1], ...rim([[W.sideBR, W.roofR, panes.rQuad.n], [W.roofR, W.roofL, roofN], [W.roofL, W.sideBL, panes.lQuad.n]], 3), skirtFoot[0]];
     // remuestreo del contorno por longitud de arco
     const M2 = 28;
     const lens = [0]; for (let i = 1; i < front.length; i++) lens.push(lens[i - 1] + front[i].distanceTo(front[i - 1]));
@@ -384,19 +474,6 @@ export function buildShipExterior(): ShipExterior {
     }
     gridMesh(rows, skinMat);
   }
-  // marcos: perfiles planos y finos que cubren las juntas del vidrio (no tubos)
-  const frameStrip = (a: V, b: V, w = 0.075, h = 0.035) => {
-    const A = out(a, 0.0), B = out(b, 0.0), mid = A.clone().add(B).multiplyScalar(0.5);
-    const along = B.clone().sub(A); const L = along.length(); along.normalize();
-    const nrm = mid.clone().sub(EYE); nrm.addScaledVector(along, -nrm.dot(along)).normalize();
-    const side = new THREE.Vector3().crossVectors(nrm, along);
-    const m = new THREE.Mesh(new THREE.BoxGeometry(L + w, w, h), M.darkAlu);
-    m.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(along, side, nrm));
-    m.position.copy(mid).addScaledVector(nrm, h * 0.3); add(m);
-  };
-  for (const [a, b] of [[W.baseL, W.topL], [W.baseR, W.topR], [W.topL, W.topR], [W.topL, W.roofL], [W.topR, W.roofR], [W.roofL, W.roofR], [W.baseL, W.baseR],
-    [W.sillL, W.topL], [W.sillR, W.topR], [W.sideBL, W.roofL], [W.sideBR, W.roofR], [W.sideBL, W.sillL], [W.sideBR, W.sillR], [W.baseL, W.sillL], [W.baseR, W.sillR]] as [V, V][]) frameStrip(a, b);
-
   // adaptador de acople en la proa (eje en z = 0, punto de acople en x = L/2)
   const dockBody = new THREE.Mesh(new THREE.CylinderGeometry(0.78, 0.86, 0.7, 40), M.alu); dockBody.rotation.z = Math.PI / 2; dockBody.position.x = 15.65; add(dockBody);
   const dockRing = new THREE.Mesh(new THREE.TorusGeometry(0.82, 0.07, 10, 48), M.darkAlu); dockRing.rotation.y = Math.PI / 2; dockRing.position.x = 16.0; add(dockRing);

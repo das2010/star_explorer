@@ -14,7 +14,7 @@ import type { Cockpit } from './cockpit/cockpit.ts';
 import { COCKPIT_LAYER } from './cockpit/cockpit.ts';
 const AMB_DAY = new THREE.Color(0x26303f), AMB_NIGHT = new THREE.Color(0x3a0c08);
 import { ShipEffects } from './effects.ts';
-import { buildShipExterior } from './exterior.ts';
+import { buildShipExterior, GLASS_LAYER } from './exterior.ts';
 import { buildStationModel } from './station.ts';
 import type { StationModel } from './station.ts';
 import type { ShipExterior } from './exterior.ts';
@@ -76,10 +76,14 @@ export class CockpitScene {
   /** Destello de lente de la cámara externa (fantasmas a lo largo de la línea sol → centro). */
   private flare: { s: THREE.Sprite; t: number; size: number; a: number }[] = [];
   private flareRay = new THREE.Raycaster();
+  /** Objetos de la cabina que no se dibujan al verla desde afuera (espejos, manchas del vidrio, HUD, polvo). */
+  private interiorHide: THREE.Object3D[] | null = null;
+  private interiorMats: THREE.Material[] | null = null;
+  private glassMask: THREE.MeshBasicMaterial | null = null;
 
   constructor(canvas: HTMLCanvasElement, cockpit: Cockpit, opts: { antialias?: boolean } = {}) {
     // en desarrollo se conserva el búfer para poder capturar la imagen aunque la pestaña esté oculta
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: opts.antialias ?? true, logarithmicDepthBuffer: true, preserveDrawingBuffer: import.meta.env.DEV });
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: opts.antialias ?? true, logarithmicDepthBuffer: true, preserveDrawingBuffer: import.meta.env.DEV, stencil: true });
     this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
     // exposición fija y mapeo tonal: el exterior y la cabina comparten luz; las pantallas no se mapean (legibles siempre)
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -99,7 +103,7 @@ export class CockpitScene {
     sc.left = -1.6; sc.right = 1.6; sc.top = 1.6; sc.bottom = -1.6; sc.near = 0.1; sc.far = 8;
     sc.layers.set(COCKPIT_LAYER);
     this.sunLight.shadow.bias = -0.0004; this.sunLight.shadow.normalBias = 0.01;
-    for (const l of [this.sunLight, this.ambient, this.planetShine]) { l.layers.enable(0); l.layers.enable(COCKPIT_LAYER); }
+    for (const l of [this.sunLight, this.ambient, this.planetShine]) { l.layers.enable(0); l.layers.enable(COCKPIT_LAYER); l.layers.enable(GLASS_LAYER); }
     this.interiorAmbient.layers.set(COCKPIT_LAYER);
     this.scene.add(this.sunLight, this.sunLight.target, this.ambient, this.planetShine, this.planetShine.target, this.interiorAmbient);
     this.scene.add(cockpit.rig, cockpit.hud.group);
@@ -522,7 +526,38 @@ export class CockpitScene {
     this.camera.layers.set(0);
     if (this.external) r.shadowMap.needsUpdate = true;
     r.render(this.scene, this.camera);
-    if (this.external) return;
+    if (this.external) {
+      // de cerca, el interior de la cabina se ve a través de los vidrios (misma geometría que ve el piloto): se dibuja
+      // con la profundidad del exterior (el casco lo tapa) y sin espejos, reflejos ni simbología; el vidrio va al final
+      if (this.extS.dist < 45) {
+        if (!this.interiorHide) {
+          const fx = this.cockpit.model.glassFx, hideMats = new Set<THREE.Material>([fx.dust, fx.smudge, ...fx.screenGhosts]);
+          const list: THREE.Object3D[] = [this.cockpit.hud.group, this.cockpit.dust.points, ...fx.mirrors, fx.mirrorFront];
+          this.cockpit.model.group.traverse(o => { const m = (o as THREE.Mesh).material as THREE.Material | undefined; if (m && hideMats.has(m)) list.push(o); });
+          this.interiorHide = list;
+        }
+        // máscara: sólo donde hay vidrio visible (esténcil = 1); fuera de ella el interior no se dibuja aunque sobresalga del casco
+        this.glassMask ??= new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp });
+        this.camera.layers.set(GLASS_LAYER);
+        this.scene.overrideMaterial = this.glassMask;
+        r.render(this.scene, this.camera);
+        this.scene.overrideMaterial = null;
+        if (!this.interiorMats) { const set = new Set<THREE.Material>(); this.cockpit.model.group.traverse(o => { const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined; if (m) for (const mm of Array.isArray(m) ? m : [m]) set.add(mm); }); this.interiorMats = [...set]; }
+        for (const m of this.interiorMats) { m.stencilWrite = true; m.stencilFunc = THREE.EqualStencilFunc; m.stencilRef = 1; m.stencilZPass = THREE.KeepStencilOp; m.stencilFail = THREE.KeepStencilOp; m.stencilZFail = THREE.KeepStencilOp; m.stencilWriteMask = 0; }
+        const was = this.interiorHide.map(o => o.visible);
+        this.interiorHide.forEach(o => { o.visible = false; });
+        this.cockpit.rig.visible = true;
+        this.camera.layers.set(COCKPIT_LAYER);
+        r.render(this.scene, this.camera);
+        this.cockpit.rig.visible = false;
+        this.interiorHide.forEach((o, i) => { o.visible = was[i]; });
+        for (const m of this.interiorMats) { m.stencilWrite = false; m.stencilFunc = THREE.AlwaysStencilFunc; m.stencilWriteMask = 0xff; }
+      }
+      this.camera.layers.set(GLASS_LAYER);
+      r.render(this.scene, this.camera);
+      this.camera.layers.set(0);
+      return;
+    }
     r.clearDepth();
     r.shadowMap.needsUpdate = true;
     this.camera.layers.set(COCKPIT_LAYER);
