@@ -60,6 +60,8 @@ export class Cockpit {
   private screenPeriod: Record<string, number> = { tp_light: 0.15, target: 0.15, tactical: 0.2, status: 0.25, strip: 0.12, mission: 0.2, chrono: 0.5, tp_flight: 0.08, tp_ped: 0.1, ann_nav: 0.12, ann_sys: 0.12 };   // ≈ 5–8 Hz en las de datos, como la aviónica real
   /** Dirección del sol en el marco de la cabina (la fija la escena cada cuadro; null en tránsito). */
   sunDirLocal: THREE.Vector3 | null = null;
+  /** Destello de las descargas del túnel de pliegue (0…1): la luz violeta de la cabina salta un instante. */
+  warpFlash = 0;
   /** Estado de los anunciadores (paneles de vidrio de las alas). */
   ann = new Map<string, { on: boolean; blink: boolean }>();
   private blinkOn = false;
@@ -359,7 +361,7 @@ export class Cockpit {
     L.warn.visible = L.warn.intensity > 0;   // apagada no se evalúa (cambia el número de luces sólo al empezar/terminar la alarma)
     const forming = sim.warp.phase === 'forming', transit = sim.warp.phase === 'transit';
     const wf = forming ? sim.warp.formEnergyPaid / WARP.formationEnergy : 0;
-    L.warp.intensity = forming ? 0.3 + 2.2 * wf * (0.8 + 0.2 * Math.sin(now * 9 * (0.5 + wf))) : transit ? 1.2 + 0.3 * Math.sin(now * 1.7) : 0;
+    L.warp.intensity = forming ? 0.3 + 2.2 * wf * (0.8 + 0.2 * Math.sin(now * 9 * (0.5 + wf))) : transit ? 1.2 + 0.3 * Math.sin(now * 1.7) + this.warpFlash * 6 : 0;
     L.warp.visible = L.warp.intensity > 0;
     const scrArr = ['target', 'tactical', 'status'].map(id => M.screens.get(id)!);
     L.screenGlow[0].intensity = 0.065 * (scrArr[0].power + scrArr[1].power + scrArr[2].power) * this.screenBright;   // un resplandor por las tres pantallas

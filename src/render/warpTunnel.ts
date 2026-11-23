@@ -1,0 +1,506 @@
+// Túnel de pliegue: lo que se ve desde la burbuja durante el tránsito (ficción del motor, como el motor mismo).
+// Todo va en el marco de la nave (+X = proa) y se anima en tiempo real, no en el de la simulación: el tránsito se ve
+// igual a cualquier aceleración temporal.
+//  · Plasma: filamentos y hebras finas estirados a lo largo del flujo (como un plasma confinado por un campo
+//    magnético), con nudos brillantes que viajan, sobre un fondo oscuro; una segunda capa interior más rala y rápida
+//    da profundidad. Bordes rosados (como la línea H-α) y núcleos cian (como el O III).
+//  · Partículas: puntos que vienen del fondo y pasan junto a la cabina.
+//  · Nebulosas: nubes de colores que aparecen a lo lejos, se acercan, crecen y se disuelven antes de alcanzar la nave.
+//  · Descargas: rayos fractales (desplazamiento del punto medio) con ramas que se afinan; cada uno da dos o tres golpes
+//    de retorno y deja un resplandor del canal. Iluminan las paredes cercanas y la cabina.
+//  · Agujeros negros: vistos de frente, pasan por el costado del túnel. La lente gravitatoria se calcula de verdad
+//    sobre el plasma de atrás (el rayo de cada píxel se desvía y se evalúa la pared donde cae: anillo de Einstein e
+//    imágenes secundarias); la sombra tiene forma de D por el giro (Kerr) y el espacio arrastra la luz cercana; el disco
+//    algo inclinado muestra el brillo Doppler (el lado que se acerca, más claro y azulado) y su imagen secundaria
+//    curvada sobre la sombra; a esta velocidad la imagen se estira en una estela hacia el punto de fuga.
+import * as THREE from 'three';
+import { NOISE } from './planets.ts';
+
+const R = 140;          // m: radio del túnel
+const FAR = 2800;       // m: fondo del túnel (punto de fuga)
+const NP = 1600;        // partículas
+const NNEB = 7;         // nebulosas a la vez
+const NBOLT = 5;        // descargas a la vez
+const NBH = 2;          // agujeros negros a la vez
+const BHU = 6;          // el cuadro del agujero negro mide ±BHU radios de sombra
+
+const LOGV = /* glsl */`#include <common>
+#include <logdepthbuf_pars_vertex>`;
+const LOGF = /* glsl */`#include <common>
+#include <logdepthbuf_pars_fragment>`;
+
+// ── plasma (paredes y fondo de la lente) ──
+const PLASMA = /* glsl */`
+uniform float uTime, uK, uFlash;
+vec3 plasma(float x, float a, float layer){
+  float t = uTime;
+  float s = x * 0.0026 + t * (1.4 + layer * 1.2);                    // corre hacia la nave
+  float tw = a + x * 0.0009 + t * (0.09 + layer * 0.06) + layer * 2.1;  // y se retuerce
+  vec2 cs = vec2(cos(tw), sin(tw));
+  vec3 q = vec3(cs * 1.2, s * 0.5 + layer * 7.0);
+  vec3 w = vec3(fbm(q, 3), fbm(q + 5.2, 3), 0.0);
+  float env = fbm(vec3(cs, s * 0.3 + layer * 3.0) + w * 0.8, 4) * 0.5 + 0.5;          // dónde hay plasma
+  float f1 = pow(1.0 - abs(snoise(vec3(cs * 5.0, s * 0.8) + w * 1.1)), 9.0);          // filamentos
+  float f2 = pow(1.0 - abs(snoise(vec3(cs * 13.0, s * 1.7 + 2.0) + w * 1.8)), 16.0);  // hebras finas
+  float knots = smoothstep(0.55, 0.95, snoise(vec3(cs * 3.0, s * 2.5 + 9.0)));       // nudos brillantes que viajan
+  float m = smoothstep(0.3, 0.85, env);
+  vec3 bg = (vec3(0.012, 0.01, 0.035) + vec3(0.12, 0.05, 0.28) * pow(env, 3.0) * 0.6) * (1.0 - layer);
+  vec3 hot = mix(vec3(0.95, 0.32, 0.72), vec3(0.5, 0.85, 1.0), smoothstep(0.15, 0.85, f1));
+  vec3 glow = vec3(0.16, 0.08, 0.36) * smoothstep(0.45, 0.95, env) * (1.0 - layer * 0.6);   // el resplandor difuso del plasma denso
+  return bg + glow + (hot * f1 * 2.1 + vec3(0.85, 0.9, 1.0) * f2 * 1.5) * m * (0.6 + 1.2 * knots);
+}
+vec3 wallCol(float x, float a, float layer){
+  vec3 col = plasma(x, a, layer);
+  col *= mix(1.0, 1.8, smoothstep(${(FAR * 0.45).toFixed(1)}, ${FAR.toFixed(1)}, x)) * smoothstep(-260.0, 120.0, x);   // luz al fondo, penumbra detrás
+  col += vec3(0.55, 0.6, 1.0) * uFlash * 0.35 * smoothstep(1100.0, 0.0, x) * (1.0 - layer);   // destello de una descarga
+  return col * uK;
+}`;
+
+const WALL_V = /* glsl */`${LOGV}
+varying vec3 vP;
+void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+#include <logdepthbuf_vertex>
+}`;
+const WALL_F = /* glsl */`${LOGF}
+uniform float uLayer, uAmp;
+varying vec3 vP;
+${NOISE}
+${PLASMA}
+void main(){
+  #include <logdepthbuf_fragment>
+  gl_FragColor = vec4(wallCol(vP.x, atan(vP.z, vP.y), uLayer) * uAmp, 1.0);
+}`;
+
+// ── billboard común (nebulosas, punto de fuga): un cuadro siempre de frente a la cámara ──
+const BILL_V = /* glsl */`${LOGV}
+uniform float uSize;
+varying vec2 vUv;
+void main(){
+  vUv = position.xy * 2.0;   // −1…1
+  vec4 mv = modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+  mv.xy += position.xy * uSize;
+  gl_Position = projectionMatrix * mv;
+  #include <logdepthbuf_vertex>
+}`;
+const NEB_F = /* glsl */`${LOGF}
+uniform float uTime, uSeed, uAlpha, uDiss; uniform vec3 uC1, uC2;
+varying vec2 vUv;
+${NOISE}
+void main(){
+  #include <logdepthbuf_fragment>
+  float r = length(vUv);
+  if (r > 1.0) discard;
+  vec3 p = vec3(vUv * 1.8, uSeed + uTime * 0.05);
+  vec3 w = vec3(fbm(p + 1.3, 3), fbm(p + 7.1, 3), 0.0);
+  float n = fbm(p + w * 1.2 + vec3(0.0, 0.0, uTime * 0.08), 5) * 0.5 + 0.5;
+  float fil = pow(1.0 - abs(snoise(p * 2.3 + w * 2.0)), 4.0);
+  float mask = smoothstep(1.0, 0.25, r);
+  // se disuelve al acercarse: el umbral sube y deja jirones cada vez más finos
+  float a = smoothstep(uDiss, uDiss + 0.28, n) * mask * uAlpha;
+  vec3 col = (mix(uC1, uC2, smoothstep(0.35, 0.8, n)) + uC2 * fil * 0.8) * 1.1;
+  col = mix(col, vec3(dot(col, vec3(0.3, 0.5, 0.2))), 0.35);   // gas tenue: colores menos saturados
+  // premultiplicado: la nube tapa en parte lo que hay detrás (profundidad, sin quemar el blanco al sumarse)
+  gl_FragColor = vec4(col * a, a * 0.65);
+}`;
+const GLOW_F = /* glsl */`${LOGF}
+uniform vec3 uColor; uniform float uAlpha;
+varying vec2 vUv;
+void main(){
+  #include <logdepthbuf_fragment>
+  float r = length(vUv);
+  float a = (exp(-r * r * 9.0) + 0.25 * exp(-r * r * 2.0)) * uAlpha;
+  gl_FragColor = vec4(uColor * a, a);
+}`;
+
+// ── agujero negro ──
+const BH_V = /* glsl */`${LOGV}
+uniform float uSize; uniform vec3 uBhPos;
+varying vec2 vUv; varying vec3 vObj;
+void main(){
+  vUv = position.xy * 2.0;
+  vec4 mv = modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+  mv.xy += position.xy * uSize;
+  vObj = (inverse(modelViewMatrix) * mv).xyz + uBhPos;   // el punto del cuadro en el marco del túnel
+  gl_Position = projectionMatrix * mv;
+  #include <logdepthbuf_vertex>
+}`;
+const BH_F = /* glsl */`${LOGF}
+uniform float uSize, uAlpha, uSeed, uTimeL, uSmear, uSpin, uIncl, uDiskRot, uSpinK;
+uniform vec3 uHot, uWarm, uCamObj, uBhPos; uniform vec2 uMot;
+varying vec2 vUv; varying vec3 vObj;
+${NOISE}
+${PLASMA}
+// emisión del disco a la distancia rd (radios de sombra) y el ángulo th, en su propio plano: rotación kepleriana
+// (adentro más rápida), vetas en espiral, más caliente hacia adentro
+vec3 diskEm(float rd, float th){
+  if (rd < 1.45 || rd > 4.6) return vec3(0.0);
+  float om = 2.4 * pow(rd, -1.5);
+  float ph = th - uTimeL * om + log(rd) * 2.4;
+  float st = fbm(vec3(cos(ph) * rd * 1.6, sin(ph) * rd * 1.6, uSeed), 4) * 0.5 + 0.5;
+  float fine = pow(1.0 - abs(snoise(vec3(cos(ph) * rd * 6.0, sin(ph) * rd * 6.0, uSeed + 3.0))), 6.0);
+  float prof = smoothstep(1.45, 1.75, rd) * smoothstep(4.6, 2.6, rd) * pow(1.75 / max(rd, 1.75), 1.4);
+  return mix(uWarm, uHot, smoothstep(3.2, 1.7, rd)) * prof * (0.35 + 1.0 * st + 0.6 * fine) * 1.9;
+}
+void main(){
+  #include <logdepthbuf_fragment>
+  vec2 q0 = vUv * ${BHU.toFixed(1)};
+  float r0 = length(q0);
+  if (r0 > ${BHU.toFixed(1)}) discard;
+  // estela por la velocidad: hacia atrás (el punto de fuga) la imagen se estira
+  float par = dot(q0, uMot);
+  vec2 perp = q0 - par * uMot;
+  vec2 q = (par < 0.0 ? par / (1.0 + uSmear) : par / (1.0 + 0.12 * uSmear)) * uMot + perp;
+  // giro (Kerr): la sombra se corre hacia el lado que se acerca y ese lado se aplana (forma de D)
+  vec2 sd = vec2(cos(uSpin), sin(uSpin));
+  vec2 qs = q - sd * 0.09 * uSpinK;
+  float phs = atan(qs.y, qs.x);
+  float rS = 1.0 - 0.16 * uSpinK * smoothstep(0.15, 1.0, cos(phs - uSpin));
+  float r = length(qs);
+  float inS = 1.0 - smoothstep(rS * 0.985, rS * 1.015, r);
+  // ── lente gravitatoria sobre el plasma de atrás: el rayo del píxel se desvía hacia el agujero ──
+  vec3 o = uCamObj, d = normalize(vObj - o), bd = normalize(uBhPos - o);
+  float thS = uSize / ${BHU.toFixed(1)} / length(uBhPos - o);
+  float beta = acos(clamp(dot(d, bd), -1.0, 1.0));
+  float thE = 1.75 * thS;
+  float al = min(3.0, thE * thE / max(beta, 1e-6));
+  vec3 ax = cross(d, bd); float axl = length(ax);
+  vec3 dl = d;
+  if (axl > 1e-7) { ax /= axl; dl = d * cos(al) + cross(ax, d) * sin(al) + ax * dot(ax, d) * (1.0 - cos(al)); }
+  // arrastre del espacio: la luz que pasa cerca gira alrededor del eje (más cuanto más cerca)
+  float rho = beta / thS, drag = uSpinK * 1.1 / (rho * rho + 0.4);
+  float cd = cos(drag), sn = sin(drag);
+  dl = dl * cd + cross(bd, dl) * sn + bd * dot(bd, dl) * (1.0 - cd);
+  vec3 bg = vec3(0.0);
+  float A = dl.y * dl.y + dl.z * dl.z, B = 2.0 * (o.y * dl.y + o.z * dl.z), C = o.y * o.y + o.z * o.z - ${(R * R).toFixed(1)};
+  if (A > 1e-8) { float tt = (-B + sqrt(max(0.0, B * B - 4.0 * A * C))) / (2.0 * A); vec3 h = o + dl * tt; bg = wallCol(h.x, atan(h.z, h.y), 0.0); }
+  // ── disco algo inclinado: imagen directa, brillo Doppler y su imagen secundaria sobre la sombra ──
+  float cr = cos(uDiskRot), sr = sin(uDiskRot);
+  vec2 qd = vec2(cr * q.x + sr * q.y, -sr * q.x + cr * q.y);
+  vec2 dp = vec2(qd.x, qd.y / cos(uIncl));
+  float rd = length(dp), thd = atan(dp.y, dp.x);
+  float front = step(qd.y, 0.0);                               // la mitad cercana del disco pasa por delante de la sombra
+  float dop = 1.0 + 0.85 * sin(uIncl) * cos(thd);              // el lado +x del disco se acerca
+  vec3 dcol = diskEm(rd, thd) * pow(dop, 3.0);
+  dcol = mix(dcol, dcol * vec3(0.75, 0.9, 1.25), clamp(dop - 1.0, 0.0, 1.0)) * mix(vec3(1.0), vec3(1.2, 0.75, 0.55), clamp(1.0 - dop, 0.0, 1.0));
+  vec3 em = dcol * mix(1.0 - inS, 1.0, front);
+  // imagen secundaria: la cara trasera del disco curvada por encima y por debajo de la sombra, pegada al anillo
+  float th2 = atan(qs.y, qs.x);
+  if (r > rS && r < rS * 1.5) {
+    float tilt = 0.5 + 0.5 * abs(sin(th2 - uDiskRot));
+    em += diskEm(1.8 + (r / rS - 1.0) * 5.5, th2 + 3.14159) * 0.6 * tilt * smoothstep(rS * 1.5, rS * 1.08, r);
+  }
+  // anillo de fotones, más brillante del lado que se acerca
+  em += uHot * 2.0 * exp(-pow((r - rS * 1.035) / 0.028, 2.0)) * (0.6 + 0.5 * (1.0 + cos(th2 - uSpin)));
+  // composición: dentro del cuadro la pared se reemplaza por su imagen desviada; la sombra es negra
+  float wl = smoothstep(${BHU.toFixed(1)}, ${(BHU * 0.55).toFixed(1)}, r0);
+  vec3 col = bg * wl * (1.0 - inS) + em;
+  gl_FragColor = vec4(col * uAlpha, max(wl, inS) * uAlpha);
+}`;
+
+// ── partículas ──
+const PT_V = /* glsl */`${LOGV}
+uniform float uScale; attribute float aSize; attribute vec3 aCol; varying vec3 vC;
+void main(){ vC = aCol; vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mv; gl_PointSize = aSize * uScale / max(1.0, -mv.z);
+#include <logdepthbuf_vertex>
+}`;
+const PT_F = /* glsl */`${LOGF}
+uniform float uK; varying vec3 vC;
+void main(){
+  #include <logdepthbuf_fragment>
+  vec2 p = gl_PointCoord - 0.5; float r = length(p) * 2.0; float a = exp(-r * r * 4.0) * uK * 1.5;
+  gl_FragColor = vec4(vC * a, a);
+}`;
+
+// ── rayos: cintas de frente a la nave; v cruza la cinta, aI = intensidad del tramo (las ramas se apagan hacia la punta) ──
+const BOLT_V = /* glsl */`${LOGV}
+attribute float aV; attribute float aI; varying float vV; varying float vI;
+void main(){ vV = aV; vI = aI; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+#include <logdepthbuf_vertex>
+}`;
+const BOLT_F = /* glsl */`${LOGF}
+uniform float uA, uGlow; varying float vV; varying float vI;
+void main(){
+  #include <logdepthbuf_fragment>
+  float d = abs(vV);
+  // núcleo fino casi blanco, halo de aire ionizado violeta azulado; el canal sigue tenue entre golpes
+  vec3 c = vec3(0.92, 0.95, 1.0) * exp(-d * d * 70.0) * 2.4 * uA + vec3(0.5, 0.45, 1.0) * exp(-d * d * 4.0) * (0.55 * uA + uGlow);
+  gl_FragColor = vec4(c * vI, 1.0);
+}`;
+
+const rnd = (a: number, b: number) => a + Math.random() * (b - a);
+const RAINBOW: [number, number, number][][] = [
+  [[0.35, 0.1, 0.6], [0.3, 0.75, 1.0]], [[0.6, 0.12, 0.4], [1.0, 0.55, 0.3]], [[0.1, 0.25, 0.6], [0.4, 1.0, 0.85]],
+  [[0.45, 0.1, 0.2], [1.0, 0.35, 0.6]], [[0.2, 0.1, 0.5], [0.75, 0.6, 1.0]],
+];
+const randUnit = () => { const v = new THREE.Vector3(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)); return v.lengthSq() > 1e-6 ? v.normalize() : new THREE.Vector3(1, 0, 0); };
+
+type U = Record<string, { value: number | THREE.Vector3 | THREE.Vector2 }>;
+interface Neb { m: THREE.Mesh; u: U; p: THREE.Vector3; v: number; size: number }
+interface Bh { m: THREE.Mesh; u: U; p: THREE.Vector3; v: number; live: boolean }
+interface Bolt { m: THREE.Mesh; life: number; max: number; strokes: number[] }
+
+/** Rayo fractal: desplazamiento del punto medio, perpendicular al tramo, cada nivel con la mitad (algo más) de amplitud. */
+function fractal(A: THREE.Vector3, B: THREE.Vector3, depth: number, rough: number): THREE.Vector3[] {
+  let pts = [A.clone(), B.clone()];
+  let disp = A.distanceTo(B) * rough;
+  for (let l = 0; l < depth; l++) {
+    const np = [pts[0]];
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i], b = pts[i + 1], dir = b.clone().sub(a).normalize();
+      const off = randUnit(); off.addScaledVector(dir, -off.dot(dir)).normalize();
+      np.push(a.clone().add(b).multiplyScalar(0.5).addScaledVector(off, rnd(-1, 1) * disp), b);
+    }
+    pts = np; disp *= 0.56;
+  }
+  return pts;
+}
+
+export class WarpTunnel {
+  group = new THREE.Group();
+  /** Destello de las descargas (0…1): ilumina la cabina. */
+  flash = 0;
+  /** Densidad elegida en los ajustes de partículas (0 apagadas … 1 completas). */
+  density = 1;
+  private wallU = { uTime: { value: 0 }, uK: { value: 0 }, uFlash: { value: 0 } };
+  private ptU = { uScale: { value: 380 }, uK: { value: 0 } };
+  private pts: THREE.Points; private ptPos = new Float32Array(NP * 3); private ptV = new Float32Array(NP);
+  private glow: THREE.Mesh; private glowU = { uColor: { value: new THREE.Vector3(0.85, 0.8, 1.0) }, uAlpha: { value: 0 }, uSize: { value: 260 } };
+  private nebs: Neb[] = []; private bhs: Bh[] = []; private bolts: Bolt[] = [];
+  private boltMat: THREE.ShaderMaterial[] = [];
+  private t = 0; private k = 0; private tEnter = -1; private nextBolt = 0; private nextBh = 3; private speed = 1;
+
+  constructor() {
+    this.group.visible = false;
+    // paredes: la exterior y una capa interior más rala y rápida (profundidad)
+    for (const [layer, rad, amp] of [[0, R, 1], [1, R * 0.74, 0.55]]) {
+      const wg = new THREE.CylinderGeometry(rad, rad, FAR + 400, 96, 24, true);
+      wg.rotateZ(-Math.PI / 2); wg.translate((FAR - 400) / 2, 0, 0);   // eje sobre +X, de −400 a FAR
+      const wall = new THREE.Mesh(wg, new THREE.ShaderMaterial({ uniforms: { ...this.wallU, uLayer: { value: layer }, uAmp: { value: amp } }, vertexShader: WALL_V, fragmentShader: WALL_F,
+        side: layer ? THREE.DoubleSide : THREE.BackSide, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+      wall.renderOrder = layer; wall.frustumCulled = false;
+      this.group.add(wall);
+    }
+    // luz del fondo
+    const quad = new THREE.PlaneGeometry(1, 1);
+    this.glow = new THREE.Mesh(quad, new THREE.ShaderMaterial({ uniforms: this.glowU, vertexShader: BILL_V, fragmentShader: GLOW_F, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+    this.glow.position.set(FAR - 150, 0, 0); this.glow.renderOrder = 2; this.glow.frustumCulled = false;
+    this.group.add(this.glow);
+    // nebulosas
+    for (let i = 0; i < NNEB; i++) {
+      const [c1, c2] = RAINBOW[i % RAINBOW.length];
+      const u: U = { uTime: { value: 0 }, uSeed: { value: Math.random() * 50 }, uAlpha: { value: 0 }, uDiss: { value: 0 }, uSize: { value: 400 }, uC1: { value: new THREE.Vector3(...c1) }, uC2: { value: new THREE.Vector3(...c2) } };
+      const m = new THREE.Mesh(quad, new THREE.ShaderMaterial({ uniforms: u, vertexShader: BILL_V, fragmentShader: NEB_F, transparent: true, depthWrite: false,
+        blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor }));
+      m.renderOrder = 3; m.frustumCulled = false;
+      const n: Neb = { m, u, p: new THREE.Vector3(), v: 0, size: 0 };
+      this.spawnNeb(n, rnd(200, FAR));
+      this.nebs.push(n); this.group.add(m);
+    }
+    // agujeros negros (alfa premultiplicado: la imagen desviada reemplaza la pared, el disco suma luz, la sombra tapa)
+    for (let i = 0; i < NBH; i++) {
+      const u: U = {
+        ...this.wallU, uSeed: { value: Math.random() * 50 }, uAlpha: { value: 0 }, uSize: { value: 300 }, uTimeL: { value: 0 }, uSmear: { value: 0 },
+        uSpin: { value: 0 }, uSpinK: { value: 1 }, uIncl: { value: 0.3 }, uDiskRot: { value: 0 },
+        uHot: { value: new THREE.Vector3(1.0, 0.92, 0.75) }, uWarm: { value: new THREE.Vector3(1.0, 0.45, 0.12) },
+        uCamObj: { value: new THREE.Vector3() }, uBhPos: { value: new THREE.Vector3() }, uMot: { value: new THREE.Vector2(1, 0) },
+      };
+      const m = new THREE.Mesh(quad, new THREE.ShaderMaterial({ uniforms: u, vertexShader: BH_V, fragmentShader: BH_F, transparent: true, depthWrite: false,
+        blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor }));
+      m.renderOrder = 4; m.frustumCulled = false; m.visible = false;
+      const b: Bh = { m, u, p: new THREE.Vector3(), v: 0, live: false };
+      // cámara en el marco del túnel y dirección en pantalla del movimiento aparente (para la estela)
+      const tmpA = new THREE.Vector3(), tmpB = new THREE.Vector3();
+      m.onBeforeRender = (_r, _s, camera) => {
+        const cam = u.uCamObj.value as THREE.Vector3; cam.copy(camera.position); this.group.worldToLocal(cam);
+        tmpA.copy(b.p).applyMatrix4(this.group.matrixWorld).applyMatrix4(camera.matrixWorldInverse);
+        tmpB.copy(b.p).add(new THREE.Vector3(-40, 0, 0)).applyMatrix4(this.group.matrixWorld).applyMatrix4(camera.matrixWorldInverse);
+        const mv = u.uMot.value as THREE.Vector2;
+        mv.set(tmpB.x / -tmpB.z - tmpA.x / -tmpA.z, tmpB.y / -tmpB.z - tmpA.y / -tmpA.z);
+        if (mv.lengthSq() > 1e-12) mv.normalize(); else mv.set(1, 0);   // hacia donde se mueve en la pantalla: la estela queda del otro lado, hacia el punto de fuga
+        // velocidad angular aparente → largo de la estela
+        const D = tmpA.length(), sinT = Math.sqrt(Math.max(0, 1 - (-tmpA.z / D) ** 2));
+        u.uSmear.value = Math.min(1.2, (b.v * this.speed * sinT / D) * 0.9);
+      };
+      this.bhs.push(b); this.group.add(m);
+    }
+    // partículas
+    const col = new Float32Array(NP * 3), size = new Float32Array(NP);
+    for (let i = 0; i < NP; i++) {
+      this.spawnPt(i, rnd(-300, FAR));
+      const c = Math.random(); const cc = c < 0.5 ? [0.8, 0.85, 1.0] : c < 0.8 ? [0.55, 0.85, 1.0] : [0.85, 0.6, 1.0];
+      col.set(cc, i * 3); size[i] = rnd(1.5, 4.5) * (Math.random() < 0.06 ? 2.5 : 1);
+    }
+    const pg = new THREE.BufferGeometry();
+    pg.setAttribute('position', new THREE.BufferAttribute(this.ptPos, 3));
+    pg.setAttribute('aCol', new THREE.BufferAttribute(col, 3));
+    pg.setAttribute('aSize', new THREE.BufferAttribute(size, 1));
+    this.pts = new THREE.Points(pg, new THREE.ShaderMaterial({ uniforms: this.ptU, vertexShader: PT_V, fragmentShader: PT_F, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+    this.pts.renderOrder = 5; this.pts.frustumCulled = false;
+    this.group.add(this.pts);
+    // descargas (la geometría se arma en cada golpe)
+    for (let i = 0; i < NBOLT; i++) {
+      const mat = new THREE.ShaderMaterial({ uniforms: { uA: { value: 0 }, uGlow: { value: 0 } }, vertexShader: BOLT_V, fragmentShader: BOLT_F, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide });
+      const m = new THREE.Mesh(new THREE.BufferGeometry(), mat);
+      m.renderOrder = 6; m.frustumCulled = false; m.visible = false;
+      this.boltMat.push(mat);
+      this.bolts.push({ m, life: 0, max: 0, strokes: [] }); this.group.add(m);
+    }
+  }
+
+  setPixelRatio(pr: number) { this.ptU.uScale.value = pr * 380; }
+
+  private spawnPt(i: number, x: number) {
+    const r = Math.sqrt(rnd(0.003, 0.85)) * R, a = rnd(0, Math.PI * 2);
+    this.ptPos.set([x, Math.cos(a) * r, Math.sin(a) * r], i * 3);
+    this.ptV[i] = rnd(350, 1100);
+  }
+  private spawnNeb(n: Neb, x = FAR + rnd(0, 300)) {
+    const r = R * rnd(0.35, 0.85), a = rnd(0, Math.PI * 2);   // alrededor del eje, no sobre él (no se apilan en el centro)
+    n.p.set(x, Math.cos(a) * r, Math.sin(a) * r); n.v = rnd(200, 420); n.size = rnd(320, 680);
+    n.u.uSeed.value = Math.random() * 50;
+  }
+  private spawnBh(b: Bh) {
+    // cerca de la pared: pasa por el costado (nunca por el eje, donde va la nave)
+    const a = rnd(0, Math.PI * 2), r = R * rnd(0.6, 0.78);
+    b.p.set(FAR + 200, Math.cos(a) * r, Math.sin(a) * r); b.v = rnd(380, 620); b.live = true;
+    const u = b.u;
+    u.uSize.value = rnd(110, 190); u.uSeed.value = Math.random() * 50;
+    u.uSpin.value = rnd(0, Math.PI * 2); u.uSpinK.value = rnd(0.5, 1); u.uIncl.value = rnd(0.2, 0.5); u.uDiskRot.value = rnd(0, Math.PI * 2);
+    (u.uBhPos.value as THREE.Vector3).copy(b.p);
+    const hot = Math.random() < 0.5;   // discos más calientes (blanco azulado) o más fríos (anaranjados)
+    (u.uHot.value as THREE.Vector3).set(hot ? 0.85 : 1.0, hot ? 0.92 : 0.88, hot ? 1.0 : 0.7);
+    (u.uWarm.value as THREE.Vector3).set(hot ? 0.6 : 1.0, hot ? 0.55 : 0.42, hot ? 1.0 : 0.1);
+  }
+  private strike(b: Bolt) {
+    // un arco de pared a pared (curvado lejos del eje: no atraviesa la nave) o una descarga que corre sobre la pared
+    const across = Math.random() < 0.45;
+    const x0 = rnd(110, 750), a0 = rnd(0, Math.PI * 2);
+    const a1 = across ? a0 + Math.PI + rnd(-1.0, 1.0) : a0 + rnd(-0.9, 0.9);
+    const wall = (x: number, a: number, rr = R * 0.97) => new THREE.Vector3(x, Math.cos(a) * rr, Math.sin(a) * rr);
+    const P0 = wall(x0, a0), P1 = wall(x0 + rnd(-120, 180), a1);
+    const keepOut = (pts: THREE.Vector3[], minR: number, maxR: number) => pts.forEach(p => { const rr = Math.hypot(p.y, p.z) || 1, w = Math.min(maxR, Math.max(minR, rr)); p.y *= w / rr; p.z *= w / rr; });
+    // el principal: por la pared, o cruzando por un arco alejado del eje
+    let main: THREE.Vector3[];
+    if (across) {
+      const mid = P0.clone().add(P1).multiplyScalar(0.5); const mr = Math.hypot(mid.y, mid.z) || 1;
+      const bend = R * rnd(0.45, 0.6) / mr; const M = new THREE.Vector3(mid.x, mid.y * bend, mid.z * bend);
+      if (mr < 1) M.set(mid.x, Math.cos(a0 + Math.PI / 2) * R * 0.5, Math.sin(a0 + Math.PI / 2) * R * 0.5);
+      main = [...fractal(P0, M, 5, 0.22), ...fractal(M, P1, 5, 0.22).slice(1)];
+      keepOut(main, R * 0.4, R * 0.98);
+    } else { main = fractal(P0, P1, 6, 0.2); keepOut(main, R * 0.86, R * 0.99); }
+    // ramas (y alguna sub-rama), que se afinan y se apagan hacia la punta
+    const lines: { pts: THREE.Vector3[]; w0: number; i0: number; taper: number }[] = [{ pts: main, w0: 3.2, i0: 1, taper: 0.35 }];
+    const nb = 2 + Math.floor(Math.random() * 3);
+    for (let k = 0; k < nb; k++) {
+      const j = Math.floor(rnd(0.15, 0.85) * (main.length - 1));
+      const dir = main[Math.min(main.length - 1, j + 2)].clone().sub(main[j]).normalize();
+      const turn = randUnit(); turn.addScaledVector(dir, -turn.dot(dir)).normalize();
+      const L = main[0].distanceTo(main[main.length - 1]) * rnd(0.2, 0.42);
+      const end = main[j].clone().addScaledVector(dir.clone().multiplyScalar(Math.cos(0.6)).addScaledVector(turn, Math.sin(0.6)).normalize(), L);
+      const br = fractal(main[j], end, 5, 0.24); keepOut(br, R * 0.35, R * 0.99);
+      lines.push({ pts: br, w0: 1.8, i0: 0.65, taper: 0.85 });
+      if (Math.random() < 0.5) {
+        const jj = Math.floor(rnd(0.3, 0.7) * (br.length - 1));
+        const e2 = br[jj].clone().add(randUnit().multiplyScalar(L * 0.45));
+        const sb = fractal(br[jj], e2, 4, 0.25); keepOut(sb, R * 0.35, R * 0.99);
+        lines.push({ pts: sb, w0: 1.1, i0: 0.4, taper: 0.9 });
+      }
+    }
+    // cintas de frente a la nave, con el ancho y la intensidad de cada tramo
+    const pos: number[] = [], vv: number[] = [], ii: number[] = [], idx: number[] = [];
+    for (const ln of lines) {
+      const base = pos.length / 3, n = ln.pts.length;
+      for (let j = 0; j < n; j++) {
+        const p = ln.pts[j], d = ln.pts[Math.min(n - 1, j + 1)].clone().sub(ln.pts[Math.max(0, j - 1)]).normalize();
+        const u = j / (n - 1), w = ln.w0 * (1 - ln.taper * u) * 3.2;
+        const side = new THREE.Vector3().crossVectors(d, p.clone().normalize()).normalize().multiplyScalar(w);
+        const a = p.clone().sub(side), c = p.clone().add(side);
+        pos.push(a.x, a.y, a.z, c.x, c.y, c.z); vv.push(-1, 1);
+        const I = ln.i0 * (1 - ln.taper * u * 0.8); ii.push(I, I);
+        if (j < n - 1) { const q = base + j * 2; idx.push(q, q + 1, q + 2, q + 1, q + 3, q + 2); }
+      }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('aV', new THREE.Float32BufferAttribute(vv, 1));
+    g.setAttribute('aI', new THREE.Float32BufferAttribute(ii, 1));
+    g.setIndex(idx);
+    b.m.geometry.dispose(); b.m.geometry = g;
+    // golpes de retorno: dos o tres pulsos en ≈ 0,2 s y el canal tenue hasta apagarse
+    b.strokes = [0, rnd(0.045, 0.09)]; if (Math.random() < 0.6) b.strokes.push(rnd(0.12, 0.2));
+    b.max = b.life = rnd(0.32, 0.5); b.m.visible = true;
+  }
+
+  /** transit: hay tránsito en curso · dt: tiempo real del cuadro (s). */
+  update(transit: boolean, dt: number, shipQ: THREE.Quaternion) {
+    if (!transit) { this.group.visible = false; this.tEnter = -1; this.flash = 0; this.k = 0; return; }
+    if (this.tEnter < 0) { this.tEnter = this.t; this.flash = 1; this.nextBolt = this.t + 0.8; this.nextBh = this.t + rnd(2.5, 5); }
+    this.t += dt;
+    const since = this.t - this.tEnter;
+    this.k = Math.min(1, since / 1.4);                               // el túnel se abre en ≈ 1,4 s
+    const speed = this.speed = 0.35 + 0.65 * Math.min(1, since / 2.5);   // y acelera
+    this.group.visible = true;
+    this.group.quaternion.copy(shipQ);
+    this.group.updateMatrixWorld();
+    let strokeFlash = 0;
+    // descargas (≈ 1,2 por segundo)
+    if (this.t > this.nextBolt && this.density > 0) {
+      const free = this.bolts.find(b => b.life <= 0);
+      if (free) this.strike(free);
+      this.nextBolt = this.t + -Math.log(1 - Math.random() * 0.98) / 1.2;
+    }
+    this.bolts.forEach((b, i) => {
+      if (b.life <= 0) { b.m.visible = false; return; }
+      b.life -= dt;
+      const age = b.max - b.life;
+      let I = 0; for (const ts of b.strokes) if (age >= ts) I += Math.exp(-(age - ts) / 0.028);
+      I = Math.min(1.4, I) * (0.85 + 0.3 * Math.random());
+      const glow = 0.22 * Math.max(0, 1 - age / b.max);            // el canal ionizado sigue brillando tenue
+      this.boltMat[i].uniforms.uA.value = this.k * I;
+      this.boltMat[i].uniforms.uGlow.value = this.k * glow;
+      strokeFlash = Math.max(strokeFlash, I);
+      if (b.life <= 0) b.m.visible = false;
+    });
+    this.flash = Math.max(this.flash - dt * 4.5, Math.min(1, strokeFlash * 0.8));
+    this.wallU.uTime.value += dt * speed; this.wallU.uK.value = this.k; this.wallU.uFlash.value = this.flash;
+    this.glowU.uAlpha.value = this.k * (0.6 + 0.1 * Math.sin(this.t * 3.1)) + 1.5 * Math.max(0, 1 - since);
+    this.glowU.uSize.value = 260 + 1400 * Math.max(0, 1 - since * 0.8);   // estallido de entrada
+    // partículas
+    const np = Math.round(NP * this.density);
+    for (let i = 0; i < np; i++) {
+      this.ptPos[i * 3] -= this.ptV[i] * dt * speed;
+      if (this.ptPos[i * 3] < -300) this.spawnPt(i, FAR + rnd(0, 200));
+    }
+    this.pts.geometry.setDrawRange(0, np);
+    (this.pts.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    this.ptU.uK.value = this.k;
+    // nebulosas: aparecen lejos, se acercan creciendo y se disuelven antes de llegar
+    const nn = Math.max(1, Math.round(NNEB * this.density));
+    this.nebs.forEach((n, i) => {
+      n.m.visible = i < nn;
+      if (!n.m.visible) return;
+      n.p.x -= n.v * dt * speed;
+      if (n.p.x < 120) this.spawnNeb(n);
+      const x = n.p.x;
+      n.m.position.copy(n.p);
+      n.u.uSize.value = n.size * (1 + 1.6 * (1 - x / FAR));
+      n.u.uDiss.value = 0.2 + 0.8 * Math.pow(Math.max(0, 1 - (x - 120) / 900), 1.5);
+      n.u.uAlpha.value = this.k * 0.85 * Math.min(1, (FAR + 300 - x) / 500) * (0.35 + 0.65 * (1 - x / FAR));   // lejos, tenues
+      n.u.uTime.value = this.t;
+    });
+    // agujeros negros
+    if (this.t > this.nextBh && this.density > 0) {
+      const free = this.bhs.find(b => !b.live);
+      if (free) this.spawnBh(free);
+      this.nextBh = this.t + rnd(5, 11);
+    }
+    for (const b of this.bhs) {
+      if (!b.live) { b.m.visible = false; continue; }
+      b.p.x -= b.v * dt * speed;
+      if (b.p.x < -350) { b.live = false; b.m.visible = false; continue; }
+      b.m.visible = true; b.m.position.copy(b.p); (b.u.uBhPos.value as THREE.Vector3).copy(b.p);
+      b.u.uAlpha.value = this.k * Math.min(1, (FAR + 200 - b.p.x) / 600);
+      b.u.uTimeL.value = this.t;
+    }
+  }
+}

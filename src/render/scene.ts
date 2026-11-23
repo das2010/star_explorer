@@ -18,6 +18,7 @@ import { buildShipExterior, GLASS_LAYER } from './exterior.ts';
 import { buildStationModel } from './station.ts';
 import { buildPlanet, shineColor } from './planets.ts';
 import { buildStar } from './stars.ts';
+import { WarpTunnel } from './warpTunnel.ts';
 import type { StarVisual } from './stars.ts';
 import type { PlanetVisual } from './planets.ts';
 import type { StationModel } from './station.ts';
@@ -51,6 +52,7 @@ export class CockpitScene {
   private ambient = new THREE.AmbientLight(0x223040, 0.18);
   private starGlow: THREE.Sprite;
   private starVis = new Map<string, StarVisual>();
+  private tunnel = new WarpTunnel();
   private plume: THREE.Mesh | null = null;
   private sky: THREE.Mesh;
   private fx = new ShipEffects();
@@ -163,6 +165,7 @@ export class CockpitScene {
     this.sky.frustumCulled = false;
     this.scene.add(this.sky);
     this.scene.add(this.fx.group);
+    this.scene.add(this.tunnel.group);
     this.exterior = buildShipExterior();
     this.shipMesh = this.exterior.group;
     this.scene.add(this.shipMesh);
@@ -201,6 +204,7 @@ export class CockpitScene {
     const pr = this.renderer.getPixelRatio();
     if (this.stars) (this.stars.material as THREE.ShaderMaterial).uniforms.uScale.value = pr;
     this.fx.setPixelRatio(pr);
+    this.tunnel.setPixelRatio(pr);
     this.onResize();
   }
 
@@ -250,6 +254,7 @@ export class CockpitScene {
     this.userExposure = o.exposure;
     this.glow = o.glow;
     this.fx.density = o.particles;
+    this.tunnel.density = o.particles;
     this.fovScale = o.fovScale;
     this.resize(this.vw, this.vh);
   }
@@ -382,6 +387,9 @@ export class CockpitScene {
     }
     this.camera.updateMatrixWorld(true);
     this.fx.update(sim, Math.min(0.05, dtReal), shipQ);
+    // túnel de pliegue: paredes de plasma, partículas, nebulosas, descargas y agujeros negros (sólo en tránsito)
+    this.tunnel.update(sim.warp.phase === 'transit' || inTransit, Math.min(0.05, dtReal), shipQ);
+    this.cockpit.warpFlash = this.tunnel.flash;
     // vista externa: lente de 42° (menos distorsión que el gran angular de la cabina)
     const fovNow = this.external ? 42 : this.fovDeg;
     if (Math.abs(this.camera.fov - fovNow) > 0.01) { this.camera.fov = fovNow; this.camera.updateProjectionMatrix(); }
