@@ -10,6 +10,7 @@ import type { Vec3 } from '../../core/vec3.ts';
 import { qRotate } from '../../core/quat.ts';
 import { fmtSpeed, fmt } from '../../core/units.ts';
 import { INSTRUMENTS } from '../../sensors/instruments.ts';
+import { stationDef } from '../../universe/stations.ts';
 
 const DIST = 25;          // m: los símbolos "viven" lejos (colimados) para que el movimiento de la cabeza no los desplace
 const HUD_LAYER = 1;
@@ -245,7 +246,7 @@ export class HudLayer {
         const a = this.sprite('diamond', C_AMB); this.place(a, eye, norm(add3(fwd, scale(side, 0.12)))); a.scale.set(0.025, 0.025, 1);
       }
       // referencias de aproximación al puerto: eje del corredor y alineación
-      if (sim.targetId === 'umbral' && nav.target.portAxis && d < 3000 && d > 6 && !s.docked) {
+      if (stationDef(sim.targetId) && nav.target.portAxis && d < 3000 && d > 6 && !s.docked) {
         const axisIn = norm(scale(nav.target.portAxis, -1));
         const al = this.sprite('cross', C_NAV); this.place(al, eye, axisIn); al.scale.set(0.05, 0.05, 1);
         const pt = this.sprite('diamond', C_NAV); this.place(pt, eye, dir); pt.scale.set(0.02, 0.02, 1);

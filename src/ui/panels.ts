@@ -11,7 +11,8 @@ import { WARP, SHIP, MAIN_VE } from '../ship/config.ts';
 import { shipMass, INSTRUMENT_POWER } from '../ship/ship.ts';
 import type { InstrumentId } from '../ship/ship.ts';
 import { INSTRUMENTS } from '../sensors/instruments.ts';
-import { STEPS } from '../mission/mission.ts';
+import { STEPS, stepText } from '../mission/mission.ts';
+import { stationDef } from '../universe/stations.ts';
 import { transitProgress, holdPower } from '../ship/warp.ts';
 import { burnDuration } from '../ship/autopilot.ts';
 import { engageAi, disengageAi, gotoBlocker, PHASE_LABEL } from '../sim/aipilot.ts';
@@ -191,7 +192,7 @@ export class Panels {
       </div>
       <canvas id="navmap" class="map" width="416" height="360"></canvas>
       <div class="row"><button data-act="navzoom" data-v="-1">+</button><button data-act="navzoom" data-v="1">−</button><button data-act="navcenter">Centrar en ${this.nav.center === 'ref' ? 'nave' : 'referencia'}</button><span class="note">— trayectoria prevista con el modelo; ⋯ zona de marea; ○ elipse 1σ</span></div>
-      ${sid === 'hr7703' && !s.ship.docked ? `<div class="row"><button data-act="tug" class="warn" ${s.flags.tugEta ? 'disabled' : ''}>${s.flags.tugEta ? 'Remolque en camino' : 'Pedir remolque a Umbral'}</button><span class="note">Si no podés llegar al puerto por tus medios.</span></div>` : ''}
+      ${s.stationHere() && !s.ship.docked ? `<div class="row"><button data-act="tug" class="warn" ${s.flags.tugEta ? 'disabled' : ''}>${s.flags.tugEta ? 'Remolque en camino' : `Pedir remolque a ${stationDef(s.stationHere())?.short}`}</button><span class="note">Si no podés llegar al puerto por tus medios.</span></div>` : ''}
       <h3>Maniobra</h3>
       <div class="row"><span class="lbl">Momento</span><select data-bind="when"><option value="now" ${this.nav.when === 'now' ? 'selected' : ''}>en 2 min</option><option value="apo" ${this.nav.when === 'apo' ? 'selected' : ''}>próximo apoastro</option><option value="peri" ${this.nav.when === 'peri' ? 'selected' : ''}>próximo periastro</option><option value="min" ${this.nav.when === 'min' ? 'selected' : ''}>dentro de N min</option></select>
         ${this.nav.when === 'min' ? `<input type="number" data-bind="minutes" value="${this.nav.minutes}" min="1"> min` : ''}</div>
@@ -602,7 +603,7 @@ export class Panels {
     const comps = Object.values(s.components).map(c => `<div class="comp"><span>${esc(c.name)}${c.note ? `<br><span class="note">${esc(c.note)}</span>` : ''}</span>${bar(c.health, c.status === 'ok' ? 'var(--green)' : c.status === 'degradado' ? 'var(--amber)' : 'var(--red)')}
       <span class="${c.status === 'ok' ? 'ok' : c.status === 'degradado' ? 'warnc' : 'bad'}">${c.status}${c.id.startsWith('rad_') && c.status === 'falla' ? ` <button data-act="isolate" data-v="${c.id}">aislar</button>` : ''}${(c.status === 'falla' || c.status === 'aislado') && c.id.startsWith('rad_p') || (c.status === 'falla' || c.status === 'aislado') && c.id.startsWith('rad_s') ? ` <button data-act="repair" data-v="${c.id}" ${s.drone === 'bay' ? '' : 'disabled'}>reparar (dron)</button>` : ''}</span></div>`).join('');
     const t = s.tel;
-    return `${s.docked ? `<div class="row"><button data-act="undock" class="warn">Desacoplar de Umbral</button><span class="note">También con el pulsador protegido DESACOPLE del pedestal.</span></div>` : ''}
+    return `${s.docked ? `<div class="row"><button data-act="undock" class="warn">Desacoplar de ${stationDef(s.docked)?.short ?? 'la estación'}</button><span class="note">También con el pulsador protegido DESACOPLE del pedestal.</span></div>` : ''}
       <h3>Energía y potencia</h3>
       <div class="row"><span class="lbl">Reactor ${fmt(s.reactorSet * 100, 0)} %</span><input type="range" min="0" max="1" step="0.01" data-bind="reactor" value="${s.reactorSet}"></div>
       <div class="row"><span class="lbl">Carga acumulador ${fmtPower(s.accChargeSet)}${s.accChargeSet > 0 && s.tel.accChargeActual < s.accChargeSet * 0.98 && s.accumulator < SHIP.accumulator.capacity ? ` <span class="warnc">(entra ${fmtPower(s.tel.accChargeActual)}: falta generación)</span>` : ''}</span><input type="range" min="0" max="${SHIP.accumulator.maxCharge}" step="10000" data-bind="accset" value="${s.accChargeSet}"></div>
@@ -635,7 +636,7 @@ export class Panels {
 
   // ── GALAXIA ────────────────────────────────────────────────────────────────
   /** Nombre en la carta: los dos sistemas del escenario con su nombre de misión. */
-  private starLabel(st: CatalogStar) { return st.id === 'hd-191408' ? 'HR 7703 · Umbral' : st.id === 'hd-191849' ? 'GJ 784' : st.id === 'sol' ? 'Sol' : displayName(st.name); }
+  private starLabel(st: CatalogStar) { return st.id === 'hd-191408' ? 'HR 7703 · Umbral' : st.id === 'hd-191849' ? 'GJ 784' : st.id === 'sol' ? 'Sol · Selene' : displayName(st.name); }
   private hereStar(): CatalogStar | null {
     const s = this.sim, sid = s.ship.systemId === 'transito' ? s.warp.transit!.fromSystem : s.ship.systemId;
     const id = starIdForSys(sid);
@@ -817,13 +818,13 @@ export class Panels {
       const done = m.done[st.id] !== undefined;
       const cur = i === m.idx && !m.finished;
       return `<div class="hyp ${done ? 'apoyada' : cur ? 'debilitada' : ''}"><b>${esc(st.title)}</b> ${done ? `<span class="ok">✓ ${fmtDuration(m.done[st.id])}</span>` : cur ? '<span class="warnc">en curso</span>' : ''}
-        ${cur ? `<div class="note">${esc(st.brief)}</div>${s.settings.assisted ? `<div class="note cy">Sugerencia: ${esc(st.hint)}</div>` : ''}` : ''}
+        ${cur ? `<div class="note">${esc(stepText(st, s).brief)}</div>${s.settings.assisted ? `<div class="note cy">Sugerencia: ${esc(stepText(st, s).hint)}</div>` : ''}` : ''}
         ${cur && st.tasks ? st.tasks.map(t => `<div class="note">${m.done[t.id] !== undefined ? '☑' : '☐'} ${esc(t.text)}</div>`).join('') : ''}</div>`;
     }).join('');
     const debrief = m.finished ? this.debrief() : '';
     const lvl: Record<string, string> = { alarma: 'bad', aviso: 'warnc', ciencia: 'vio', mision: '', asistente: 'cy', info: 'dim' };
     const log = s.log.slice(-40).reverse().map(l => `<div class="logl ${lvl[l.level] ?? ''}"><span class="dim">${fmtDuration(l.t)}</span> ${esc(l.text)}</div>`).join('');
-    return `${debrief}<h3>Expedición Golondrina — HR 7703 → GJ 784 → HR 7703</h3>${steps}
+    return `${debrief}<h3>Expedición Golondrina — ${s.homeId === 'umbral' ? 'HR 7703 → GJ 784 → HR 7703' : `${esc(s.home.short)} (Sol) → GJ 784 → ${esc(s.home.short)}`}</h3>${steps}
       <h3>Opcional</h3><div class="hyp ${m.optional.petrel !== undefined ? 'apoyada' : ''}">Rescatar la Petrel y su registrador ${m.optional.petrel !== undefined ? '<span class="ok">✓</span>' : ''}<div class="note">Su RTG debería seguir tibio: el infrarrojo puede encontrarla aunque no transmita.</div></div>
       <h3>Registro de a bordo</h3><div class="logbox">${log}</div>
       <h3>Ajustes y controles</h3>
@@ -841,7 +842,7 @@ export class Panels {
       <span class="k">Dosis</span><span class="${s.ship.dose > 0.25 ? 'bad' : ''}">${fmt(s.ship.dose * 1e3, 1)} mSv${s.ship.dose > 0.25 ? ' (¡supera el límite de misión de 250 mSv!)' : ''}</span>
       <span class="k">Evidencia</span><span>${sb.evidence.length} hallazgos · valor ${fmt(sb.dataValue, 0)}</span>
       <span class="k">Petrel</span><span>${s.petrelRecovered ? 'recuperada con su registrador' : 'no recuperada'}</span>
-      <span class="k">Regreso</span><span>${s.flags.towed ? 'remolcada por Umbral (no se pudo volver al nivel de la estación)' : 'por sus propios medios'}</span>
+      <span class="k">Regreso</span><span>${s.flags.towed ? `remolcada por ${stationDef(String(s.flags.tugFrom || s.homeId))?.short} (no se pudo volver al nivel de la estación)` : 'por sus propios medios'}</span>
       <span class="k">Masa de GJ 784</span><span>${fmt((s.kb.starMass.get('gj784')?.v ?? 0) / M_SUN, 4)} M☉ (medida)</span>
       <span class="k">Corredor</span><span>HR 7703 ↔ GJ 784 abierto: efemérides de Cierzo ±${fmtKm(s.kb.predict('cierzo', s.t)?.sigma ?? 0)}</span></div>
       ${sb.hypotheses.map(h => `<div class="note">${h.id} ${esc(h.title)}: <b>${h.status}</b></div>`).join('')}</div>`;

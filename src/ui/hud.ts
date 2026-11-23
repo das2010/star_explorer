@@ -6,6 +6,7 @@ import { sub, len, norm, scale, cross, v3, dot } from '../core/vec3.ts';
 import { qRotate } from '../core/quat.ts';
 import { fmtSpeed } from '../core/units.ts';
 import { INSTRUMENTS } from '../sensors/instruments.ts';
+import { stationDef } from '../universe/stations.ts';
 
 export function drawHud(ctx: CanvasRenderingContext2D, sim: Simulation, sc: CockpitScene, w: number, h: number) {
   ctx.clearRect(0, 0, w, h);
@@ -95,7 +96,7 @@ export function drawHud(ctx: CanvasRenderingContext2D, sim: Simulation, sc: Cock
   lines.push(`ROT ${(len(s.w) * 57.2958).toFixed(2)} °/s · ruedas ${(s.tel.wheelSat * 100).toFixed(0)} % · acel. ${(s.tel.accel).toFixed(3)} m/s²`);
   lines.push(`POS ±${fmtKm(sim.kb.ship.sigR)} (estimada) · τ ${sim.u.tau(s.systemId, s.r, sim.t).toExponential(1)} s⁻²`);
   lines.forEach((l, i) => ctx.fillText(l, 30, 40 + i * 17));
-  if (s.docked) { ctx.fillStyle = '#59d8ff'; ctx.fillText('ACOPLADA — umbilical de Umbral conectado', 30, 40 + lines.length * 17); }
+  if (s.docked) { ctx.fillStyle = '#59d8ff'; ctx.fillText(`ACOPLADA — umbilical de ${stationDef(s.docked)?.short ?? 'la estación'} conectado`, 30, 40 + lines.length * 17); }
 }
 
 function marker(ctx: CanvasRenderingContext2D, sc: CockpitScene, dir: ReturnType<typeof v3>, w: number, h: number, kind: string, col: string) {

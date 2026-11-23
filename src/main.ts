@@ -356,14 +356,39 @@ document.addEventListener('pointerlockchange', () => view.classList.toggle('free
 
 // ── intro ──
 const intro = document.getElementById('intro')!;
+// estación de partida: Umbral (el escenario original, a 3,22 ly de GJ 784) o Selene (órbita lunar, a 20 ly, con escalas)
+const STARTS: Record<string, { h2: string; p1: string; p2: string }> = {
+  umbral: {
+    h2: 'EXPEDICIÓN GOLONDRINA · HR 7703 → GJ 784',
+    p1: 'Hace tres años y dos meses la sonda automática <b>Petrel</b> llegó a GJ 784, una enana roja a 3,22 años luz de la estación Umbral. Su último mensaje —que tardó todo ese tiempo en llegar— hablaba de un gigante gaseoso, dos lunas y <i>calor inexplicable</i> en una de ellas. Después, silencio.',
+    p2: 'La <b>Golondrina</b> puede cruzar esa distancia en tres días. Lo que sabés de tu destino, no: es luz vieja, un catálogo y un mensaje de hace años. El motor de pliegue sólo une puntos de igual potencial gravitatorio y conserva tu velocidad relativa; todo lo demás es física.',
+  },
+  selene: {
+    h2: 'EXPEDICIÓN GOLONDRINA · SOL → GJ 784',
+    p1: 'La <b>Estación Selene</b> gira en órbita de la Luna: dos anillos de 110 m, cientos de personas y el puerto de partida hacia las estrellas cercanas. La sonda automática <b>Petrel</b> llegó a GJ 784, una enana roja a 20 años luz, y su último mensaje hablaba de un gigante gaseoso, dos lunas y <i>calor inexplicable</i> en una de ellas. Después, silencio.',
+    p2: 'El pliegue de la <b>Golondrina</b> alcanza 12 años luz por salto: hacen falta escalas y semanas. El motor sólo une puntos de igual potencial gravitatorio y conserva tu velocidad relativa; volver a la Luna, que está en otro nivel de energía que el resto del universo conocido, es el último desafío.',
+  },
+};
+let startAt = 'umbral';
 intro.innerHTML = `<div class="card">
-  <h1>STAR - EXPLORER</h1><h2>EXPEDICIÓN GOLONDRINA · HR 7703 → GJ 784</h2>
-  <p>Hace tres años y dos meses la sonda automática <b>Petrel</b> llegó a GJ 784, una enana roja a 3,22 años luz de la estación Umbral. Su último mensaje —que tardó todo ese tiempo en llegar— hablaba de un gigante gaseoso, dos lunas y <i>calor inexplicable</i> en una de ellas. Después, silencio.</p>
-  <p>La <b>Golondrina</b> puede cruzar esa distancia en tres días. Lo que sabés de tu destino, no: es luz vieja, un catálogo y un mensaje de hace años. El motor de pliegue sólo une puntos de igual potencial gravitatorio y conserva tu velocidad relativa; todo lo demás es física.</p>
+  <h1>STAR - EXPLORER</h1><h2 id="intro-h2">${STARTS.umbral.h2}</h2>
+  <div class="row"><span class="lbl">Partir de</span><button class="on" id="st-umbral">Estación Umbral · órbita de Ceniza (HR 7703)</button><button id="st-selene">Estación Selene · órbita de la Luna (Sol)</button></div>
+  <p id="intro-p1">${STARTS.umbral.p1}</p>
+  <p id="intro-p2">${STARTS.umbral.p2}</p>
   <div class="keys"><b>W/S A/D Q/E</b> rotar · <b>H/N J/L I/K</b> trasladar (RCS)<br><b>Shift/Ctrl</b> acelerador · <b>Z/X</b> máximo/corte<br><b>T</b> mantener actitud · <b>R</b> anular rotación<br><b>Tab</b> o clic en el cielo: objetivo · <b>Y</b> piloto IA<br><b>, . /</b> aceleración temporal<br><b>Arrastrar</b> con el ratón: mirar · <b>rueda</b>: inclinarse · <b>Esc</b> al frente<br><b>1–4</b> consolas: navegación, sistemas, ciencia, bitácora<br><b>Clic</b> en teclas, pulsadores y pantallas · <b>C</b> vista libre · <b>V</b> exterior · <b>M</b> modo técnico</div>
   <p class="note">Estrellas: catálogo real (SIMBAD vía Imperial). Planetas, lunas, estación y sonda: generados para esta misión. El motor de pliegue es ficción; sus reglas están en docs/DESIGN.md.</p>
   <div class="row"><button class="big on" id="start-a">Tomar el mando — modo Asistido</button><button class="big" id="start-e">Modo Experto</button></div></div>`;
+const pickStart = (id: string) => {
+  startAt = id;
+  for (const k of Object.keys(STARTS)) document.getElementById(`st-${k}`)!.classList.toggle('on', k === id);
+  document.getElementById('intro-h2')!.innerHTML = STARTS[id].h2;
+  document.getElementById('intro-p1')!.innerHTML = STARTS[id].p1;
+  document.getElementById('intro-p2')!.innerHTML = STARTS[id].p2;
+};
+for (const k of Object.keys(STARTS)) document.getElementById(`st-${k}`)!.onclick = () => pickStart(k);
 const begin = (assisted: boolean) => {
+  // la partida por omisión ya está creada (Umbral); otra estación de partida crea una nueva
+  if (startAt !== sim.homeId) { sim = new Simulation(catalog, 7703, startAt); panels.sim = sim; }
   sim.settings.assisted = assisted; intro.style.display = 'none'; started = true;
   audio.start(); cockpit.boot(performance.now() / 1000); panels.render(true);
 };

@@ -93,8 +93,8 @@ export class CockpitScene {
   private envT = -1e9;
   /** Dirección a la estrella (mundo) en el cuadro actual; null en tránsito o en eclipse. */
   private sunWorld: THREE.Vector3 | null = null;
-  /** Modelo de la Estación Umbral (se crea la primera vez que se ve). */
-  private station: StationModel | null = null;
+  /** Modelos de las estaciones (Umbral, Selene), creados la primera vez que se ven. */
+  private stations = new Map<string, StationModel>();
   /** Planetas y lunas procedurales (sombreador por píxel). */
   private planetVis = new Map<string, PlanetVisual>();
   /** Destello de lente de la cámara externa (fantasmas a lo largo de la línea sol → centro). */
@@ -324,7 +324,7 @@ export class CockpitScene {
   private bodyMesh(b: BodyDef): THREE.Object3D {
     let o = this.bodies.get(b.id);
     if (o) return o;
-    if (b.kind === 'station') { this.station = buildStationModel(); o = this.station.group; o.up.set(0, 0, 1); if (this.envRT) this.station.setEnv(this.envRT.texture, 1); }
+    if (b.kind === 'station') { const st = buildStationModel(b.id === 'selene' ? 'selene' : 'umbral'); this.stations.set(b.id, st); o = st.group; o.up.set(0, 0, 1); if (this.envRT) st.setEnv(this.envRT.texture, 1); }
     else if (b.kind === 'probe') o = buildProbe();
     else if (b.kind === 'star') {
       const sv = buildStar(b);
@@ -465,7 +465,7 @@ export class CockpitScene {
       const angPx = (2 * b.radius / d) * pxPerRad;
       let visible = false;
       if (b.kind === 'star') visible = true;
-      else if (b.kind === 'station' || b.kind === 'probe') visible = d < 60e3 && reflectedFlux(sys, b, ret.r, s.r, ret.tEmit) > 0;
+      else if (b.kind === 'station' || b.kind === 'probe') visible = d < (b.radius > 100 ? 250e3 : 60e3) && reflectedFlux(sys, b, ret.r, s.r, ret.tEmit) > 0;
       else visible = angPx > 0.6 || appMag(reflectedFlux(sys, b, ret.r, s.r, ret.tEmit)) < 6.5;
       // luz reflejada por planetas y lunas cercanos (albedo × ángulo sólido × fase)
       if (b.kind !== 'star' && b.kind !== 'station' && b.kind !== 'probe' && d > b.radius) {
@@ -515,13 +515,14 @@ export class CockpitScene {
         }
         pv.update(new THREE.Vector3(sunFromB.x, sunFromB.y, sunFromB.z), sunCol, t, fillDir, fillCol);
       }
-      if (b.kind === 'station' && this.station) {
+      const stM = b.kind === 'station' ? this.stations.get(b.id) : undefined;
+      if (stM) {
         // +Z del modelo = eje del puerto; el balanceo usa el mismo "arriba" (Z del mundo) que la nave acoplada
-        const ax = sim.portAxis(t); o.lookAt(o.position.x + ax.x, o.position.y + ax.y, o.position.z + ax.z);
+        const ax = sim.portAxis(t, b.id); o.lookAt(o.position.x + ax.x, o.position.y + ax.y, o.position.z + ax.z);
         const sunL = this.sunWorld ? this.sunWorld.clone().applyQuaternion(o.quaternion.clone().invert()) : null;
-        this.station.update(t, performance.now() / 1000, sunL);
-        this.station.setNear(d < 400);
-        this.station.setDocked(s.docked === 'umbral', performance.now() / 1000);
+        stM.update(t, performance.now() / 1000, sunL);
+        stM.setNear(d < 400);
+        stM.setDocked(s.docked === b.id, performance.now() / 1000);
       }
       if (b.id === 'ambar' && this.plume) {
         const phase = Math.acos(Math.max(-1, Math.min(1, (sd.x * -rel.x + sd.y * -rel.y + sd.z * -rel.z) / d)));
@@ -626,7 +627,7 @@ export class CockpitScene {
     this.renderer.toneMappingExposure = exp;
     hide.forEach((o, i) => { o.visible = was[i]; });
     this.exterior.setEnv(this.envRT.texture, sim.ship.systemId === 'transito' ? 0.4 : 1);
-    this.station?.setEnv(this.envRT.texture, 1);
+    for (const st of this.stations.values()) st.setEnv(this.envRT.texture, 1);
     old?.dispose();
   }
 

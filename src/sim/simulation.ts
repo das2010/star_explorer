@@ -19,6 +19,7 @@ import type { AutopilotState, NavContext } from '../ship/autopilot.ts';
 import { newAutopilot, autopilotControls, consumeBurn, burnDuration } from '../ship/autopilot.ts';
 import type { KnowledgeBase } from '../nav/knowledge.ts';
 import { buildPriors, addSolEphemerides } from './priors.ts';
+import { STATIONS, stationDef } from '../universe/stations.ts';
 import { computeEnvironment } from '../sensors/environment.ts';
 import { measure, survey, INSTRUMENTS, retardedState, reflectedFlux, appMag } from '../sensors/instruments.ts';
 import type { Measurement } from '../sensors/instruments.ts';
@@ -93,26 +94,49 @@ export class Simulation {
   private lastTension = -1e9;
   maneuverId = 1;
 
-  constructor(catalog: Catalog | null = null, seed = 7703) {
+  /** Estación de partida (y de regreso): la elige el piloto al iniciar. */
+  homeId = 'umbral';
+
+  constructor(catalog: Catalog | null = null, seed = 7703, start = 'umbral') {
     const sc = buildScenario();
     this.u = new Universe([sc.home, sc.dest], catalog);
     this.rng = new Rng(seed);
     this.kb = buildPriors(this.u, new Rng(seed ^ 0x5eed));
     // el sistema solar es conocido desde antes de partir (efemérides): sus planetas se pueden elegir como destino
     if (catalog) addSolEphemerides(this.kb, this.u, 0);
-    const home = this.u.sys('hr7703');
-    const st = home.stateOf('umbral', 0);
-    this.ship = newShip('hr7703', st.r, st.v, 0);
-    this.ship.docked = 'umbral';
-    this.ship.dockOffset = scale(this.portAxis(0), 60 + SHIP.length / 2);
+    // las estaciones fuera del escenario (Selene) están en sistemas del catálogo: sin catálogo se parte de Umbral
+    const want = STATIONS[start];
+    const hs = want && (want.systemId === 'hr7703' || (catalog && this.u.ensureCatalogSystem(want.starId))) ? want : STATIONS.umbral;
+    this.homeId = hs.id; this.targetId = hs.id;
+    const home = this.u.sys(hs.systemId);
+    const st = home.stateOf(hs.id, 0);
+    this.ship = newShip(hs.systemId, st.r, st.v, 0);
+    this.ship.docked = hs.id;
+    this.ship.dockOffset = scale(this.portAxis(0, hs.id), hs.port + SHIP.length / 2);
     this.ship.r = add(st.r, this.ship.dockOffset);
-    this.ship.q = qLookAt(scale(this.portAxis(0), -1), v3(0, 0, 1));
+    this.ship.q = qLookAt(scale(this.portAxis(0, hs.id), -1), v3(0, 0, 1));
     this.warp = newWarpState();
     this.ap = newAutopilot();
     this.science = newScienceBoard();
     this.mission = newMission();
-    this.kb.ship = { systemId: 'hr7703', err: v3(), errV: v3(), sigR: 5, sigV: 0.005, fixTime: 0 };
-    this.say('mision', 'Estación Umbral, órbita de Ceniza (HR 7703). La Golondrina está acoplada al puerto cenital.');
+    this.kb.ship = { systemId: hs.systemId, err: v3(), errV: v3(), sigR: 5, sigV: 0.005, fixTime: 0 };
+    this.say('mision', `${hs.name}, ${hs.place}. La Golondrina está acoplada al puerto cenital.`);
+  }
+
+  /** Estación de partida. */
+  get home() { return STATIONS[this.homeId] ?? STATIONS.umbral; }
+  /** Estación cuyo puerto cuenta ahora: la acoplada, el objetivo si es una estación, o la de partida. */
+  portStation(): string { return stationDef(this.ship?.docked)?.id ?? stationDef(this.targetId)?.id ?? this.homeId; }
+  /** Estación del sistema donde está la nave más cercana a ella (la que da balizas y remolque). */
+  stationHere(): string | null {
+    const sid = this.ship.systemId;
+    let best: string | null = null, bd = Infinity;
+    for (const d of Object.values(STATIONS)) {
+      if (d.systemId !== sid) continue;
+      const dist = len(sub(this.u.sys(sid).posOf(d.id, this.t), this.ship.r));
+      if (dist < bd) { bd = dist; best = d.id; }
+    }
+    return best;
   }
 
   get warpLevel() { return WARP_LEVELS[this.warpIdx]; }
@@ -128,12 +152,15 @@ export class Simulation {
   }
 
   // ── Geometría de la estación ─────────────────────────────────────────────────
-  /** Eje del puerto de acople: cenital (radial hacia afuera de Ceniza). Estación estabilizada por gradiente. */
-  portAxis(t: number): Vec3 {
-    const home = this.u.sys('hr7703');
-    return norm(sub(home.posOf('umbral', t), home.posOf('ceniza', t)));
+  /** Eje del puerto de acople de una estación: cenital (radial, lejos del cuerpo que orbita). Estabilizada por gradiente. */
+  portAxis(t: number, id = this.portStation()): Vec3 {
+    const d = STATIONS[id] ?? STATIONS.umbral, sys = this.u.sys(d.systemId);
+    return norm(sub(sys.posOf(d.id, t), sys.posOf(d.parent, t)));
   }
-  portPos(t: number): Vec3 { return add(this.u.sys('hr7703').posOf('umbral', t), scale(this.portAxis(t), 60)); }
+  portPos(t: number, id = this.portStation()): Vec3 {
+    const d = STATIONS[id] ?? STATIONS.umbral;
+    return add(this.u.sys(d.systemId).posOf(d.id, t), scale(this.portAxis(t, d.id), d.port));
+  }
   shipNose(): Vec3 { return add(this.ship.r, qRotate(this.ship.q, v3(SHIP.length / 2, 0, 0))); }
 
   // ── Navegación estimada (MODELO) ─────────────────────────────────────────────
@@ -168,16 +195,17 @@ export class Simulation {
         if (p) {
           let rRel = sub(p.r, est.r);
           let portAxis: Vec3 | undefined;
-          if (this.targetId === 'umbral') {
+          const tgtStation = stationDef(this.targetId)?.systemId === this.ship.systemId;
+          if (tgtStation) {
             // el puerto se ve con el lidar/balizas de acople: geometría de la estación (aproximación: balizas activas)
             const nose = this.shipNose();
-            rRel = sub(this.portPos(this.t), nose);
-            portAxis = this.portAxis(this.t);
+            rRel = sub(this.portPos(this.t, this.targetId), nose);
+            portAxis = this.portAxis(this.t, this.targetId);
           }
           let vRelT = sub(p.v, est.v);
-          // las balizas de acople de Umbral dan también la velocidad relativa en los últimos kilómetros (como el lidar):
-          // el guiado fino no puede depender de la velocidad del modelo, que deriva con cada pulso del RCS
-          if (this.targetId === 'umbral' && len(rRel) < 5000) vRelT = sub(this.u.sys('hr7703').stateOf('umbral', this.t).v, this.ship.v);
+          // las balizas de acople de la estación dan también la velocidad relativa en los últimos kilómetros (como el
+          // lidar): el guiado fino no puede depender de la velocidad del modelo, que deriva con cada pulso del RCS
+          if (tgtStation && len(rRel) < 5000) vRelT = sub(this.u.sys(this.ship.systemId).stateOf(this.targetId, this.t).v, this.ship.v);
           // con navegación relativa al planeta (radar reciente), las lunas se apuntan en el marco del planeta
           if (tr.parent && tr.kind !== 'planet' && this.t - Number(this.flags[`radar:${tr.parent}`] ?? -1e12) < 3 * 86400) {
             const sys = this.u.sys(this.ship.systemId);
@@ -189,7 +217,7 @@ export class Simulation {
             }
           }
           // cámara de navegación (30°): un blanco brillante visible se sigue por su dirección observada
-          if (this.targetId !== 'umbral') {
+          if (!tgtStation) {
             const sys = this.u.sys(this.ship.systemId);
             const b = sys.byId.get(this.targetId);
             if (b) {
@@ -208,7 +236,7 @@ export class Simulation {
             if (b) {
               const tv = sys.stateOf(this.targetId, this.t).v;
               ctx.target.vRel = sub(tv, this.ship.v);
-              if (this.targetId !== 'umbral') ctx.target.rRel = sub(sys.posOf(this.targetId, this.t), this.ship.r);
+              if (!tgtStation) ctx.target.rRel = sub(sys.posOf(this.targetId, this.t), this.ship.r);
             }
           }
         }
@@ -237,7 +265,7 @@ export class Simulation {
     if (this.ship.systemId !== 'transito' && !this.ship.docked) {
       const ns = nearestSurface(this.ship.r, this.u.sys(this.ship.systemId).gravBodies(this.t));
       if (ns.alt < 2e6) return 5;
-      const tgt = this.targetId === 'umbral' ? len(sub(this.portPos(this.t), this.ship.r)) : Infinity;
+      const tgt = stationDef(this.targetId)?.systemId === this.ship.systemId ? len(sub(this.portPos(this.t, this.targetId!), this.ship.r)) : Infinity;
       if (tgt < 50e3) return 3;
     }
     return WARP_LEVELS.length - 1;
@@ -305,8 +333,9 @@ export class Simulation {
     // ── traslación ──
     if (s.docked) {
       const st = this.u.sys(s.systemId).stateOf(s.docked, t0 + h);
-      const rDock = add(st.r, scale(this.portAxis(t0 + h), 60 + SHIP.length / 2));
-      const qDock = qLookAt(scale(this.portAxis(t0 + h), -1), v3(0, 0, 1));
+      const dk = STATIONS[s.docked] ?? STATIONS.umbral;
+      const rDock = add(st.r, scale(this.portAxis(t0 + h, dk.id), dk.port + SHIP.length / 2));
+      const qDock = qLookAt(scale(this.portAxis(t0 + h, dk.id), -1), v3(0, 0, 1));
       s.v = st.v; s.w = v3();
       const cap = this.dockCapture;
       if (cap) {
@@ -463,33 +492,36 @@ export class Simulation {
     if (!this.ship.docked) return;
     this.dockCapture = null;
     if (!this.ship.radDeployed) { this.say('aviso', 'Desplegá los radiadores antes de desacoplar: sin el umbilical de la estación el reactor se sobrecalentaría.'); return; }
-    const axis = this.portAxis(this.t);
+    const from = STATIONS[this.ship.docked] ?? STATIONS.umbral;
+    const axis = this.portAxis(this.t, from.id);
     this.ship.docked = null;
     this.ship.v = add(this.ship.v, scale(axis, 0.25));
     this.ap.point = 'hold'; this.ap.holdQ = { ...this.ship.q };
-    this.say('mision', 'Desacople. Resortes de separación: 0,25 m/s respecto de Umbral.');
+    this.say('mision', `Desacople. Resortes de separación: 0,25 m/s respecto de ${from.short}.`);
   }
 
   tryDock(): boolean {
-    if (this.ship.docked || this.ship.systemId !== 'hr7703') return false;
+    if (this.ship.docked) return false;
+    const sid = this.stationHere();
+    if (!sid) return false;
+    const sd = STATIONS[sid];
     const nose = this.shipNose();
-    const port = this.portPos(this.t);
+    const port = this.portPos(this.t, sid);
     const d = len(sub(nose, port));
     // se arma al separarse 10 m (antes del punto de espera de 12 m): con 30 m, tras desacoplar el guiado nunca se
     // alejaba lo suficiente y entraba y salía del anillo sin que la captura pudiera ocurrir
     if (d > 10) this.flags.dockArmed = true;
     if (!this.flags.dockArmed) return false;
-    const st = this.u.sys('hr7703').stateOf('umbral', this.t);
+    const st = this.u.sys(sd.systemId).stateOf(sid, this.t);
     const rv = len(sub(this.ship.v, st.v));
     const fwd = qRotate(this.ship.q, v3(1, 0, 0));
-    const ang = Math.acos(Math.max(-1, Math.min(1, dot(fwd, scale(this.portAxis(this.t), -1))))) / DEG;
+    const ang = Math.acos(Math.max(-1, Math.min(1, dot(fwd, scale(this.portAxis(this.t, sid), -1))))) / DEG;
     // captura blanda al contacto de los anillos (nariz a < 0,4 m del plano del puerto): antes bastaban 4 m
     if (d < DOCK_CONTACT && rv < 0.35 && ang < 10) {
-      const st0 = this.u.sys('hr7703').stateOf('umbral', this.t);
-      this.dockCapture = { t0: this.t, off: sub(this.ship.r, add(st0.r, scale(this.portAxis(this.t), 60 + SHIP.length / 2))), q0: { ...this.ship.q } };
-      this.ship.docked = 'umbral'; this.ap.trans = 'off'; this.flags.dockArmed = false;
-      if (this.ai.active) { this.ai.active = false; this.ai.note = ''; this.ap.point = 'hold'; this.ap.holdQ = null; this.say('asistente', 'Piloto IA: acoplados en Estación Umbral. Mando devuelto al piloto.'); }
-      this.say('mision', `Contacto y captura en el puerto de Umbral (${rv.toFixed(2)} m/s, ${ang.toFixed(1)}°).`);
+      this.dockCapture = { t0: this.t, off: sub(this.ship.r, add(st.r, scale(this.portAxis(this.t, sid), sd.port + SHIP.length / 2))), q0: { ...this.ship.q } };
+      this.ship.docked = sid; this.ap.trans = 'off'; this.flags.dockArmed = false;
+      if (this.ai.active) { this.ai.active = false; this.ai.note = ''; this.ap.point = 'hold'; this.ap.holdQ = null; this.say('asistente', `Piloto IA: acoplados en ${sd.name}. Mando devuelto al piloto.`); }
+      this.say('mision', `Contacto y captura en el puerto de ${sd.short} (${rv.toFixed(2)} m/s, ${ang.toFixed(1)}°).`);
       return true;
     }
     return false;
@@ -822,14 +854,15 @@ export class Simulation {
     const s = this.ship;
     if (s.systemId === 'transito') return;
     const nav = this.kb.ship;
-    if (s.systemId === 'hr7703') {
+    const bs = this.stationHere(), bd = bs ? STATIONS[bs] : null;
+    if (bd && len(sub(this.u.sys(bd.systemId).posOf(bd.id, this.t), s.r)) < bd.beaconRange) {
       nav.err = v3(this.rng.gauss(0, 5), this.rng.gauss(0, 5), this.rng.gauss(0, 5)); nav.errV = v3(); nav.sigR = 8; nav.sigV = 0.005;
       // las balizas también transmiten la efeméride de la estación (su órbita envejece si no se renueva)
-      const home = this.u.sys('hr7703');
-      const st = home.stateOf('umbral', this.t), pc = home.stateOf('ceniza', this.t);
+      const home = this.u.sys(bd.systemId);
+      const st = home.stateOf(bd.id, this.t), pc = home.stateOf(bd.parent, this.t);
       const n = () => this.rng.gauss(0, 3);
-      this.kb.initOrbit('umbral', { r: add(sub(st.r, pc.r), v3(n(), n(), n())), v: sub(st.v, pc.v) }, this.t, 5, 0.002);
-      this.say('info', 'Fijación con balizas de Umbral: ±8 m (efeméride de la estación actualizada).');
+      this.kb.initOrbit(bd.id, { r: add(sub(st.r, pc.r), v3(n(), n(), n())), v: sub(st.v, pc.v) }, this.t, 5, 0.002);
+      this.say('info', `Fijación con balizas de ${bd.short}: ±8 m (efeméride de la estación actualizada).`);
       return;
     }
     // dirección a la estrella (rastreador estelar, 1 µrad) + distancia por radar a un cuerpo bien rastreado
@@ -1083,25 +1116,27 @@ export class Simulation {
   }
 
   // ── Remolque (fracaso recuperable) ───────────────────────────────────────────
-  /** Pide a Umbral que envíe un remolque. El pedido viaja a velocidad luz; el remolque, a ~60 km/s tras 6 h de preparación. */
+  /** Pide a la estación del sistema que envíe un remolque. El pedido viaja a velocidad luz; el remolque, a ~60 km/s tras 6 h de preparación. */
   requestTug() {
-    const s = this.ship;
-    if (s.systemId !== 'hr7703' || s.docked || this.flags.tugEta) return;
-    const port = this.portPos(this.t);
+    const s = this.ship, sid = this.stationHere();
+    if (!sid || s.docked || this.flags.tugEta) return;
+    const port = this.portPos(this.t, sid);
     const d = len(sub(s.r, port));
     const eta = this.t + d / C + 6 * HOUR + d / 60e3;
-    this.flags.tugEta = eta;
-    this.say('mision', `Pedido de remolque transmitido. Umbral lo recibirá en ${(d / C / 60).toFixed(1)} min (luz); el remolque llegará en ~${((eta - this.t) / 3600).toFixed(0)} h.`);
+    this.flags.tugEta = eta; this.flags.tugFrom = sid;
+    this.say('mision', `Pedido de remolque transmitido. ${STATIONS[sid].short} lo recibirá en ${(d / C / 60).toFixed(1)} min (luz); el remolque llegará en ~${((eta - this.t) / 3600).toFixed(0)} h.`);
   }
 
   private stepTug() {
     const eta = Number(this.flags.tugEta || 0);
     if (!eta || this.t < eta || this.ship.docked) return;
-    const st = this.u.sys('hr7703').stateOf('umbral', this.t);
-    this.ship.docked = 'umbral';
-    this.ship.r = add(st.r, scale(this.portAxis(this.t), 60 + SHIP.length / 2)); this.ship.v = st.v; this.ship.w = v3();
+    const sd = STATIONS[String(this.flags.tugFrom || 'umbral')] ?? STATIONS.umbral;
+    if (this.ship.systemId !== sd.systemId) { this.flags.tugEta = 0; return; }
+    const st = this.u.sys(sd.systemId).stateOf(sd.id, this.t);
+    this.ship.docked = sd.id;
+    this.ship.r = add(st.r, scale(this.portAxis(this.t, sd.id), sd.port + SHIP.length / 2)); this.ship.v = st.v; this.ship.w = v3();
     this.flags.tugEta = 0; this.flags.towed = true;
-    this.say('mision', 'El remolque de Umbral nos acopló a la estación. Volvimos, aunque no por nuestros medios.');
+    this.say('mision', `El remolque de ${sd.short} nos acopló a la estación. Volvimos, aunque no por nuestros medios.`);
   }
 
   // ── Sondas y dron ───────────────────────────────────────────────────────────
@@ -1202,7 +1237,7 @@ export class Simulation {
   save(): string {
     const kbTracks = [...this.kb.tracks.values()].map(tr => ({ ...tr, x: tr.x ? Array.from(tr.x) : null, P: tr.P ? { n: 6, m: 6, d: Array.from(tr.P.d) } : null }));
     return JSON.stringify({
-      v: 1, t: this.t, warpIdx: this.warpIdx, ship: this.ship, warp: this.warp, generated: this.u.generated,
+      v: 1, homeId: this.homeId, t: this.t, warpIdx: this.warpIdx, ship: this.ship, warp: this.warp, generated: this.u.generated,
       kb: { tracks: kbTracks, starMass: [...this.kb.starMass], ship: this.kb.ship, log: this.kb.log, planeNormal: [...this.kb.planeNormal] },
       ap: this.ap, ai: this.ai, rng: this.rng.save(), science: this.science, mission: this.mission, maneuvers: this.maneuvers, maneuverId: this.maneuverId,
       obs: this.obs, probes: this.probes, drone: this.drone, log: this.log, targetId: this.targetId, refId: this.refId, settings: this.settings,
@@ -1212,7 +1247,7 @@ export class Simulation {
 
   static load(json: string, catalog: Catalog | null = null): Simulation {
     const d = JSON.parse(json, (_k, v) => (v === 'Infinity' ? Infinity : v === '-Infinity' ? -Infinity : v));
-    const sim = new Simulation(catalog);
+    const sim = new Simulation(catalog, 7703, d.homeId ?? 'umbral');
     sim.log = [];
     // sistemas generados en la partida: se regeneran igual (semilla fija por estrella) antes de restaurar el conocimiento
     for (const id of (d.generated ?? []) as string[]) sim.u.ensureCatalogSystem(id);

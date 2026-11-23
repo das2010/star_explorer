@@ -14,6 +14,7 @@ import { transitProgress } from '../../ship/warp.ts';
 import { propagate } from '../../physics/kepler.ts';
 import { STEPS } from '../../mission/mission.ts';
 import { INSTRUMENTS } from '../../sensors/instruments.ts';
+import { stationDef } from '../../universe/stations.ts';
 
 // Paleta: ámbar = principal, blanco = esencial, cian = navegación, rojo = emergencia, violeta = pliegue (ficción).
 export const COL = { bg: '#050604', amber: '#ffb347', amberDim: '#7a5a2c', amberFaint: '#3a2c16', white: '#eef2f5', grey: '#8e969c', cyan: '#59d8ff', cyanDim: '#245e70', red: '#ff4a3d', violet: '#b69bff', green: '#8be3a0' };
@@ -119,11 +120,11 @@ export function drawTarget(scr: Screen, sim: Simulation) {
   } else if (pending?.auto) {
     state = `FRENADO EN ${fmtDuration(pending.t - sim.t)}`;
   } else if (s.docked) { state = 'ACOPLADA'; stCol = COL.cyan; }
-  else if (d < 5e3 && sim.targetId === 'umbral') state = 'LISTO PARA APROXIMACIÓN';
+  else if (d < 5e3 && stationDef(sim.targetId)) state = 'LISTO PARA APROXIMACIÓN';
   else if (d < 2e7 && tr.parent) state = 'ENCUENTRO: usar NAV [1]';
   if (state) txt(x, fitText(x, state, W * 0.62), L, H * 0.86, H * 0.07, stCol, 'left', SANS, 600);
   // criterios de captura (sólo cerca del puerto)
-  if (sim.targetId === 'umbral' && d < 150 && !s.docked) {
+  if (stationDef(sim.targetId) && d < 150 && !s.docked) {
     const fwd = qRotate(s.q, v3(1, 0, 0));
     const ang = t.portAxis ? Math.acos(Math.max(-1, Math.min(1, dot(fwd, scale(norm(t.portAxis), -1))))) * 57.3 : 99;
     const ok = [d < DOCK_CONTACT, vrel < 0.35, ang < 10];
@@ -334,7 +335,7 @@ export function drawStatus(scr: Screen, sim: Simulation) {
     x.fillStyle = w0.level === 'red' ? 'rgba(255,74,61,0.18)' : 'rgba(255,179,71,0.12)'; x.fillRect(0, H * 0.86, W, H * 0.14);
     x.font = `600 ${Math.round(H * 0.07)}px ${SANS}`;
     txt(x, fitText(x, `${w0.level === 'red' ? '▲ ' : '△ '}${w0.text}${ws.length > 1 ? `  (+${ws.length - 1})` : ''}`, W * 0.94), L, H * 0.955, H * 0.07, w0.level === 'red' ? COL.red : COL.amber, 'left', SANS, 600);
-  } else txt(x, s.docked ? 'Umbilical de Umbral conectado' : 'Sin advertencias', L, H * 0.955, H * 0.06, COL.grey, 'left', SANS);
+  } else txt(x, s.docked ? `Umbilical de ${stationDef(s.docked)?.short ?? 'la estación'} conectado` : 'Sin advertencias', L, H * 0.955, H * 0.06, COL.grey, 'left', SANS);
 }
 
 // ── FRANJA DE PROPULSIÓN Y PLIEGUE (fascia) ─────────────────────────────────────

@@ -26,7 +26,7 @@ interface Look {
   glow: number;                        // emisión térmica propia (lava, gigantes muy calientes)
   grs?: boolean;                       // la Gran Mancha Roja (Júpiter)
   rings: { inner: number; outer: number; k: number; style: number; a: RGB; b: RGB } | null;   // en radios del planeta
-  maps?: 'earth';                      // superficie con mapas reales (la Tierra: NASA Blue Marble y Black Marble)
+  maps?: 'earth' | 'moon';             // superficie con mapas reales (Tierra: Blue Marble y Black Marble; Luna: LRO y LOLA)
 }
 type RGB = [number, number, number];
 
@@ -101,6 +101,8 @@ function designedLook(lk: { type: string; teq?: number; seed: number }, base: Lo
           caps: Math.min(1.5, Math.max(0.6, 0.92 + (teq - 255) / 120)), ocean: 0.35 + 0.55 * r(), oceanCol: jit(pick([0x0b2547, 0x0d3a4a, 0x10304e]), r),
           clouds: 0.3 + 0.45 * r(), cloudCol: hex(0xf2f4f6), atmo: jit(0x6fa2ff, r, 0.04, 0.1, 0.1), atmoK: 0.55 + 0.25 * r() };
     }
+    case 'moon':      // la Luna: tierras altas claras de anortosita, mares de basalto oscuros, cráteres con rayos (Tycho, Copérnico)
+      return { ...L, c: [hex(0x7f7b76), hex(0x95918a), hex(0x45433f), hex(0xbab5ac)], craters: 0.6, bump: 1.3, maps: 'moon' };
     case 'mars':      // óxido: llanuras ocres, regiones oscuras, casquetes chicos y polvo en el aire
       return { ...L, c: [hex(0xb0613a), hex(0xc9895a), hex(0x5c3424), hex(0xe0b48a)], craters: 0.55, caps: 0.92, bump: 1.05, atmo: hex(0xe0a07a), atmoK: 0.18 };
     case 'rusty':     // desierto frío y oxidado, con casquetes y aire tenue
@@ -261,15 +263,41 @@ float ringDensity(float r){
 }
 `;
 
+// atmósfera de la Tierra: coeficientes por km (Rayleigh, Mie y ozono, que absorbe en el verde y el rojo: hace más
+// profundo el azul sobre la franja anaranjada del limbo) y la profundidad óptica de un punto hasta el tope en la
+// dirección L (6 muestras), en el marco del cuerpo (radio 1)
+const ATMO_GLSL = /* glsl */`
+const vec3 A_BR = vec3(5.8e-3, 13.5e-3, 33.1e-3);
+const float A_BM = 4.0e-3, A_HR = 8.0, A_HM = 1.2;
+const vec3 A_BO = vec3(0.65e-3, 1.881e-3, 0.085e-3);
+float ozoneD(float hk){ return max(0.0, 1.0 - abs(hk - 25.0) / 15.0); }
+vec2 sph(vec3 o, vec3 d, float r){ float b = dot(o, d), c = dot(o, o) - r * r, D = b * b - c; if (D < 0.0) return vec2(1e9, -1e9); D = sqrt(D); return vec2(-b - D, -b + D); }
+vec3 odToTop(vec3 x, vec3 L, float top, float rkm){
+  float dl = max(0.0, sph(x, L, top).y) / 6.0;
+  vec3 od = vec3(0.0);
+  for (int j = 0; j < 6; j++) {
+    float hy = max(0.0, (length(x + L * (float(j) + 0.5) * dl) - 1.0) * rkm);
+    od += vec3(exp(-hy / A_HR), exp(-hy / A_HM), ozoneD(hy)) * dl * rkm;
+  }
+  return od;
+}
+vec3 extinct(vec3 od){ return A_BR * od.x + A_BM * 1.11 * od.y + A_BO * od.z; }
+`;
+
 const VERT = /* glsl */`
 #include <common>
 #include <logdepthbuf_pars_vertex>
 #ifdef USE_LOGARITHMIC_DEPTH_BUFFER
 uniform float logDepthBufFC;
 #endif
-varying vec3 vObj; varying vec3 vNw; varying vec3 vPw; varying float vScale;
+varying vec3 vObj; varying vec3 vNw; varying vec3 vPw; varying float vScale; varying vec3 vEastW; varying vec3 vNorthW;
 void main(){
   vObj = normalize(position);
+  // direcciones este y norte del mapa (longitud = atan(−z, x)) en el mundo: el relieve de los mapas de elevación se
+  // aplica con su pendiente en esa base, sin derivadas de pantalla
+  { float lo = atan(-vObj.z, vObj.x), la = asin(clamp(vObj.y, -1.0, 1.0));
+    vEastW = normalize(mat3(modelMatrix) * vec3(-sin(lo), 0.0, -cos(lo)));
+    vNorthW = normalize(mat3(modelMatrix) * vec3(-sin(la) * cos(lo), cos(la), sin(la) * sin(lo))); }
   vScale = length(modelMatrix[0].xyz);   // radio del cuerpo en unidades de la escena (relieve en unidades reales)
   vNw = normalize(mat3(modelMatrix) * normal);
   vec4 pw = modelMatrix * vec4(position, 1.0); vPw = pw.xyz;
@@ -291,10 +319,11 @@ uniform float uCraters, uCaps, uBands, uContrast, uStorms, uLineae, uSouth, uBum
 uniform vec3 uSun; uniform vec3 uSunCol; uniform vec3 uFillDir; uniform vec3 uFillCol;
 uniform vec3 uAtmo; uniform float uAtmoK;
 uniform float uOcean, uClouds, uGlow; uniform vec3 uOceanCol, uCloudCol, uSunObj;
-uniform float uMaps; uniform sampler2D uDay, uLights, uWater, uClouds2, uTopo;
-varying vec3 vObj; varying vec3 vNw; varying vec3 vPw; varying float vScale;
+uniform float uMaps; uniform sampler2D uDay, uLights, uWater, uClouds2, uTopo; uniform float uRkm, uTop;
+varying vec3 vObj; varying vec3 vNw; varying vec3 vPw; varying float vScale; varying vec3 vEastW; varying vec3 vNorthW;
 ${NOISE}
 ${RING_GLSL}
+${ATMO_GLSL}
 // mapa equirectangular (+Y polo, +X meridiano 0, este hacia −Z: el sentido en que gira el cuerpo). Las derivadas de la
 // longitud se toman de la coordenada que no salta en ±180° (si no, la costura elige el mip más chico: una línea)
 vec2 mapUV(vec3 p){ return vec2(atan(-p.z, p.x) / 6.2831853 + 0.5, 0.5 + asin(clamp(p.y, -1.0, 1.0)) / 3.1415927); }
@@ -331,7 +360,7 @@ void main(){
   vec3 sp = p + vec3(uSeed, uSeed * 1.7, uSeed * 0.3);
   // rendimiento: el lado nocturno sin luz de relleno se ve negro; no hace falta calcular su superficie (más allá de
   // la franja de crepúsculo, que termina en −0,14). Es la mitad del disco en fase 90° y el shader es el más caro.
-  if (dot(normalize(vNw), normalize(uSun)) < -0.2 && uFillCol.r + uFillCol.g + uFillCol.b < 1e-4 && uGlow <= 0.0 && uMaps < 0.5) {
+  if (dot(normalize(vNw), normalize(uSun)) < -0.2 && uFillCol.r + uFillCol.g + uFillCol.b < 1e-4 && uGlow <= 0.0 && (uMaps < 0.5 || uMaps > 1.5)) {
     gl_FragColor = vec4(uC0 * 0.006, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -340,6 +369,7 @@ void main(){
   float lat = asin(clamp(p.y, -1.0, 1.0));
   vec3 col; float h = 0.0; float zone = 0.5;
   float water = 0.0, cloud = 0.0; vec3 emit = vec3(0.0);
+  vec3 mapPert = vec3(0.0); float hHor = 0.0;   // relieve de un mapa de elevación: inclinación de la normal y altura
   if (uKind == 2) {
     // gaseoso: bandas zonales deformadas por turbulencia; los vientos arrastran cada latitud a distinta velocidad
     float lon = atan(p.z, p.x) + uTime * (0.6 * sin(lat * 6.0) + 0.25 * sin(lat * 13.0));
@@ -433,7 +463,31 @@ void main(){
     col *= mix(vec3(1.0), vec3(0.95, 0.985, 1.05), smoothstep(0.15, 0.7, snoise(sp * 3.0 + 5.0) * 0.5) * 0.8);
     col = mix(col, uC3 * 1.08, clamp(rays, 0.0, 1.0) * 0.45);
     col *= 1.0 + fineCol;
-    if (uMaps > 0.5) {
+    if (uMaps > 1.5) {
+      // la Luna: color real (LRO WAC) y elevación real (LOLA, de −9 a +11 km). De cerca, donde el mapa (≈ 2,7 km por
+      // píxel en color, 7,6 km en elevación) se vería blando, el relieve suma los cráteres chicos procedurales y el color
+      // un grano fino: el regolito tiene cráteres a todas las escalas
+      vec2 uv = mapUV(p);
+      float wM = 1.0 - smoothstep(0.0006, 0.002, length(fwidth(p)));
+      float hProc = h;
+      // el mapa está normalizado para verse: el regolito real refleja ≈ 12 % (tierras altas ≈ 15 %, mares ≈ 7 %)
+      col = mapTexHQ(uDay, uv, wM).rgb * 0.62;
+      if (wM > 0.01) col *= mix(1.0, 0.86 + 0.28 * (fbm(p * 900.0, 4) * 0.5 + 0.5), wM);
+      // la elevación tiene menos píxeles (1440 × 720): se agranda antes que el color y pasa a cúbica antes (reducida, la
+      // cúbica sin mipmaps produce aliasing: escalones en el terminador)
+      float wT = 1.0 - smoothstep(0.0025, 0.006, length(fwidth(p)));
+      float topoKm = mapTexHQ(uTopo, uv, wT).r * 20.0 - 9.0;
+      // pendiente por diferencias centrales en el mapa (un píxel a cada lado): normal suave en cada píxel de pantalla.
+      // Con las derivadas de pantalla (constantes en bloques de 2 × 2) la luz rasante mostraba escalones
+      { const float EU = 1.0 / 1440.0, EV = 1.0 / 720.0;
+        float hE = mapTexHQ(uTopo, uv + vec2(EU, 0.0), wT).r, hW = mapTexHQ(uTopo, uv - vec2(EU, 0.0), wT).r;
+        float hN = mapTexHQ(uTopo, uv + vec2(0.0, EV), wT).r, hS = mapTexHQ(uTopo, uv - vec2(0.0, EV), wT).r;
+        float gE = (hE - hW) * 20.0 / uRkm / (4.0 * 3.14159265 * EU * max(0.05, cos(lat)));
+        float gN = (hN - hS) * 20.0 / uRkm / (2.0 * 3.14159265 * EV);
+        mapPert = -(gE * normalize(vEastW) + gN * normalize(vNorthW)) * uBump; }
+      hHor = topoKm / uRkm;
+      h = hProc * 0.35 * wM;   // sólo el detalle procedural va por derivadas de pantalla (de cerca)
+    } else if (uMaps > 0.5) {
       // mapas reales: color del día, máscara de agua y luces nocturnas; el relieve fino sólo en tierra
       vec2 uv = mapUV(p);
       // cerca (un píxel de pantalla más chico que uno del mapa): interpolación cúbica y detalle fino sobre el color
@@ -485,7 +539,7 @@ void main(){
       col = mix(col, vec3(0.86, 0.87, 0.88), cap * 0.8);
       water *= 1.0 - cap;
     }
-    if (uMaps > 0.5) {
+    if (uMaps > 0.5 && uMaps < 1.5) {
       // nubes reales (mapa de la NASA), con una deriva lenta hacia el este; de cerca, donde el mapa (≈ 10 km por
       // píxel) se vería blando, se les suma textura fina: cúmulos y bordes deshilachados
       // el mapa trae un velo tenue en casi todo el globo: se recorta abajo para que el aire limpio se vea limpio
@@ -506,14 +560,13 @@ void main(){
       // bordes deshilachados y espesor variable: velos finos además de las masas densas
       float wisp = fbm(cp * 4.0 + wv * 3.0, 4);
       // con mapas reales (la Tierra) bordes más suaves y más velos: las masas blancas recortadas parecían algodón
-      float c0 = 0.36 - uClouds * 0.5 - 0.05 * uMaps, c1 = 0.75 - uClouds * 0.5 + 0.14 * uMaps;
-      cloud = smoothstep(c0, c1, cn + wisp * 0.25) * (0.55 + 0.45 * smoothstep(-0.2, 0.4, wisp)) * (1.0 - 0.15 * uMaps);
+      cloud = smoothstep(0.36 - uClouds * 0.5, 0.75 - uClouds * 0.5, cn + wisp * 0.25) * (0.55 + 0.45 * smoothstep(-0.2, 0.4, wisp));
       col = mix(col, uCloudCol, cloud * 0.9);
       h *= 1.0 - cloud;
       emit *= 1.0 - 0.75 * cloud;   // las nubes tapan las luces (las difunden: queda un resplandor)
     }
   }
-  vec3 ng = normalize(vNw), n = ng;
+  vec3 ng = normalize(vNw), n = normalize(ng + mapPert);
   if (uBump > 0.0) n = bumpNormal(n, h * vScale, uBump);   // pendientes reales: altura en unidades de la escena
   vec3 L = normalize(uSun), V = normalize(cameraPosition - vPw);
   float ndl = dot(n, L), ndv = max(0.0, dot(ng, V));
@@ -535,7 +588,7 @@ void main(){
     // autosombra del globo: pasado el terminador el terreno queda detrás del horizonte aunque la pendiente local mire al
     // sol. Sólo lo alto (bordes de cráteres grandes, picos) alcanza a tomar luz, tanto más allá cuanto más se eleva
     // (≈ √(2h) rad). Antes cada microcráter del lado nocturno brillaba: una franja de puntos sueltos junto a la sombra.
-    float horizon = smoothstep(-0.035, 0.03, dot(ng, L) + max(h, 0.0) * 8.0);
+    float horizon = smoothstep(-0.035, 0.03, dot(ng, L) + max(max(h, hHor), 0.0) * 8.0);
     diff *= horizon; extra *= horizon;
     if (water > 0.0) {
       // el mar: reflejo especular del sol (un punto nítido y un halo por el oleaje), tapado por las nubes
@@ -546,7 +599,7 @@ void main(){
     }
   }
   vec3 light = uSunCol * diff;
-  if (uMaps > 0.5) {
+  if (uMaps > 0.5 && uMaps < 1.5) {
     // sombra de las nubes: la capa está a ≈ 10 km; se mira el mapa en el punto donde el rayo al sol la cruza
     // (desplazado hacia el sol, más cuanto más rasante es la luz); las nubes mismas no se sombrean
     vec3 Lo = normalize(uSunObj);
@@ -554,8 +607,13 @@ void main(){
     float cs = smoothstep(0.04, 0.85, mapTex(uClouds2, mapUV(ps) + vec2(uTime * 0.05, 0.0)).r);
     float sh = 1.0 - 0.6 * cs * (1.0 - cloud);
     light *= sh; extra *= sh * sh;
+    // la luz del sol llega después de atravesar el aire: cerca del terminador el camino es de cientos de km y llega
+    // anaranjada o roja. Relativa al sol cenital (el mapa ya es la reflectancia vista desde arriba): al mediodía no cambia
+    vec3 x0 = p * (1.0 + 0.5 / uRkm);
+    vec3 tr = exp(-(extinct(odToTop(x0, Lo, uTop, uRkm)) - extinct(odToTop(x0, p, uTop, uRkm))));
+    light *= tr; extra *= tr;
   }
-  if (uAtmoK > 0.0) {
+  if (uAtmoK > 0.0 && uMaps < 0.5) {
     // atmósfera: la luz rasante del terminador llega enrojecida y más allá queda una franja de crepúsculo
     float s = dot(ng, L);
     light *= mix(vec3(1.0), vec3(1.0, 0.72, 0.5), (1.0 - smoothstep(0.0, 0.25, s)) * min(1.0, uAtmoK) * 0.6);
@@ -567,7 +625,7 @@ void main(){
     if (abs(Lo.y) > 1e-4) { float tt = -p.y / Lo.y; if (tt > 0.0) { vec3 q = p + tt * Lo; light *= 1.0 - ringDensity(length(q.xz)) * 0.9; extra *= 1.0 - ringDensity(length(q.xz)); } }
   }
   light += uFillCol * max(0.0, dot(ng, normalize(uFillDir))) + vec3(0.006);
-  if (uMaps > 0.5) emit *= smoothstep(0.08, -0.12, dot(ng, L));   // las luces se ven de noche (de día, el sol las tapa)
+  if (uMaps > 0.5 && uMaps < 1.5) emit *= smoothstep(0.08, -0.12, dot(ng, L));   // las luces se ven de noche (de día, el sol las tapa)
   gl_FragColor = vec4(col * light + extra + emit, 1.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -604,7 +662,7 @@ const ATMO_SCAT_FRAG = /* glsl */`
 #include <logdepthbuf_pars_fragment>
 uniform vec3 uCamObj, uSunObj, uSunI; uniform float uRkm, uTop;
 varying vec3 vObj; varying vec3 vNw; varying vec3 vPw; varying float vScale;
-vec2 sph(vec3 o, vec3 d, float r){ float b = dot(o, d), c = dot(o, o) - r * r, D = b * b - c; if (D < 0.0) return vec2(1e9, -1e9); D = sqrt(D); return vec2(-b - D, -b + D); }
+${ATMO_GLSL}
 void main(){
   #include <logdepthbuf_fragment>
   vec3 o = uCamObj, d = normalize(vObj * uTop - o);
@@ -614,30 +672,23 @@ void main(){
   float t0 = max(ta.x, 0.0), t1 = ta.y;
   if (tp.x < tp.y && tp.x > 0.0) t1 = min(t1, tp.x);
   vec3 L = normalize(uSunObj);
-  const vec3 bR = vec3(5.8e-3, 13.5e-3, 33.1e-3);
-  const float bM = 21e-3, HR = 8.0, HM = 1.2;
   float ds = (t1 - t0) / 16.0;
-  float odR = 0.0, odM = 0.0; vec3 sR = vec3(0.0), sM = vec3(0.0);
+  vec3 od = vec3(0.0), sR = vec3(0.0), sM = vec3(0.0);
   for (int i = 0; i < 16; i++) {
     vec3 x = o + d * (t0 + (float(i) + 0.5) * ds);
     float hk = max(0.0, (length(x) - 1.0) * uRkm);
-    float dR = exp(-hk / HR) * ds * uRkm, dM = exp(-hk / HM) * ds * uRkm;
-    odR += dR; odM += dM;
+    float dR = exp(-hk / A_HR) * ds * uRkm, dM = exp(-hk / A_HM) * ds * uRkm;
+    od += vec3(dR, dM, ozoneD(hk) * ds * uRkm);
     vec2 tpl = sph(x, L, 1.0);
     if (tpl.x < tpl.y && tpl.y > 0.0) continue;   // la muestra está en la sombra del planeta
-    float dl = sph(x, L, uTop).y / 4.0, lR = 0.0, lM = 0.0;
-    for (int j = 0; j < 4; j++) {
-      float hy = max(0.0, (length(x + L * (float(j) + 0.5) * dl) - 1.0) * uRkm);
-      lR += exp(-hy / HR) * dl * uRkm; lM += exp(-hy / HM) * dl * uRkm;
-    }
-    vec3 att = exp(-(bR * (odR + lR) + bM * 1.1 * (odM + lM)));
+    vec3 att = exp(-extinct(od + odToTop(x, L, uTop, uRkm)));
     sR += att * dR; sM += att * dM;
   }
-  float mu = dot(d, L), g = 0.76;
+  float mu = dot(d, L), g = 0.8;
   float phR = 0.0597 * (1.0 + mu * mu);
   float phM = 0.1194 * ((1.0 - g * g) * (1.0 + mu * mu)) / ((2.0 + g * g) * pow(1.0 + g * g - 2.0 * g * mu, 1.5));
-  vec3 col = uSunI * (sR * bR * phR + sM * bM * phM);
-  vec3 T = exp(-(bR * odR + bM * 1.1 * odM));
+  vec3 col = uSunI * (sR * A_BR * phR + sM * A_BM * phM);
+  vec3 T = exp(-extinct(od));
   float a = clamp(1.0 - dot(T, vec3(0.3333)), 0.0, 1.0);
   gl_FragColor = vec4(col, a);   // mezcla: color propio + lo de atrás × (1 − a), la extinción del aire
   #include <tonemapping_fragment>
@@ -720,7 +771,7 @@ function mapTexture(file: string, srgb: boolean): THREE.Texture {
 
 export function buildPlanet(b: BodyDef): PlanetVisual {
   const L = lookFor(b);
-  const earth = L.maps === 'earth';
+  const earth = L.maps === 'earth', moon = L.maps === 'moon';
   const uniforms = {
     uKind: { value: L.kind }, uC0: { value: new THREE.Vector3(...L.c[0]) }, uC1: { value: new THREE.Vector3(...L.c[1]) }, uC2: { value: new THREE.Vector3(...L.c[2]) }, uC3: { value: new THREE.Vector3(...L.c[3]) },
     uCraters: { value: L.craters }, uCaps: { value: L.caps }, uBands: { value: L.bands }, uContrast: { value: L.contrast }, uStorms: { value: L.storms },
@@ -729,9 +780,10 @@ export function buildPlanet(b: BodyDef): PlanetVisual {
     uAtmo: { value: new THREE.Vector3(...(L.atmo ?? [0, 0, 0])) }, uAtmoK: { value: L.atmo ? L.atmoK : 0 },
     uOcean: { value: L.ocean }, uOceanCol: { value: new THREE.Vector3(...L.oceanCol) }, uClouds: { value: L.clouds }, uCloudCol: { value: new THREE.Vector3(...L.cloudCol) },
     uGrs: { value: L.grs ? 1 : 0 }, uGlow: { value: L.glow }, uSunObj: { value: new THREE.Vector3(1, 0, 0) },
-    uMaps: { value: earth ? 1 : 0 }, uDay: { value: earth ? mapTexture('earth-blue-marble.jpg', true) : BLANK },
+    uMaps: { value: earth ? 1 : moon ? 2 : 0 }, uDay: { value: earth ? mapTexture('earth-blue-marble.jpg', true) : moon ? mapTexture('moon-color.jpg', true) : BLANK },
     uLights: { value: earth ? mapTexture('earth-lights.jpg', false) : BLANK }, uWater: { value: earth ? mapTexture('earth-water.png', false) : BLANK },
-    uClouds2: { value: earth ? mapTexture('earth-clouds.jpg', false) : BLANK }, uTopo: { value: earth ? mapTexture('earth-topology.png', false) : BLANK },
+    uClouds2: { value: earth ? mapTexture('earth-clouds.jpg', false) : BLANK }, uTopo: { value: earth ? mapTexture('earth-topology.png', false) : moon ? mapTexture('moon-elevation.png', false) : BLANK },
+    uRkm: { value: b.radius / 1e3 }, uTop: { value: 1 + 100e3 / b.radius },
     uRingIn: { value: L.rings?.inner ?? 0 }, uRingOut: { value: L.rings?.outer ?? 0 }, uRingK: { value: L.rings?.k ?? 0 }, uRingStyle: { value: L.rings?.style ?? 0 },
   };
   const mat = new THREE.ShaderMaterial({ uniforms, vertexShader: VERT, fragmentShader: FRAG });

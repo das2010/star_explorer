@@ -44,7 +44,10 @@ test('Sistemas generados: deterministas por estrella; el Sol con sus planetas re
   assert.deepEqual(a.bodies.map(x => [x.id, x.mass]), b.bodies.map(x => [x.id, x.mass]));
   assert.equal(a.bodies[0].kind, 'star');
   const sol = systemFromCatalog(catalog.stars.find(s => s.id === 'sol')!);
-  assert.deepEqual(sol.bodies.slice(1).map(x => x.name), ['Mercurio', 'Venus', 'Tierra', 'Marte', 'Júpiter', 'Saturno', 'Urano', 'Neptuno']);
+  assert.deepEqual(sol.bodies.filter(x => x.kind === 'planet').map(x => x.name), ['Mercurio', 'Venus', 'Tierra', 'Marte', 'Júpiter', 'Saturno', 'Urano', 'Neptuno']);
+  const luna = sol.bodies.find(x => x.id === 'luna')!;
+  assert.equal(luna.parent, sol.bodies.find(x => x.name === 'Tierra')!.id);
+  assert.equal(sol.bodies.find(x => x.id === 'selene')!.parent, 'luna');
 });
 
 test('Viaje: con confirmación, la IA prepara el salto y no forma el campo hasta que el piloto confirma; guardar y cargar conserva el sistema generado', () => {
@@ -90,7 +93,8 @@ test('Aspecto: cada planeta generado tiene clase visual, temperatura y semilla d
     assert.deepEqual(x.look, y.look);
   }
   const sol = systemFromCatalog(catalog.stars.find(s => s.id === 'sol')!);
-  assert.deepEqual(sol.bodies.slice(1).map(p => p.look!.type), ['mercury', 'venus', 'earth', 'mars', 'jupiter', 'saturn', 'uranus', 'neptune']);
+  assert.deepEqual(sol.bodies.filter(p => p.kind === 'planet').map(p => p.look!.type), ['mercury', 'venus', 'earth', 'mars', 'jupiter', 'saturn', 'uranus', 'neptune']);
+  assert.equal(sol.bodies.find(p => p.id === 'luna')!.look!.type, 'moon');
   assert.ok(sol.bodies.find(p => p.name === 'Saturno')!.surface.rings && sol.bodies.find(p => p.name === 'Urano')!.surface.rings);
   const earth = sol.bodies.find(p => p.name === 'Tierra')!;
   assert.ok(Math.abs(earth.look!.teq! - 255) < 3, `Tierra: ${earth.look!.teq} K`);
@@ -118,4 +122,26 @@ test('Viaje a la Tierra desde HR 7703: otro nivel de energía, la IA lleva la ve
   const s2 = new Simulation(catalog, 5);
   engageVoyage(s2, 'sol');
   assert.ok(!s2.ai.voyage?.carry);
+});
+
+test('Partida desde Selene (órbita lunar): acoplada al puerto, balizas propias, guardar y cargar conserva la estación de partida', () => {
+  const sim = new Simulation(catalog, 7, 'selene');
+  assert.equal(sim.homeId, 'selene');
+  assert.equal(sim.ship.systemId, 'sol');
+  assert.equal(sim.ship.docked, 'selene');
+  assert.ok(len(sub(sim.shipNose(), sim.portPos(0))) < 1, 'la nariz en el plano de acople');
+  const sys = sim.u.sys('sol');
+  assert.ok(Math.abs(len(sub(sys.stateOf('selene', 0).r, sys.stateOf('luna', 0).r)) - 5_000e3) < 50e3, 'Selene a ≈ 5 000 km del centro de la Luna');
+  for (let i = 0; i < 100; i++) sim.advance(0.1);
+  assert.equal(sim.ship.docked, 'selene', 'sigue acoplada');
+  sim.ship.radDeployed = true; sim.undock();
+  for (let i = 0; i < 300; i++) sim.advance(0.1);
+  assert.ok(len(sub(sim.shipNose(), sim.portPos(sim.t, 'selene'))) > 5, 'se separa con los resortes');
+  sim.navFix();
+  assert.match(sim.log.at(-1)!.text, /balizas de Selene/);
+  const re = Simulation.load(sim.save(), catalog);
+  assert.equal(re.homeId, 'selene');
+  assert.ok(re.kb.tracks.has('luna') && re.kb.tracks.has('selene'));
+  // la partida por omisión sigue siendo Umbral
+  assert.equal(new Simulation(catalog, 7).homeId, 'umbral');
 });

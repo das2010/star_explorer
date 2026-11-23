@@ -23,6 +23,7 @@ export function displayName(raw: string): string {
   return raw.split(/(\s+)/).map(w => (/^[A-ZÁÉÍÓÚÑ']{3,}$/.test(w) && !keep.test(w) ? w[0] + w.slice(1).toLowerCase() : w)).join('');
 }
 
+const M_MOON = 7.342e22;
 const el = (a: number, e: number, i: number, raan: number, argp: number, M0: number, Mparent: number, m: number) =>
   ({ a, e, i: i * DEG, raan: raan * DEG, argp: argp * DEG, M0: M0 * DEG, epoch: 0, mu: G * (Mparent + m) });
 
@@ -95,6 +96,15 @@ export function systemFromCatalog(st: CatalogStar): SystemDef {
       if (look === 'saturn') bd.surface.rings = { inner: 1.239 * bd.radius, outer: 2.27 * bd.radius, opticalDepth: 1, style: 'saturn' };
       if (look === 'uranus') bd.surface.rings = { inner: 1.64 * bd.radius, outer: 2.01 * bd.radius, opticalDepth: 0.4, style: 'uranus' };
     });
+    // la Luna (datos reales) y la Estación Selene en órbita lunar (escenario)
+    const earth = bodies.find(b => b.name === 'Tierra')!;
+    bodies.push({ id: 'luna', name: 'Luna', kind: 'moon', parent: earth.id, mass: M_MOON, radius: 1_737.4e3, provenance: 'catalogo',
+      elements: el(384_400e3, 0.0549, 5.145, 125, 318, 135, earth.mass, M_MOON),
+      surface: { albedo: 0.12, emissivity: 0.95, composition: ['regolito', 'basalto (mares)', 'anortosita (tierras altas)'], tidallyLocked: true },
+      look: { type: 'moon', teq: 270, seed: 3474 } });
+    bodies.push({ id: 'selene', name: 'Estación Selene', kind: 'station', parent: 'luna', mass: 2.6e7, radius: 160, provenance: 'escenario',
+      elements: el(5_000e3, 0.0008, 12, 40, 0, 0, M_MOON, 2.6e7),
+      surface: { albedo: 0.5, emissivity: 0.8, composition: ['aluminio', 'paneles'], crossSection: 26_000 } });
   } else {
     const named = st.pl ?? [];
     const evolved = sp.cls === 'wd' || sp.cls === 'giant' || sp.cls === 'bd';

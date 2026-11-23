@@ -95,7 +95,7 @@ export class Cockpit {
       case 'model': return { id: 'sci', where: 'console', text: 'Encontrar a Cierzo · consola CIENCIA [3]' };
       case 'investigate': return { id: 'sci', where: 'console', text: 'Investigar Ámbar · consola CIENCIA [3]' };
       case 'trouble': return { id: 'sys', where: 'console', text: 'Revisar averías y márgenes · SISTEMAS [2]' };
-      case 'return': return { id: 'nav', where: 'console', text: 'Regresar a Umbral · NAV [1] → PLIEGUE' };
+      case 'return': return { id: 'nav', where: 'console', text: `Regresar a ${sim.home.short} · NAV [1] → ${sim.homeId === 'umbral' ? 'PLIEGUE' : 'CARTA'}` };
     }
     return null;
   }

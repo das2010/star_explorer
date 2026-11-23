@@ -156,7 +156,7 @@ export function addCatalogPriors(kb: KnowledgeBase, u: Universe, sid: string, t:
  */
 export function addSolEphemerides(kb: KnowledgeBase, u: Universe, t: number) {
   const sid = u.ensureCatalogSystem('sol');
-  if (!sid || kb.tracks.has('sol-d')) return;
+  if (!sid || (kb.tracks.has('sol-d') && kb.tracks.has('selene'))) return;
   const sys = u.sys(sid);
   kb.starMass.set(sid, { v: sys.star.mass, s: sys.star.mass * 1e-6 });
   kb.planeNormal.set(sid, qRotate(sys.def.plane, v3(0, 0, 1)));
@@ -165,7 +165,7 @@ export function addSolEphemerides(kb: KnowledgeBase, u: Universe, t: number) {
     st.status = 'observado'; st.radius = { v: sys.star.radius, s: sys.star.radius * 1e-4 };
   }
   for (const b of sys.order) {
-    if (b.kind === 'star' || !b.elements || !b.parent) continue;
+    if (b.kind === 'star' || !b.elements || !b.parent || kb.tracks.has(b.id)) continue;
     const tr = kb.addTrack({ id: b.id, name: b.name, kind: b.kind, parent: b.parent, systemId: sid, provenance: 'Efemérides del sistema solar' });
     const s0 = stateAt(b.elements, t);
     kb.initOrbit(b.id, { r: qRotate(sys.def.plane, s0.r), v: qRotate(sys.def.plane, s0.v) }, t, 200, 0.001);

@@ -2,6 +2,7 @@
 import type { Simulation } from '../sim/simulation.ts';
 import { WARP } from '../ship/config.ts';
 import { len, sub } from '../core/vec3.ts';
+import { sysIdForStar } from '../universe/procedural.ts';
 
 export interface MissionStep {
   id: string; title: string; brief: string; hint: string;
@@ -65,6 +66,32 @@ export const STEPS: MissionStep[] = [
 
 export const newMission = (): MissionState => ({ idx: 0, done: {}, finished: false, optional: {} });
 
+/**
+ * Texto del paso según la estación de partida. El guion está escrito para Umbral; desde Selene (Luna, Sistema Solar)
+ * cambian la estación, la zona de marea, la distancia a GJ 784 (≈ 20 ly, con escalas) y el regreso.
+ */
+export function stepText(step: MissionStep, sim: Simulation): { brief: string; hint: string } {
+  const h = sim.home;
+  if (h.id === 'umbral') return { brief: step.brief, hint: step.hint };
+  const km = (v: number) => v.toLocaleString('es-AR');
+  switch (step.id) {
+    case 'prep': return { brief: step.brief.replace('Umbral', h.short), hint: step.hint };
+    case 'tidal': return {
+      brief: `El campo de pliegue no se forma donde el gradiente de marea supera 10⁻⁹ s⁻² (≈ ${km(h.tidalKm)} km de ${h.parentName}). Desde ${h.short} (${km(h.orbitKm)} km del centro) hay que subir.`,
+      hint: 'NAV → Maniobra: un encendido prógrado de ≈ 1 km/s eleva el apoastro por encima de ≈ 50 000 km. O CARTA → «Navegar con la IA»: el piloto IA sale de la marea, carga y salta solo.',
+    };
+    case 'plan': return {
+      brief: 'GJ 784 está a unos 20 años luz del Sol: más que el alcance de un salto. La CARTA arma la ruta con escalas; todo lo que sabemos del destino es luz vieja, un catálogo y el último mensaje de la Petrel.',
+      hint: 'CARTA: buscá GJ 784 y «Navegar con la IA» (o PLIEGUE tramo por tramo). Revisá energía, calor y dispersión de cada salto.',
+    };
+    case 'return': return {
+      brief: `Para volver al puerto de ${h.short} hay que cruzar otra vez los ~20 ly. ${h.parentName[0].toUpperCase() + h.parentName.slice(1)} está en otro nivel de energía que GJ 784: el último salto no puede salir dentro de su esfera.`,
+      hint: `CARTA → Sol, y en «Al llegar» elegí ${h.name}: la IA lleva la velocidad orbital, espera la alineación en la última escala y se acerca con el motor. Al final, acople al puerto cenital.`,
+    };
+  }
+  return { brief: step.brief, hint: step.hint };
+}
+
 export function updateMission(m: MissionState, sim: Simulation) {
   if (m.finished) return;
   const s = sim.ship;
@@ -76,15 +103,19 @@ export function updateMission(m: MissionState, sim: Simulation) {
   if (s.accChargeSet > 0) mark('acc');
   if (sim.kb.ship.fixTime > 0 || sim.flags.homeFix) mark('fix');
   if (!s.docked && t > 0) mark('undock');
-  if (!s.docked && s.systemId === 'hr7703' && len(sub(s.r, sim.portPos(t))) > 200) mark('clear');
+  if (!s.docked && s.systemId === sim.home.systemId && len(sub(s.r, sim.portPos(t, sim.homeId))) > 200) mark('clear');
   if (sim.petrelRecovered && m.optional.petrel === undefined) { m.optional.petrel = t; sim.say('mision', 'Objetivo opcional cumplido: la Petrel fue recuperada.'); }
 
   const step = STEPS[m.idx];
   let complete = false;
   switch (step.id) {
     case 'prep': complete = ['rad', 'reactor', 'acc', 'fix', 'undock', 'clear'].every(k => m.done[k] !== undefined); break;
-    case 'tidal': complete = s.systemId === 'hr7703' && !s.docked && sim.u.tau('hr7703', s.r, t) < WARP.tauMax; break;
-    case 'plan': complete = !!sim.warp.plan && sim.warp.plan.destSystem === 'gj784'; break;
+    case 'tidal': complete = s.systemId === sim.home.systemId && !s.docked && sim.u.tau(s.systemId, s.r, t) < WARP.tauMax; break;
+    case 'plan': {
+      const vr = sim.ai.voyage?.route;
+      complete = (!!sim.warp.plan && sim.warp.plan.destSystem === 'gj784') || (!!sim.ai.active && !!vr?.length && sysIdForStar(vr[vr.length - 1]) === 'gj784');
+      break;
+    }
     case 'transit': complete = s.systemId === 'gj784'; break;
     case 'model': {
       const p = sim.kb.predict('cierzo', t);
@@ -108,14 +139,14 @@ export function updateMission(m: MissionState, sim: Simulation) {
       complete = !leaking && !hot && s.accumulator >= WARP.formationEnergy * 0.9;
       break;
     }
-    case 'return': complete = s.systemId === 'hr7703' && s.docked === 'umbral'; break;
+    case 'return': complete = s.systemId === sim.home.systemId && s.docked === sim.homeId; break;
   }
   if (complete) {
     mark(step.id);
     sim.say('mision', `Completado: ${step.title}.`);
     if (m.idx < STEPS.length - 1) {
       m.idx++;
-      sim.say('mision', `${STEPS[m.idx].title}. ${STEPS[m.idx].brief}`);
+      sim.say('mision', `${STEPS[m.idx].title}. ${stepText(STEPS[m.idx], sim).brief}`);
     } else {
       m.finished = true;
       sim.say('mision', 'Expedición Golondrina completada. Informe disponible en la pestaña MISIÓN.');

@@ -681,10 +681,92 @@ export function buildShipExterior(): ShipExterior {
     coil.rotation.x = a; add(coil, ringGroup);
   }
   // costura emisiva interior (resplandor del campo)
-  const seamMat = new THREE.MeshBasicMaterial({ color: 0x9a7cff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+  const seamMat = new THREE.MeshBasicMaterial({ color: 0x5a46b0, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
   const seam = new THREE.Mesh(new THREE.TorusGeometry(5.16, 0.06, 8, 128), seamMat); seam.rotation.y = Math.PI / 2; add(seam, ringGroup);
-  const halo = new THREE.Mesh(new THREE.TorusGeometry(5.6, 0.9, 12, 96), new THREE.MeshBasicMaterial({ color: 0x7a5cff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
-  halo.rotation.y = Math.PI / 2; ringGroup.add(halo);
+  // halo del campo: partículas en la GPU (sin una malla que se vea como un tubo). Cada una es un cuadro orientado en
+  // pantalla según su movimiento: una estela corta (desenfoque de movimiento de un obturador de ≈ 1/20 s), con la
+  // energía repartida a lo largo, así una chispa rápida se ve como un trazo y no como un punto. Las que miden menos de
+  // un píxel no se agrandan: conservan su energía bajando el brillo (si no, titilan como purpurina). Dos poblaciones:
+  //  · chispas: plasma atrapado por el campo que gira en espiral alrededor del tubo a 3–12 m/s y deriva a lo largo del
+  //    anillo, más denso junto a cada bobina; tamaños en ley de potencia (muchas diminutas, pocas grandes); nacen
+  //    calientes (blanco azulado) y se apagan enfriándose hacia el violeta en 1–3 s
+  //  · bruma: gas ionizado más afuera, tenue y grande, que se expande y se disuelve en 3–7 s
+  // con pulsos que recorren el anillo, así el brillo nunca es parejo
+  let haloMesh: THREE.Object3D | null = null;   // animada en la GPU: no entra en la fusión de geometría estática
+  const haloMat = (() => {
+    const N = 7000, aSeed = new Float32Array(N * 4), aKind = new Float32Array(N);
+    const hr = rng(311);
+    for (let i = 0; i < N; i++) { aSeed[i * 4] = hr(); aSeed[i * 4 + 1] = hr(); aSeed[i * 4 + 2] = hr(); aSeed[i * 4 + 3] = hr(); aKind[i] = i < N * 0.78 ? 0 : 1; }
+    const g = new THREE.InstancedBufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0]), 3));
+    g.setIndex([0, 1, 2, 0, 2, 3]);
+    g.setAttribute('aSeed', new THREE.InstancedBufferAttribute(aSeed, 4));
+    g.setAttribute('aKind', new THREE.InstancedBufferAttribute(aKind, 1));
+    g.instanceCount = N;
+    const mat = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      uniforms: { uK: { value: 0 }, uTime: { value: 0 }, uVP: { value: new THREE.Vector2(400, 400) } },
+      vertexShader: `uniform float uK, uTime; uniform vec2 uVP; attribute vec4 aSeed; attribute float aKind;
+        varying vec2 vQ; varying float vLen; varying float vA; varying float vHot;
+        float h1(float n){ return fract(sin(n * 127.1) * 43758.5453); }
+        // posición en el marco del anillo (eje X, radio mayor 5,6 m) a la hora t, para una vida dada
+        vec3 at(float t, float spark, float s0, float s1, float s2, float life){
+          float A = s0 * 6.2832;
+          if (spark > 0.5 && s2 < 0.55) A = (floor(s0 * 24.0) + 0.5 + (s1 - 0.5) * 0.3) / 24.0 * 6.2832;
+          A += (spark > 0.5 ? (0.05 + 0.12 * aSeed.w) : 0.012) * t * (aSeed.z < 0.5 ? 1.0 : -1.0);
+          float B = s1 * 6.2832 + (spark > 0.5 ? (4.0 + 8.0 * aSeed.z) * (aSeed.w < 0.5 ? 1.0 : -1.0) : 0.15) * t;
+          float rr = spark > 0.5 ? mix(0.48, 1.2, s2 * s2) * (1.0 + 0.04 * sin(B * 3.0)) : mix(0.9, 2.2, s2) * (1.0 + 0.55 * life);
+          vec3 radial = vec3(0.0, cos(A), sin(A));
+          return radial * 5.6 + radial * cos(B) * rr + vec3(sin(B) * rr, 0.0, 0.0);
+        }
+        void main(){
+          float spark = 1.0 - aKind;
+          float lifeT = mix(mix(1.0, 3.0, aSeed.y), mix(3.0, 7.0, aSeed.y), aKind);
+          float cyc = uTime / lifeT + aSeed.x * 17.0;
+          float id = floor(cyc), life = fract(cyc);
+          float s0 = h1(id + aSeed.z * 91.7), s1 = h1(id * 1.7 + aSeed.w * 53.1), s2 = h1(id * 2.3 + aSeed.x * 37.9);
+          vec3 p1 = at(uTime, spark, s0, s1, s2, life), p0 = at(uTime - 0.05, spark, s0, s1, s2, life);
+          float pulse = 0.5 + 0.5 * sin(s0 * 18.85 - uTime * 1.7 + sin(s0 * 44.0 + uTime * 0.6) * 0.8);
+          float env = spark > 0.5 ? smoothstep(0.0, 0.08, life) * pow(1.0 - life, 1.6) : sin(3.14159 * life) * sin(3.14159 * life);
+          // tamaño en ley de potencia: muchas diminutas, pocas grandes
+          float sz = spark > 0.5 ? 0.03 * pow(1.0 / (1.0 - 0.97 * aSeed.y), 0.75) : mix(0.8, 1.8, aSeed.y) * (0.7 + 0.6 * life);
+          vA = uK * env * (0.35 + 0.65 * pulse) * (spark > 0.5 ? 5.5 : 0.3);
+          vHot = spark * (1.0 - life) * (1.0 - smoothstep(0.5, 1.1, length(p1 - normalize(vec3(0.0, p1.yz)) * 5.6)));
+          vec4 c1 = projectionMatrix * modelViewMatrix * vec4(p1, 1.0), c0 = projectionMatrix * modelViewMatrix * vec4(p0, 1.0);
+          if (vA < 0.002 || c1.w <= 0.05 || c0.w <= 0.05) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vQ = vec2(0.0); vLen = 0.0; return; }
+          vec2 s1p = c1.xy / c1.w * uVP, s0p = c0.xy / c0.w * uVP;
+          vec2 d = s1p - s0p; float L = length(d);
+          vec2 dir = L > 1e-3 ? d / L : vec2(1.0, 0.0), nr = vec2(-dir.y, dir.x);
+          float wpx = sz * projectionMatrix[1][1] * uVP.y / c1.w;
+          float w = max(wpx, 0.75);
+          vA *= min(1.0, wpx / w) * min(1.0, wpx / w);        // menos de un píxel: misma energía, menos brillo
+          vA /= 1.0 + 0.5 * L / w;                             // la energía se reparte a lo largo de la estela
+          vLen = 0.5 * L / w;
+          float hl = vLen + 1.6;
+          vec2 sp = 0.5 * (s0p + s1p) + dir * position.x * hl * w + nr * position.y * 1.6 * w;
+          vQ = vec2(position.x * hl, position.y * 1.6);
+          gl_Position = vec4(sp / uVP * c1.w, c1.z, c1.w);
+        }`,
+      fragmentShader: `varying vec2 vQ; varying float vLen; varying float vA; varying float vHot;
+        void main(){
+          // distancia al segmento de la estela, en anchos; la cabeza (adelante) más brillante que la cola
+          float dx = max(0.0, abs(vQ.x) - vLen), d2 = dx * dx + vQ.y * vQ.y;
+          float core = exp(-d2 * 2.2), tail = exp(-d2 * 0.6) * 0.18;
+          float head = vLen > 0.01 ? mix(0.35, 1.0, smoothstep(-vLen, vLen, vQ.x)) : 1.0;
+          float a = vA * (core + tail) * head;
+          if (a < 0.0015) discard;
+          // nacen calientes (blanco azulado) y se enfrían hacia el violeta; la bruma, azul violácea tenue
+          vec3 col = mix(vec3(0.36, 0.34, 1.0), vec3(0.82, 0.88, 1.0), clamp(vHot * core * 1.4, 0.0, 1.0));
+          gl_FragColor = vec4(col * a, a);
+        }`,
+    });
+    const pts = new THREE.Mesh(g, mat);
+    pts.frustumCulled = false;
+    const vb = new THREE.Vector2();
+    pts.onBeforeRender = (rnd) => { rnd.getDrawingBufferSize(vb); mat.uniforms.uVP.value.set(vb.x * 0.5, vb.y * 0.5); };
+    ringGroup.add(pts); haloMesh = pts;
+    return mat;
+  })();
   // brazos: ver la pasada de anclaje al final (entran en el casco con placa y collar)
 
   // ── tanque de LH₂ (30 t ≈ 424 m³) con aislamiento multicapa y flejes ──
@@ -1450,7 +1532,7 @@ export function buildShipExterior(): ShipExterior {
   // el reflector es una lámina fina de doble cara: recibir sombra le daba acné moteado (franjas finas)
   dish.receiveShadow = false; radarDish.receiveShadow = false;
   // rendimiento: todo lo que no se mueve se fusiona por material (radiadores, antena, pluma y luces quedan aparte)
-  mergeStatic(g, new Set<THREE.Object3D>([hga, plume, plumeCore, ...wings.map(w => w.root)]));
+  mergeStatic(g, new Set<THREE.Object3D>([hga, plume, plumeCore, ...wings.map(w => w.root), ...(haloMesh ? [haloMesh] : [])]));
   plume.castShadow = plumeCore.castShadow = false;
 
   // estado de la tobera (calor residual tras un encendido)
@@ -1519,8 +1601,8 @@ export function buildShipExterior(): ShipExterior {
       const form = ph === 'forming' ? Math.min(1, sim.warp.formEnergyPaid / 4e9) : 0;
       const k = ph === 'transit' ? 0.85 + 0.15 * Math.sin(now * 2.1) : form * (0.75 + 0.25 * Math.sin(now * 9 * (0.4 + form)));
       seamMat.opacity += (k - seamMat.opacity) * Math.min(1, dt * 4);
-      (halo.material as THREE.MeshBasicMaterial).opacity = seamMat.opacity * 0.18;
-      ringMat.emissive.setRGB(0.05 * seamMat.opacity, 0.03 * seamMat.opacity, 0.14 * seamMat.opacity);   // el cuerpo apenas se tiñe: brillan la costura y el halo
+      haloMat.uniforms.uK.value = seamMat.opacity; haloMat.uniforms.uTime.value = now;
+      ringMat.emissive.setRGB(0.012 * seamMat.opacity, 0.008 * seamMat.opacity, 0.03 * seamMat.opacity);   // el cuerpo apenas se tiñe: la luz es de las partículas
       // tobera y pluma
       const thr = act ? act.thrustMain / SHIP.main.thrust : 0;
       nozzleHeat += ((thr > 0.001 ? 0.35 + 0.65 * thr : 0) - nozzleHeat) * Math.min(1, dt * (thr > 0.001 ? 0.25 : 0.02));
@@ -1543,13 +1625,14 @@ export function buildShipExterior(): ShipExterior {
       (exitGlow.material as THREE.SpriteMaterial).opacity = tv * axialK * (0.85 + 0.15 * Math.random());
       (machDisk.material as THREE.SpriteMaterial).opacity = tv * 0.9;
       plumeLight.intensity = tv * 60; plumeLight.visible = tv > 0;   // apagada no cuesta
-      // antena de alta ganancia: apunta a casa (Umbral en el sistema de origen; si no, hacia HR 7703)
+      // antena de alta ganancia: apunta a casa (la estación de partida en su sistema; si no, hacia su estrella)
       let homeW: THREE.Vector3 | null = null;
-      if (s.systemId === 'hr7703') {
-        const u = sim.u.sys('hr7703').stateOf('umbral', sim.t).r;
+      const hm = sim.home;
+      if (s.systemId === hm.systemId) {
+        const u = sim.u.sys(hm.systemId).stateOf(hm.id, sim.t).r;
         homeW = V3(u.x - s.r.x, u.y - s.r.y, u.z - s.r.z);
       } else if (s.systemId !== 'transito') {
-        const a = sim.u.galacticMeters(s.systemId, s.r), b = sim.u.galacticMeters('hr7703', { x: 0, y: 0, z: 0 });
+        const a = sim.u.galacticMeters(s.systemId, s.r), b = sim.u.galacticMeters(hm.systemId, { x: 0, y: 0, z: 0 });
         homeW = V3(b.x - a.x, b.y - a.y, b.z - a.z);
       }
       if (homeW && homeW.lengthSq() > 1) {

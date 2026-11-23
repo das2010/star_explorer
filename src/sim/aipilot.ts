@@ -8,6 +8,7 @@ import { fmtDuration, fmtSpeed } from '../core/units.ts';
 import { planIntercept, planHopCW, inertialToOrbital, modelReference } from '../nav/planner.ts';
 import { burnDuration } from '../ship/autopilot.ts';
 import type { Simulation } from './simulation.ts';
+import { stationDef } from '../universe/stations.ts';
 import { tickVoyage } from './voyage.ts';
 import { tickOrbit, startOrbit, dvAvailable } from './orbiter.ts';
 import type { OrbitState } from './orbiter.ts';
@@ -192,7 +193,8 @@ export function tickAi(sim: Simulation, force = false) {
   const est = sim.shipEst();
   const sid = s.systemId;
   const aimFor = (tArr: number, standoff: number): Vec3 => {
-    if (id === 'umbral') return scale(sim.portAxis(tArr), 60 + standoff);
+    const stD = stationDef(id);
+    if (stD) return scale(sim.portAxis(tArr, id), stD.port + standoff);
     const p = sim.kb.predict(id, sim.t);
     return p ? scale(norm(sub(est.r, p.r)), standoff) : v3();
   };

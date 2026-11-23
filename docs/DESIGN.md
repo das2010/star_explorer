@@ -338,7 +338,13 @@ El exterior de la *Golondrina* sigue la especificación de `config.ts` y coincid
 * **Materiales procedurales:** paneles del casco con juntas, tapas y remaches; MLI arrugada con baja metalicidad, porque una lámina arrugada dispersa el sol y un metal puro sin entorno se vería negro; tela beta; radiadores con tubos de calor; tobera con tubos de refrigeración regenerativa.
 * **Partes vivas:**
   * **Radiadores:** 2 alas × 2 segmentos de 2,8 × 9,8 m (110 m²) que se despliegan en acordeón siguiendo el estado real.
-  * **Anillo:** brilla en la costura interior y el halo durante la formación y el tránsito.
+  * **Anillo:** durante la formación y el tránsito lo envuelve un **halo de partículas** en la GPU, sin una malla con forma de tubo.
+    * **Partículas:** son 7 000 cuadros instanciados, orientados en pantalla según su movimiento. Cada una es una estela corta, el desenfoque de un obturador de ≈ 1/20 s, con la energía repartida a lo largo. Las de menos de un píxel no se agrandan: conservan la energía bajando el brillo, porque si no titilan como purpurina.
+    * La malla queda fuera de la fusión de geometría estática (`mergeStatic`), que le borraba los atributos por instancia.
+    * **Chispas:** plasma atrapado por el campo junto a las bobinas, más denso junto a cada una. Giran en espiral alrededor del tubo a 3–12 m/s y derivan a lo largo del anillo. Sus tamaños siguen una ley de potencia: muchas diminutas, pocas grandes. Nacen calientes (blanco azulado) y se enfrían hacia el violeta en 1–3 s.
+    * **Bruma de plasma:** más afuera, tenue y grande. Se expande y se disuelve en 3–7 s.
+    * **Pulsos:** recorren el anillo, así el brillo nunca es parejo.
+    * El cuerpo del anillo apenas se tiñe y la costura interior es una línea tenue. Antes, un toroide translúcido y el tinte violeta de todo el anillo se veían artificiales.
   * **Tobera:** se calienta en degradé, de la garganta a la salida, al rojo y naranja, y se enfría despacio después de apagar.
   * **Interior de la tobera:** mirando por la boca se ve lo que tendría un motor nuclear térmico.
     * **Pared de tubos:** 360 tubos de refrigeración regenerativa que corren a lo largo hasta la garganta, cada uno con su cresta y sus juntas de soldadura. Se ensanchan solos hacia la salida, como en las toberas reales, porque son siempre los mismos. Tienen revenido azul acero junto a la garganta y pajizo en el medio.
@@ -417,11 +423,48 @@ La estación se construye en su propio marco: +Z es el eje del puerto, hacia el 
 * **Rendimiento:** la geometría estática se fusiona por material, así que toda la estación cuesta ≈ 60 llamadas de dibujo más las luces.
 * **Reflejos y sombras:** usa el mismo mapa de entorno que la nave. Proyecta sombra sobre la nave acoplada, y la sombra del sol cubre hasta ±70 m cuando la cámara se aleja.
 
+### 10.2b′ Estación Selene y partida elegible (`station.ts`, `universe/stations.ts`)
+
+**Partida elegible.** Al iniciar se elige la estación de partida:
+* **Umbral:** órbita de Ceniza, HR 7703; es el escenario original, a 3,22 ly de GJ 784.
+* **Selene:** órbita de la Luna, Sistema Solar, a 20,1 ly de GJ 784.
+
+La partida empieza acoplada al puerto cenital de la elegida, y se guarda con ella (`homeId`).
+
+**Registro de estaciones.** `universe/stations.ts` lista las estaciones con puerto. Para cada una da:
+* el sistema y el cuerpo que orbita (el puerto mira en sentido opuesto);
+* la distancia del centro al plano de acople;
+* el alcance de sus balizas (Umbral, todo el sistema; Selene, 3 millones de km);
+* los datos del guion: el radio de marea y la altura de la órbita.
+
+El acople, las balizas, el remolque, el guiado fino al puerto, la antena de alta ganancia y los mensajes valen para cualquier estación. El guion de la misión adapta sus textos a la de partida (`stepText`): desde Selene, GJ 784 queda a tres saltos, y el regreso exige el viaje con velocidad orbital, porque la Luna está en otro nivel de energía.
+
+**La Luna** usa datos reales: órbita de 384 400 km, e = 0,055, 1 737 km de radio y rotación sincrónica, con la cara visible hacia la Tierra. Ver su aspecto más abajo. **Selene** la orbita a 5 000 km del centro, unos 3 260 km de altura, con un período de ≈ 8,8 h. El radio de marea de la Luna es ≈ 21 000 km. Desde ahí el piloto IA sale de la marea en ≈ 11 h y llega a GJ 784 en 3 saltos (Próxima Centauri, SCR J1845-6357B) en ≈ 22 días, con 2,9 t de LH₂.
+
+**El modelo** es el mismo constructor que el de Umbral, con otras medidas (`VARIANTS`), y conserva toda la escala de detalle: ventanas, blindaje, uniones, asideros y luces. Respecto de Umbral cambia:
+* **Dos anillos habitables contrarrotantes de 110 m:** 24 módulos cada uno, 4 rayos y ~0,8 g a 0,27 rad/s. Giran en sentidos opuestos para que el momento angular total sea nulo y la estación se pueda orientar sin pelear contra un giróscopo gigante. El segundo anillo tiene su propio cubo no giratorio sobre la celosía.
+* **Celosía interior de 70 m** con tres bancos de radiadores de 5 paneles por lado.
+* **Celosía exterior de 110 m** con ocho alas solares de 52 × 14 m.
+* **Módulo de descenso lunar «Cóndor»** acoplado al puerto −Y del nodo: cabina presurizada con ventanas, etapa de descenso octogonal con manta dorada, tanques, tobera y cuatro patas con platos.
+* **Rótulos:** SELENE en los anillos y en el cubo; la nave de carga dice «Selene 12».
+
+Se ve desde 250 km (Umbral, desde 60 km). La escena guarda un modelo por estación.
+
 ### 10.2d Planetas y lunas (`planets.ts`)
 
 La superficie se calcula por píxel en la GPU con ruido 3D sobre la esfera: tiene detalle a cualquier distancia (también con el telescopio) y no usa texturas ni CPU.
 
-**La Tierra es la excepción: usa mapas reales** (`public/textures/`, de dominio público de la NASA, tomados del paquete `three-globe@2.31.0`):
+**La Luna también usa mapas reales** (`public/textures/`, del CGI Moon Kit de la NASA, de dominio público):
+* **Color:** `moon-color.jpg`, del mosaico LROC WAC, 4096 × 2048, ≈ 2,7 km por píxel. Se atenúa a ≈ 62 % para el albedo real del regolito (≈ 12 %), porque el mapa viene normalizado para verse.
+* **Elevación:** `moon-elevation.png`, de LOLA (`ldem_4`), 1440 × 720, en 8 bits de −9 a +11 km (pasos de 78 m).
+
+Usan la misma proyección que la Tierra; el meridiano 0, en el centro del mapa, es el que mira a la Tierra.
+
+**La normal sale del mapa,** por diferencias centrales: un píxel a cada lado en la base este–norte, calculada en el vértice. No usa las derivadas de pantalla, que son constantes en bloques de 2 × 2 píxeles; con luz rasante dejaban escalones en el terminador. La elevación también alimenta la autosombra del horizonte.
+
+**De cerca,** el color y la elevación pasan a cúbica cuando su mapa se agranda; la elevación, que tiene menos píxeles, antes. Reducida, la cúbica sin mipmaps produce aliasing. Se suman cráteres chicos procedurales y un grano fino.
+
+**La Tierra usa mapas reales** (`public/textures/`, de dominio público de la NASA, tomados del paquete `three-globe@2.31.0`):
 * **Superficie:** Blue Marble Next Generation, 4096 × 2048, sin nubes.
 * **Luces nocturnas:** `earth-lights.jpg`, en escala de grises. Se derivó del mapa nocturno Black Marble restando la base azulada (rojo − 0,55 × azul).
 * **Máscara de agua:** gobierna el reflejo del sol en el mar.
@@ -434,10 +477,11 @@ Cómo se usan:
 * **Nubes reales**, con una deriva lenta hacia el este; tapan en parte las luces. Proyectan **sombra** sobre el suelo: la capa está a ≈ 10 km, y el mapa se lee donde el rayo al sol la cruza, más desplazado cuanto más rasante es la luz.
 * **Relieve** desde la elevación real (exagerado ×1,5), con rugosidad fina de cerca, mayor donde hay montañas. Cerca del terminador, las cordilleras se sombrean.
 * **De cerca**, cuando un píxel de pantalla es más chico que uno del mapa: B-spline cúbico (4 lecturas bilineales) para el color, las nubes y la elevación, más detalle fino sobre la tierra y las nubes. Con el filtro bilineal se veían los píxeles del mapa, y su derivada dejaba facetas en diagonal en el relieve.
-* **Atmósfera con dispersión** (Rayleigh y Mie, una dispersión). Cubre una capa de 100 km y marcha el rayo visual en 16 muestras; desde cada una, el rayo al sol en 4 más, con la sombra del planeta. Usa alturas de escala de 8 km y 1,2 km, y los coeficientes de la Tierra. El resultado:
+* **Atmósfera con dispersión** (Rayleigh, Mie y absorción del ozono, una dispersión). Cubre una capa de 100 km y marcha el rayo visual en 16 muestras; desde cada una, el rayo al sol en 6 más, con la sombra del planeta. Usa alturas de escala de 8 km (Rayleigh) y 1,2 km (Mie, con β = 4·10⁻³/km y g = 0,8), y el ozono en una capa en tienda centrada en 25 km. El ozono absorbe en el verde y el rojo: hace más profundo el azul sobre la franja anaranjada del limbo. Con un Mie cinco veces más fuerte, el contraluz salía blanco y el velo sobre el disco, lechoso. El resultado:
   * se mezcla como luz propia más extinción de lo de atrás;
   * da el limbo azul, el velo que lava los colores hacia el borde del disco, el terminador y el brillo a contraluz;
   * la intensidad del sol se ajustó a ojo contra el brillo de la superficie.
+* **Luz del sol enrojecida en el suelo:** la luz que ilumina la superficie y las nubes se multiplica por la transmitancia del aire desde ese punto hasta el sol, relativa a la del sol cenital, porque el mapa ya es la reflectancia vista desde arriba. Al mediodía no cambia; cerca del terminador el camino es de cientos de km, y el suelo y las nubes quedan anaranjados o rojos antes de la sombra.
 * Las luces se ven sólo del lado nocturno, después del crepúsculo. De cerca, donde un píxel del mapa (≈ 10 km) se vería como una mancha, se desgranan en núcleos y puntos sueltos con ruido fino.
 * El lado nocturno de la Tierra se calcula aunque no tenga luz de relleno, porque tiene las luces.
 
@@ -637,7 +681,7 @@ La superficie de cada estrella se calcula por píxel según su tipo espectral, c
 **Sistemas generados.** Cualquier estrella del catálogo puede ser escala o destino. Al elegirla se genera su sistema con una semilla fija por estrella, de modo que es siempre el mismo y se regenera igual al cargar la partida:
 * **Estrella:** real (posición y tipo espectral del catálogo). Su masa verdadera se aparta de la del tipo espectral según la dispersión del modelo; la medición de salida del pliegue la descubre.
 * **Planetas:** generados y ficticios, según la luminosidad y la línea de hielo. Las estrellas con exoplanetas catalogados conservan sus nombres.
-* **Sol:** tiene sus planetas reales, y la tripulación conoce sus efemérides desde el principio (`addSolEphemerides` en `sim/priors.ts`): sus órbitas entran al modelo como observadas, con σ de 200 m, al crear la partida y al cargarla.
+* **Sol:** tiene sus planetas reales, la Luna y la Estación Selene, y la tripulación conoce sus efemérides desde el principio (`addSolEphemerides` en `sim/priors.ts`): sus órbitas entran al modelo como observadas, con σ de 200 m, al crear la partida y al cargarla.
 * **Conocimiento de la tripulación:** sólo el del catálogo (tipo espectral, masa con su incertidumbre, luz de hace tantos años como años luz). Salvo en el Sol, los planetas se descubren al llegar, observando.
 
 **La orden «Navegar con la IA».** El piloto IA encadena, por etapa:
