@@ -283,6 +283,13 @@ La presentación se organiza alrededor de una cabina tridimensional (`render/coc
 * **Ayudas al pasar el cursor:** cada tecla, pulsador, mando, pantalla y consola muestra nombre, efecto, atajo y estado. Dentro de una consola abierta y en Ajustes, la ayuda es de cada opción: botones, selectores, deslizadores, casillas, pestañas, mapas y datos de lectura. Pasar el cursor por la etiqueta de una fila explica su control, y un control deshabilitado dice por qué no está disponible.
 * **Exterior vivo:** bocanadas del RCS en toberas de la nariz visibles por el parabrisas, según la fuerza y el par reales de los propulsores. Durante el tránsito, un túnel de estelas en el eje de avance (ficción del motor).
 * **Interior usado:** panel superior de disyuntores por sistema con leyendas retroiluminadas, asideros sobre los umbrales, rotulación de seguridad y esclusa con anillo de advertencia y panel de presión.
+* **Cabina vivida** (`cockpit/details.ts`, diez olas):
+  * **Superficies:** el compuesto y la tela tienen manchado de tono, y el negro mate, los biseles y el compuesto tienen huellas en la rugosidad. Las paredes traseras son paneles atornillados (2 × 3, con tapa de acceso y relieve).
+  * **Luz rebotada:** el sol que entra por el vidrio rellena la cabina con su color, más fuerte cuanto más alto y adelante está.
+  * **Equipo del piloto:** lista de chequeo «LISTA · ACOPLE» en un portapapeles con lapicera atada, difusores orientables de ventilación y arnés de cinco puntos con hebilla central y botón rojo de liberación.
+  * **Piso y cableado:** almohadillas antideslizantes con presillas para los pies, haces de cables con precintos y abrazaderas, y franjas fotoluminiscentes verdes que se notan más a oscuras.
+  * **Luminarias del techo:** dos difusores que siguen la luz de cabina; de noche, rojos y tenues.
+  * **Emergencia:** máscara de O₂ con su manguera, linterna en sus clips, botiquín en el mamparo y el parche de la misión.
 * **Audio espacial interior (HRTF):** reactor detrás, ventilación según la carga térmica de la cabina, motor, RCS, CMG bajo el piso, relés en la posición de cada control, anclajes en el puerto y alarmas en la lámpara maestra. El oyente sigue la cabeza. Las teclas táctiles suenan como un blip electrónico, distinto del relé de los pulsadores físicos. Hay un acorde al completar un paso de la misión, dos tonos de precaución para los avisos, ignición y corte del motor, y un aviso breve cuando la guía cambia de control.
 
 ### 10.2 La nave por fuera (vista V, `exterior.ts`)
@@ -320,6 +327,18 @@ El exterior de la *Golondrina* sigue la especificación de `config.ts` y coincid
   * **Cámara:**
     * **Exposición:** se adapta al encuadre. El sol en cuadro, o la nave iluminada llenando la imagen, apaga las estrellas débiles, como en una foto.
     * **Destello de lente:** con «resplandor» activo, fantasmas de colores a lo largo de la línea sol → centro. Desaparece si la nave tapa el sol.
+* **Sin cajas genéricas:** los pétalos guía del adaptador son placas con punta redondeada. La cámara de acople tiene cuerpo cilíndrico, parasol, lente y ménsula; antes quedaba enterrada en el hombro de la proa y ahora va por fuera, con la lente por encima del anillo de acople. El magnetómetro es una canasta cilíndrica con manta y tapas, y el detector de partículas tiene base redondeada y colimador con abertura. Los brazos del anillo de pliegue se unen al toroide con una abrazadera que envuelve el tubo, una orejeta y un perno. La manija de la escotilla de EVA es una barra con patas. Los cuádruples de RCS del casco buscan con un rayo el punto real de la superficie y su normal: placa base al ras, carcasa baja orientada a esa normal, cuatro toberas tangenciales con 10° hacia afuera (el chorro no lama el casco) y una pequeña radial. Antes eran cajas de 34 cm orientadas con una dirección fija, que sobre la proa curva quedaban inclinadas y despegadas; los de la celosía siguen sobre pedestal. El cuádruple de RCS de la panza va por delante del palé de instrumentos (antes quedaba entre sus tubos) y con la cruz de toberas a 45°, para que los chorros hacia atrás no den en la óptica.
+* **Detalle de superficie** (`exteriorFx.ts`, diez olas):
+  * **Microrrelieve en el sombreador:** se calcula con la posición en el espacio del objeto, así que no repite ni tiene costuras. Sólo aparece de cerca y se desvanece antes de que haga ruido de muestreo. La pintura muestra piel de naranja, el aluminio el rayado del cepillado y la lámina MLI pliegues en cresta que destellan al moverse el sol. La altura está en metros, así que las pendientes son las reales.
+  * **Desgaste del casco:** mugre difusa en las juntas, manchas de guantes de EVA, regueros de desgasificación, pintura saltada en los bordes (asoma la imprimación o el aluminio, más liso) y el número de panel en una esquina.
+  * **Materiales:**
+    * Mantas MLI con tono propio, cinta en las costuras, velcro y puntos de atado.
+    * Tobera con revenido: azul-violácea junto a la garganta, pajiza en el medio y vetas por tubo.
+    * Radiadores con tono por tira, amarilleo UV, grapas y picaduras; los tubos brillan más que la pintura.
+    * Escudo de sombra torneado con picaduras, y celosía de carbono en sarga.
+    * Bobinas de cobre con pátina desigual: color por vértice, sin más llamadas de dibujo.
+    * Plato de la antena en 12 gajos remachados. Ya no recibe sombra, porque una lámina de doble cara hacía franjas de acné.
+  * **Rótulos operativos:** advertencia de chorro junto a cada RCS de proa, marco de la escotilla de EVA y flecha de RESCATE, «NO AGARRAR» en el mástil, punto de agarre del brazo, venteo, números de zona y bandera. Salen de un único atlas (un material, una llamada tras la fusión) y se proyectan con `DecalGeometry`.
 * **Cámara externa:** órbita suave con un lente de 42°, rueda para la distancia (desde 9 m) y doble clic sobre una parte para orbitar alrededor de ella. Esc vuelve a la vista completa.
 
 ### 10.2b Estación Umbral (`station.ts`)
@@ -342,8 +361,18 @@ La estación se construye en su propio marco: +Z es el eje del puerto, hacia el 
   * **Apertura:** con la nave acoplada al puerto principal, tras 6 s de verificación de hermeticidad, la escotilla gira 100° hacia adentro en 6 s y deja ver el interior iluminado del nodo (racks, asideros en cruz, luz del techo). Al desacoplar se cierra en 4 s.
   * **Puerto lateral −Y:** mismo estándar, con vestíbulo corto, porque el casco del nodo está a 0,9 m de la cara de captura.
   * **Esclusa:** la escotilla de EVA se abre hacia afuera. Tiene marco con aro amarillo, hoja con manta térmica, manija en T, dos manijas, mirilla, bisagra arriba y asideros a los lados.
+* **Sin cajas genéricas:** los focos son focos (carcasa cilíndrica con aletas, aro, lente encendida y horquilla, orientados a lo que iluminan). Las cámaras tienen cabezal de giro e inclinación, cuerpo, parasol y lente, cada una mirando algo concreto. Los pétalos guía son placas con punta redondeada, los pernos tienen cabeza hexagonal, y pestillos, palancas y cajas de estiba tienen aristas redondeadas. Todo lo montado en la superficie tiene patas, ménsulas o travesaños hasta la estructura. Las luces también: las del puerto van en zócalos sobre el adaptador, las estroboscópicas de las alas en un remate en la punta del mástil y la baliza roja en la bocina del alimentador de la antena de alta ganancia. Esa antena es ahora un plato parabólico con su vértice en la punta del mástil, mirando hacia afuera; antes el casquete flotaba casi 2 m más allá del mástil y miraba a la estación.
 * **Ventanas reales, no pintadas:** cada ventana es geometría: un marco de aluminio en relieve, un vidrio grueso hundido 6 cm que refleja el entorno y, detrás, un interior tenue (luz que cae del techo, bordes en penumbra, siluetas de equipos). Las hay cálidas (zonas de vida), frías (laboratorios) y apagadas, y algunas tienen la tapa antimicrometeoritos cerrada o abierta sobre su bisagra. Reemplazan las franjas de óvalos de colores, que parecían etiquetas.
 * **Blindaje con desgaste:** cada panel tiene su tono (lotes de pintura y años de radiación UV), un leve abombado, juntas con bisel, filas de pernos, tapas de acceso, cráteres diminutos, alguna mancha de escape y rótulos pequeños. La repetición se ajusta a cada pieza para que los paneles tengan su proporción real y no se estiren.
+* **Realismo** (diez olas):
+  * **Superficies:** el mismo microrrelieve de la nave (pintura, cepillado, lámina arrugada), mantas MLI con color propio y radiadores envejecidos. Los del anillo también llevan tubos.
+  * **Edad de cada módulo:** cada módulo del anillo y del núcleo tiene su tono, unos más blancos y nuevos, otros grises o amarillentos. Viaja en los vértices (`Parts.tint`), así que no agrega llamadas de dibujo.
+  * **Alas solares:**
+    * Celdas monocristalinas octogonales (asoma el respaldo en rombos), dedos, dos barras colectoras, separación de cadena y tono por cadena.
+    * Vidrio de cubierta con barniz y el tinte del antirreflejo, que vira con el ángulo.
+    * El reverso es kapton ámbar con arneses de cable; antes se veían celdas desde atrás.
+  * **Rótulos:** número de módulo (A-01 … A-12) en la cara hacia Ceniza y bandera en algunos, proyectados sobre el casco desde un atlas.
+  * **Antena y nodos:** plato de la antena en gajos pintados, y nodos del anillo alternados envueltos en tela beta acolchada.
 * **Rendimiento:** la geometría estática se fusiona por material, así que toda la estación cuesta ≈ 60 llamadas de dibujo más las luces.
 * **Reflejos y sombras:** usa el mismo mapa de entorno que la nave. Proyecta sombra sobre la nave acoplada, y la sombra del sol cubre hasta ±70 m cuando la cámara se aleja.
 
@@ -364,6 +393,17 @@ La superficie se calcula por píxel en la GPU con ruido 3D sobre la esfera: tien
   * vientos que arrastran cada latitud a distinta velocidad y tormentas ovaladas con remolino;
   * limbo oscurecido y terminador suave;
   * capa de atmósfera con dispersión en el borde y hacia adelante a contraluz.
+* **Realismo** (diez olas):
+  * **Fotometría del regolito:** Lommel-Seeliger mezclado con Lambert según la fase: el disco se ve «plano» cerca de la oposición, como la Luna llena. Tiene oleada de oposición, y el hielo es más lambertiano, con el terminador apenas suavizado y un brillo especular débil.
+  * **Cráteres con forma real:** piso plano, pared empinada, borde agudo y pico central en los grandes, con una profundidad de ≈ 1/5 del diámetro en todas las escalas (la altura está en radios y la pendiente se calcula con el radio real en la escena). Los más jóvenes tienen rayos claros.
+  * **Detalle fino:** cráteres chicos y rugosidad que aparecen sólo cuando un píxel es más chico que ellos, de cerca o con el telescopio.
+  * **Meteorización espacial:** el terreno maduro es más oscuro y el fresco más claro y azulado, con manchas finas de albedo.
+  * **Hielo:** las *lineae* tienen ancho propio, tramos que se desvanecen y retoman, y un centro oscuro entre dos crestas claras.
+  * **Gaseosos:** festones oscuros en los bordes de banda, remolinos chicos, capucha polar de neblina, y zonas que se oscurecen menos hacia el limbo que los cinturones.
+  * **Atmósfera:**
+    * El espesor óptico del camino visual da un velo leve sobre el disco y un limbo denso, que se enrojece cerca del terminador.
+    * Sobre la superficie, la luz rasante llega enrojecida y queda una franja de crepúsculo.
+  * **Brillo planetario:** la luz que un cuerpo refleja sobre la nave, la estación o sus lunas tiene el color de su paleta, no un tono fijo.
 * **Luz y orientación:**
   * cada cuerpo se ilumina desde *su* dirección a la estrella, con la irradiancia a su distancia;
   * las lunas reciben además la luz reflejada por su planeta;
@@ -411,6 +451,29 @@ La superficie se calcula por píxel en la GPU con ruido 3D sobre la esfera: tien
   | Cabina a 160 m de la estación | ≈ 27 ms | ≈ 12–14 ms |
   | Acoplada, cabina | ≈ 32 ms | ≈ 14–16 ms |
   | Acoplada, exterior | ≈ 12 ms | ≈ 5,5 ms |
+
+**Tercera ronda: los planetas** (con el mismo detalle). Con un planeta o una luna llenando la pantalla, su sombreador era lo más caro del juego: 17–32 ms de GPU en la placa integrada.
+
+* **Profundidad logarítmica en el vértice:** la superficie del planeta no escribe `gl_FragDepth`, así que la GPU puede descartar por profundidad antes de sombrear. La esfera está muy subdividida y lejos de todo lo demás, así que interpolar el logaritmo no se nota; la atmósfera sigue escribiendo la profundidad en el fragmento, con el mismo valor.
+* **Prepasada de profundidad de la cabina:**
+  * Antes de la pasada exterior se escriben sólo las piezas opacas de la cabina, y lo que tapan el tablero y los parantes no se sombrea. Después se limpia la profundidad y la cabina se dibuja como siempre, así que la imagen no cambia.
+  * No tapan en esta pasada lo transparente, lo que usa recorte alfa, los puntos y lo que tiene `onBeforeRender` (espejos y pantallas no vuelven a dibujar su textura).
+  * Sólo corre con un cuerpo de más de 150 px en pantalla y cuesta ≈ 0,25 ms. Ahorra 4–5,5 ms con el planeta detrás del tablero.
+* **Trabajo que no se ve:**
+  * El lado nocturno sin luz de relleno no calcula su superficie (más allá de la franja de crepúsculo).
+  * Las celdas de cráter se descartan con la sola componente del hash que decide si hay cráter, y fuera de su eyecta.
+  * El remolino de cada tormenta y los festones sólo se calculan cerca de donde aportan, y el ruido de casquetes sólo en los mundos que tienen casquetes.
+  * Las *lineae* se descartan lejos de su arco antes de evaluar la ondulación.
+  * Salvo el lado nocturno, son cortes exactos: el resultado es idéntico.
+* **Resultado** (GPU por cuadro, comparaciones intercaladas):
+
+  | Escena | Antes | Después |
+  |---|---|---|
+  | Ceniza de cerca (1,4 R) | ≈ 32 ms | ≈ 17–18 ms |
+  | Ceniza a 3 R | ≈ 27 ms | ≈ 20 ms |
+  | Bruma a 3 R | ≈ 19 ms | ≈ 13 ms |
+
+  El resto es el ruido del relieve, que se ve en pantalla: bajar más costaría detalle.
 
 * **Resolución dinámica** (Ajustes → Gráficos, activa por omisión): escala adicional de 50 a 100 % sobre la resolución elegida, para sostener 60 cuadros por segundo o el límite elegido.
   * La señal es el intervalo real entre cuadros. El tiempo de GPU sirve sólo para confirmar que la GPU es la causa: una placa integrada ociosa baja su frecuencia y el mismo cuadro «tarda» más.

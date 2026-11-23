@@ -9,6 +9,7 @@ import type { SweepOpts } from './structure.ts';
 import { glassSmudgeTexture, paneReflector } from './glass.ts';
 import type { Reflector } from 'three/addons/objects/Reflector.js';
 import { mergeStatic } from '../merge.ts';
+import { addCabinDetails } from './details.ts';
 
 type V = THREE.Vector3;
 const V3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
@@ -56,6 +57,8 @@ export interface CockpitModel {
   pickables: THREE.Object3D[];
   /** Capas del parabrisas: polvo (contraluz) y reflejo de pantallas. */
   glassFx: { dust: THREE.MeshBasicMaterial; smudge: THREE.MeshBasicMaterial; mirrors: Reflector[]; mirrorFront: Reflector; screenGhosts: THREE.MeshBasicMaterial[] };
+  /** Luminarias del techo y franjas del piso (su brillo sigue a la luz de cabina). */
+  cabinFx: { domeMat: THREE.MeshStandardMaterial; floorGlow: THREE.MeshBasicMaterial };
   /** Películas antirreflejo de pantallas y paneles (brillo según el sol que las alcanza). */
   films: SunFilm[];
 }
@@ -378,9 +381,9 @@ export function buildCockpit(): CockpitModel {
 
   // Casco interior: paredes laterales bajo los umbrales, techo trasero, mamparo y piso.
   for (const s of [1, -1]) {
-    const wall = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.03, 0.75), M.composite);
+    const wall = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.03, 0.75), M.panel);
     wall.position.set(0.35, s * 1.04, -0.68); add(wall);
-    const rearWall = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.03, 1.5), M.composite);
+    const rearWall = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.03, 1.5), M.panel);
     rearWall.position.set(-0.6, s * 0.98, -0.2); rearWall.rotation.z = s * 0.06; add(rearWall);
     // conductos y mazos de cables a lo largo de la pared
     for (let k = 0; k < 3; k++) {
@@ -392,7 +395,7 @@ export function buildCockpit(): CockpitModel {
     gr.position.set(-0.45, s * 0.955, -0.05); gr.rotation.x = Math.PI / 2; gr.rotation.y = 0; gr.rotateY(s > 0 ? 0 : Math.PI); add(gr);
   }
   { // techo trasero con luminarias
-    const ceil = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.9, 0.04), M.composite);
+    const ceil = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.9, 0.04), M.panel);
     ceil.position.set(-0.55, 0, 0.68); add(ceil);
     const bulk = new THREE.Mesh(new THREE.BoxGeometry(0.04, 1.95, 1.8), M.metalDark);
     bulk.position.set(-1.0, 0, -0.15); add(bulk);
@@ -741,6 +744,9 @@ export function buildCockpit(): CockpitModel {
     const back = new THREE.Mesh(new RoundedBoxGeometry(0.1, 0.46, 0.8, 3, 0.04), M.fabric); back.position.set(-0.32, 0, -0.25); back.rotation.y = -0.2; add(back);
     const head = new THREE.Mesh(new RoundedBoxGeometry(0.1, 0.3, 0.2, 3, 0.04), M.fabric); head.position.set(-0.24, 0, 0.12); add(head); }
 
+  // ════════════════════════════ DETALLES DE USO ════════════════════════════
+  const cabinFx = addCabinDetails({ add, label, orient, M });
+
   // ════════════════════════════ ILUMINACIÓN INTERIOR ════════════════════════════
   // Cada luz puntual se evalúa en cada píxel de cada material de la cabina: son pocas y bien puestas. Dos focos
   // laterales bajos (iluminan tablero y apoyabrazos con los mandos), el domo, un único resplandor de las pantallas
@@ -831,7 +837,7 @@ export function buildCockpit(): CockpitModel {
   // rendimiento: las piezas de menos de 3 cm (bulones, remaches, tornillos) no se ven en el reflejo del vidrio
   g.updateMatrixWorld(true);
   g.traverse(o => { const mm = o as THREE.Mesh; if (!mm.isMesh || mirrors.includes(mm as unknown as Reflector)) return; mm.geometry.computeBoundingSphere(); const sc = mm.getWorldScale(new THREE.Vector3()); if (mm.geometry.boundingSphere!.radius * Math.max(sc.x, sc.y, sc.z) < 0.03) noReflect.push(mm); });
-  const model = { group: g, screens, controls, lamps, anchors, deployed, sciArm, interiorLights: { flood, warn, warp, screenGlow }, throttleLever, stick, visor, throttleLeds, thumbMat, mats: M, pickables, glassFx: { dust: dustMat, smudge: smudgeMat, mirrors, mirrorFront, screenGhosts }, films };
+  const model = { group: g, screens, controls, lamps, anchors, deployed, sciArm, interiorLights: { flood, warn, warp, screenGlow }, throttleLever, stick, visor, throttleLeds, thumbMat, mats: M, pickables, glassFx: { dust: dustMat, smudge: smudgeMat, mirrors, mirrorFront, screenGhosts }, films, cabinFx };
   // rendimiento: lo que no se anima ni recibe clics se fusiona por material (todo lo referenciado por el modelo queda aparte)
   const keep = new Set<THREE.Object3D>();
   const visit = (v: unknown, depth: number): void => {

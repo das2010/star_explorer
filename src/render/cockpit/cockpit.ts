@@ -351,6 +351,10 @@ export class Cockpit {
       f.intensity += ((powered ? (f === L.flood[2] ? 0.14 : 0.1) * nightK : 0.02) - f.intensity) * Math.min(1, dt * 3);
       f.color.lerp(this.night ? NIGHT_RED : (f === L.flood[2] ? DOME_DAY : FLOOD_DAY), Math.min(1, dt * 4));
     }
+    // luminarias del techo y franjas del piso: siguen a la luz de cabina; de noche, rojas y tenues
+    { const fx = M.cabinFx, k = L.flood[2]?.intensity ?? 0;
+      fx.domeMat.emissiveIntensity = Math.min(1.2, k * 7); fx.domeMat.emissive.lerp(this.night ? NIGHT_RED : DOME_DAY, Math.min(1, dt * 4));
+      fx.floorGlow.opacity = powered ? (this.night ? 0.6 : 0.35) : 0.75; }   // fotoluminiscentes: se notan más a oscuras
     L.warn.intensity = this.masterActive && powered ? (blinkOn ? 0.4 : 0.05) : 0;
     L.warn.visible = L.warn.intensity > 0;   // apagada no se evalúa (cambia el número de luces sólo al empezar/terminar la alarma)
     const forming = sim.warp.phase === 'forming', transit = sim.warp.phase === 'transit';

@@ -24,7 +24,10 @@ export function mergeStatic(root: THREE.Object3D, keep: Set<THREE.Object3D>) {
     const m = o as THREE.Mesh;
     if (!m.isMesh || Array.isArray(m.material) || kept(m) || (m as unknown as { isInstancedMesh?: boolean }).isInstancedMesh) return;
     const geo = indexed(m.geometry.clone().applyMatrix4(inv.clone().multiply(m.matrixWorld)));
-    for (const k of Object.keys(geo.attributes)) if (k !== 'position' && k !== 'normal' && k !== 'uv') geo.deleteAttribute(k);
+    const vc = !!(m.material as THREE.Material).vertexColors;   // los colores por vértice se conservan si el material los usa
+    for (const k of Object.keys(geo.attributes)) if (k !== 'position' && k !== 'normal' && k !== 'uv' && !(vc && k === 'color')) geo.deleteAttribute(k);
+    if (vc && !geo.attributes.color) geo.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(geo.attributes.position.count * 3).fill(1), 3));
+    if (vc && geo.attributes.color.itemSize !== 3) { const c = geo.attributes.color, a = new Float32Array(c.count * 3); for (let i = 0; i < c.count; i++) { a[i * 3] = c.getX(i); a[i * 3 + 1] = c.getY(i); a[i * 3 + 2] = c.getZ(i); } geo.setAttribute('color', new THREE.BufferAttribute(a, 3)); }
     if (!geo.attributes.normal) geo.computeVertexNormals();
     if (!geo.attributes.uv) geo.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(geo.attributes.position.count * 2), 2));
     geo.morphAttributes = {};

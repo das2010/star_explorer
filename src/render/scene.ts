@@ -16,7 +16,7 @@ const AMB_DAY = new THREE.Color(0x26303f), AMB_NIGHT = new THREE.Color(0x3a0c08)
 import { ShipEffects } from './effects.ts';
 import { buildShipExterior, GLASS_LAYER } from './exterior.ts';
 import { buildStationModel } from './station.ts';
-import { buildPlanet } from './planets.ts';
+import { buildPlanet, shineColor } from './planets.ts';
 import type { PlanetVisual } from './planets.ts';
 import type { StationModel } from './station.ts';
 import type { ShipExterior } from './exterior.ts';
@@ -96,10 +96,17 @@ export class CockpitScene {
   private interiorHide: THREE.Object3D[] | null = null;
   private interiorMats: THREE.Material[] | null = null;
   private glassMask: THREE.MeshBasicMaterial | null = null;
+  /** Prepasada de profundidad de la cabina (sólo piezas opacas) y la lista de lo que no debe tapar en ella. */
+  private prepassMat = new THREE.MeshBasicMaterial({ colorWrite: false });
+  private prepassHide: THREE.Object3D[] = [];
+  private prepassWas: boolean[] = [];
+  /** Diámetro en píxeles del planeta o luna más grande en pantalla (la prepasada sólo conviene si es grande). */
+  private bigBodyPx = 0;
   private frameNo = 0;
   private shadowDirty = true;
   /** Velocidad angular de la nave (rad/s): si gira, las sombras se recalculan en cada cuadro. */
   private shipSpin = 0;
+  private bounceK = 0; private tmpBounce = new THREE.Color();
   private glassMeshes: THREE.Mesh[] | null = null;
   private frustum = new THREE.Frustum(); private projView = new THREE.Matrix4(); private frustumFrame = -1;
   private tmpBoxV = new THREE.Vector3();
@@ -414,6 +421,7 @@ export class CockpitScene {
     this.sunLight.position.set(focus.x + sd.x * reach, focus.y + sd.y * reach, focus.z + sd.z * reach);
     this.sunLight.target.updateMatrixWorld();
     let shine = { k: 0, dir: v3(1, 0, 0), col: [1, 1, 1] as [number, number, number] };
+    this.bigBodyPx = 0;
     this.cockpit.sunDirLocal = new THREE.Vector3(sd.x, sd.y, sd.z).applyQuaternion(shipQ.clone().invert());
     const lumFactor = Math.min(3, Math.max(0.15, ((sys.star.lum ?? 3.8e26) / (4 * Math.PI * dStar * dStar)) / 400));
     // eclipse: la sombra del planeta apaga el sol (con penumbra: fracción iluminada del disco)
@@ -439,7 +447,7 @@ export class CockpitScene {
         const sunFromB = norm(sub(starPos, ret.r));
         const phase = Math.max(0, (1 - (toB.x * sunFromB.x + toB.y * sunFromB.y + toB.z * sunFromB.z)) / 2);
         const k = b.surface.albedo * (b.radius / d) ** 2 * phase;
-        if (k > shine.k) shine = { k, dir: toB, col: b.id === 'cierzo' ? [0.85, 0.9, 1] : [1, 0.9, 0.8] };
+        if (k > shine.k) shine = { k, dir: toB, col: shineColor(b) };   // el color real de su superficie (paleta)
       }
       if (!visible) continue;
       const o = this.bodyMesh(b);
@@ -449,6 +457,7 @@ export class CockpitScene {
       if (b.kind === 'station' || b.kind === 'probe') o.scale.setScalar(Math.max(1, k));
       else o.scale.setScalar(Math.max(b.radius * k, (d * k) * 0.0015 / pxPerRad * 2));
       const pv = this.planetVis.get(b.id);
+      if (pv) this.bigBodyPx = Math.max(this.bigBodyPx, angPx);
       if (pv && b.parent) {
         // orientación: polo (+Y) perpendicular al plano orbital, meridiano 0 (+X) hacia el padre en los acoplados por
         // marea; los que rotan giran con su período (las bandas de los gaseosos se ven pasar)
@@ -473,6 +482,7 @@ export class CockpitScene {
           const phaseP = Math.max(0, (1 - (dirP.x * sunFromP.x + dirP.y * sunFromP.y + dirP.z * sunFromP.z)) / 2);
           fillDir = new THREE.Vector3(dirP.x, dirP.y, dirP.z);
           fillCol = sunCol.clone().multiplyScalar(Math.min(0.4, par.surface.albedo * (par.radius / dp) ** 2 * phaseP * 4));
+          { const pc = shineColor(par); fillCol.r *= pc[0]; fillCol.g *= pc[1]; fillCol.b *= pc[2]; }   // con el color del planeta
         }
         pv.update(new THREE.Vector3(sunFromB.x, sunFromB.y, sunFromB.z), sunCol, t, fillDir, fillCol);
       }
@@ -511,8 +521,14 @@ export class CockpitScene {
     this.updateFlare();
     this.adaptEyes(dtReal);
     // ambiente interior: de noche, rojo y más tenue
+    // luz rebotada: con el sol entrando por el parabrisas y el techo vidriado, las superficies iluminadas rellenan el
+    // resto de la cabina (más fuerte cuanto más alto y adelante está el sol, y con su color)
+    const sl = this.cockpit.sunDirLocal;
+    const sunIn = sl ? Math.max(0, Math.min(1, (sl.z + 0.25) * 1.3)) * Math.max(0, Math.min(1, sl.x + 0.7)) * Math.min(1, this.sunLight.intensity / 2.5) : 0;
+    this.bounceK += (sunIn - this.bounceK) * Math.min(1, dtReal * 3);
     this.interiorAmbient.color.lerp(this.cockpit.night ? AMB_NIGHT : AMB_DAY, Math.min(1, dtReal * 4));
-    this.interiorAmbient.intensity += ((this.cockpit.night ? 0.045 : 0.09) - this.interiorAmbient.intensity) * Math.min(1, dtReal * 4);
+    if (this.bounceK > 0.01) this.interiorAmbient.color.lerp(this.tmpBounce.copy(this.sunLight.color).multiplyScalar(0.55).lerp(AMB_DAY, 0.35), this.bounceK * 0.7);
+    this.interiorAmbient.intensity += ((this.cockpit.night ? 0.045 : 0.09) + 0.22 * this.bounceK - this.interiorAmbient.intensity) * Math.min(1, dtReal * 4);
     this.finish(dtReal);
   }
 
@@ -680,6 +696,7 @@ export class CockpitScene {
   private passes() {
     const r = this.renderer;
     r.clear();
+    if (!this.external && this.bigBodyPx > 150) this.cockpitDepthPrepass();   // sólo con un planeta grande detrás del tablero
     this.camera.layers.set(0);
     // sombras: si la nave casi no gira, el sol no se mueve respecto de la cabina y el mapa anterior sigue valiendo; se
     // recalculan cada 4 cuadros en la cabina (sólo se mueven la palanca y el mando) y cada 2 afuera (radiadores, chorros)
@@ -738,6 +755,32 @@ export class CockpitScene {
     this.camera.layers.set(COCKPIT_LAYER);
     r.render(this.scene, this.camera);
     this.camera.layers.set(0);
+  }
+
+  /**
+   * Rendimiento: la profundidad de las piezas opacas de la cabina se escribe antes de la pasada exterior. Los planetas
+   * calculan su profundidad logarítmica en el vértice (no en el fragmento), así que la GPU descarta lo que tapa el
+   * tablero o los parantes ANTES de ejecutar su sombreador, el más caro de todos. Después se limpia la profundidad y la
+   * cabina se dibuja igual que siempre: la imagen no cambia. No tapan en esta pasada: lo transparente, lo que no escribe
+   * profundidad o color, lo que usa recorte alfa, puntos y líneas, y lo que tiene onBeforeRender (espejos, pantallas: no
+   * deben volver a dibujar su textura).
+   */
+  private cockpitDepthPrepass() {
+    const hide = this.prepassHide, was = this.prepassWas; hide.length = 0; was.length = 0;
+    const base = THREE.Object3D.prototype.onBeforeRender;
+    this.scene.traverseVisible(o => {
+      if (!o.layers.isEnabled(COCKPIT_LAYER)) return;
+      const mesh = o as THREE.Mesh, m = mesh.material as THREE.Material | THREE.Material[] | undefined;
+      if (!m) return;
+      const ok = mesh.isMesh && !Array.isArray(m) && !m.transparent && m.depthWrite && m.colorWrite && m.opacity >= 1 && !(m.alphaTest > 0) && o.onBeforeRender === base;
+      if (!ok) { hide.push(o); was.push(o.visible); }
+    });
+    for (const o of hide) o.visible = false;
+    this.camera.layers.set(COCKPIT_LAYER);
+    this.scene.overrideMaterial = this.prepassMat;
+    this.renderer.render(this.scene, this.camera);
+    this.scene.overrideMaterial = null;
+    for (let i = 0; i < hide.length; i++) hide[i].visible = was[i];
   }
 
   /** Rectángulo de pantalla (px lógicos, origen abajo a la izquierda) que cubren los vidrios de la cabina vistos desde
