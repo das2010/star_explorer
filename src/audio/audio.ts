@@ -3,6 +3,8 @@
 // motor principal, RCS, ruedas/CMG, relés de los controles, anclajes, formación del campo y tránsito.
 import type { Simulation } from '../sim/simulation.ts';
 import { WARP } from '../ship/config.ts';
+import { synthMetal } from './metal.ts';
+import type { MetalKind } from './metal.ts';
 
 type P3 = { x: number; y: number; z: number };
 
@@ -19,6 +21,14 @@ export class ShipAudio {
   private rumbleGain!: GainNode; private rcsGain!: GainNode;
   private whine!: OscillatorNode; private whineGain!: GainNode;
   private warpOsc!: OscillatorNode; private warpOsc2!: OscillatorNode; private warpGain!: GainNode;
+  // tormentas de plasma: la estructura bajo carga. Un retumbo grave continuo y, como eventos, los sonidos del metal
+  // por síntesis modal (metal.ts): torsión, crujidos, tics de expansión y contracción, estampidos y golpes
+  private stRumbleGain!: GainNode; private stRumbleLp!: BiquadFilterNode;
+  private storm = 0; private creakAcc = 0; private rattleAcc = 0; private groanAcc = 0; private popAcc = 0;
+  /** Muestras de metal ya sintetizadas, por tipo (unas pocas, reutilizadas con otra velocidad de reproducción). */
+  private metalPool: Record<MetalKind, AudioBuffer[]> = { groan: [], creak: [], pop: [], bang: [], thunk: [] };
+  /** Calor residual de la tobera tras apagar el motor (1 → 0): tics de contracción del metal que se enfría. */
+  private cool = 0; private coolAcc = 0;
   private lastAlarm = -1;
   private clickAcc = 0;
   private prev = { docked: null as string | null, phase: 'idle', started: false, burning: false };
@@ -59,6 +69,59 @@ export class ShipAudio {
     this.warpGain = C.createGain(); this.warpGain.gain.value = 0;
     this.warpOsc.connect(wlp); this.warpOsc2.connect(wlp); wlp.connect(this.warpGain); this.warpGain.connect(this.panner({ x: -4, y: 0, z: 0 }));
     this.warpOsc.start(); this.warpOsc2.start();
+    // tormenta: retumbo (ruido muy grave con un pico de resonancia del casco)
+    { const n = this.noise(); this.stRumbleLp = C.createBiquadFilter(); this.stRumbleLp.type = 'lowpass'; this.stRumbleLp.frequency.value = 90;
+      const pk = C.createBiquadFilter(); pk.type = 'peaking'; pk.frequency.value = 38; pk.Q.value = 2.5; pk.gain.value = 12;
+      this.stRumbleGain = C.createGain(); this.stRumbleGain.gain.value = 0;
+      n.connect(this.stRumbleLp); this.stRumbleLp.connect(pk); pk.connect(this.stRumbleGain); this.stRumbleGain.connect(this.panner({ x: -1.5, y: 0, z: -0.8 })); }
+  }
+
+  /** Lugares de la cabina donde suena la estructura (paneles, mamparo, techo, piso). */
+  private static HULL_SPOTS: P3[] = [{ x: 0.6, y: 1.1, z: 0.2 }, { x: 0.6, y: -1.1, z: 0.2 }, { x: -1.2, y: 0, z: 0.9 }, { x: -1.6, y: 0.7, z: -0.6 }, { x: -1.6, y: -0.7, z: -0.6 }, { x: 1.4, y: 0, z: 0.8 }];
+  private spot() { return ShipAudio.HULL_SPOTS[Math.floor(Math.random() * ShipAudio.HULL_SPOTS.length)]; }
+
+  /** Tormenta de plasma (0…1): ajusta las capas continuas; los eventos salen de update(). */
+  setStorm(k: number) { this.storm = k; }
+
+  /** Golpe en la estructura: un sacudón de la tormenta (golpe grave y el panel que queda vibrando) y, si es fuerte,
+   *  piezas sueltas que traquetean. */
+  hullImpact(k: number) {
+    if (!this.ctx || !this.enabled) return;
+    this.metal('thunk', 0.35 + 0.65 * k);
+    if (k > 0.4) this.rattle(0.6 + k);
+    if (k > 0.7 && Math.random() < 0.5) this.metal('bang', 0.4 * k, 0.08 + Math.random() * 0.25);
+  }
+
+  /** Reproduce un sonido de metal: muestra sintetizada (nueva hasta tener unas pocas por tipo; después, una al azar a
+   *  otra velocidad, que corre todos sus modos de tono), con su lugar en la cabina y un filtro que lo apaga un poco,
+   *  como se oye a través de la estructura. */
+  private metal(kind: MetalKind, gain: number, delay = 0, at?: P3) {
+    const C = this.ctx!;
+    const pool = this.metalPool[kind];
+    const keep = kind === 'pop' ? 10 : kind === 'groan' ? 7 : 6;
+    let buf: AudioBuffer;
+    if (pool.length < keep) {
+      const x = synthMetal(kind, C.sampleRate);
+      buf = C.createBuffer(1, x.length, C.sampleRate); buf.getChannelData(0).set(x);
+      pool.push(buf);
+    } else buf = pool[Math.floor(Math.random() * pool.length)];
+    const src = C.createBufferSource(); src.buffer = buf; src.playbackRate.value = 0.82 + Math.random() * 0.36;
+    const lp = C.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 2500 + Math.random() * 5000; lp.Q.value = 0.5;
+    const g = C.createGain(); g.gain.value = gain;
+    src.connect(lp); lp.connect(g); g.connect(this.panner(at ?? this.spot()));
+    src.start(C.currentTime + delay);
+  }
+
+  /** Traqueteo de piezas sueltas: una ráfaga de golpecitos agudos. */
+  private rattle(k: number) {
+    const C = this.ctx!, t0 = C.currentTime, out = this.panner(this.spot());
+    const nTicks = 6 + Math.floor(Math.random() * 14 * Math.min(1.5, k));
+    for (let i = 0; i < nTicks; i++) {
+      const t = t0 + i * (0.018 + Math.random() * 0.035);
+      const n = this.noise(); const hp = C.createBiquadFilter(); hp.type = 'bandpass'; hp.frequency.value = 2200 + Math.random() * 2500; hp.Q.value = 3;
+      const g = C.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.05 * Math.min(1.5, k), t + 0.002); g.gain.exponentialRampToValueAtTime(0.0005, t + 0.03);
+      n.connect(hp); hp.connect(g); g.connect(out); n.stop(t + 0.04);
+    }
   }
 
   private noise() { const n = this.ctx!.createBufferSource(); n.buffer = this.noiseBuf; n.loop = true; n.start(); return n; }
@@ -186,6 +249,26 @@ export class ShipAudio {
     this.warpGain.gain.setTargetAtTime(ph === 'forming' ? 0.05 + 0.15 * f : ph === 'transit' ? 0.08 : 0, now, 0.3);
     this.warpOsc.frequency.setTargetAtTime(ph === 'forming' ? 40 + 160 * f : 36, now, 0.3);
     this.warpOsc2.frequency.setTargetAtTime(ph === 'forming' ? 80 + 320 * f : 72, now, 0.3);
+    // tránsito: la estructura trabaja. Siempre algún tic suelto de expansión o contracción; en una tormenta, retumbo
+    // con las ráfagas, torsiones largas, crujidos, tics, estampidos y traqueteos
+    const st = ph === 'transit' ? this.storm : 0;
+    this.stRumbleGain.gain.setTargetAtTime(st * (0.55 + 0.35 * Math.random()), now, 0.08);
+    this.stRumbleLp.frequency.setTargetAtTime(70 + 80 * st, now, 0.3);
+    if (ph === 'transit' && started) {
+      this.popAcc += dt * (0.08 + 2.2 * st);
+      while (this.popAcc > 1) { this.popAcc -= 1 + Math.random(); this.metal(Math.random() < 0.06 + 0.18 * st ? 'bang' : 'pop', 0.12 + 0.4 * st + 0.1 * Math.random()); }
+      if (st > 0.04) {
+        this.groanAcc += dt * (0.1 + 0.55 * st); while (this.groanAcc > 1) { this.groanAcc -= 1 + Math.random(); this.metal('groan', 0.3 + 0.55 * st); }
+        this.creakAcc += dt * (0.2 + 1.5 * st); while (this.creakAcc > 1) { this.creakAcc -= 1 + Math.random(); this.metal('creak', 0.15 + 0.35 * st); }
+        this.rattleAcc += dt * 1.4 * st * st; while (this.rattleAcc > 1) { this.rattleAcc -= 1 + Math.random(); this.rattle(st); }
+      }
+    }
+    // la tobera que se enfría después de un encendido: tics de contracción que se van espaciando (desde popa)
+    if (this.cool > 0.01 && started) {
+      this.cool = Math.max(0, this.cool - dt / 40);
+      this.coolAcc += dt * 1.6 * this.cool * this.cool;
+      while (this.coolAcc > 1) { this.coolAcc -= 1 + Math.random(); this.metal('pop', 0.08 + 0.22 * this.cool, 0, { x: -6 - Math.random() * 3, y: (Math.random() - 0.5) * 1.5, z: (Math.random() - 0.5) * 1.5 }); }
+    }
     // eventos
     if (this.prev.started) {
       if (this.prev.docked && !s.docked) this.clamps(true);
@@ -194,7 +277,7 @@ export class ShipAudio {
       if (this.prev.phase === 'transit' && ph === 'idle') this.whoomp(false);
     }
     const burning = !!act && act.thrustMain > 0;
-    if (this.prev.started && burning !== this.prev.burning) this.engineEvent(burning);
+    if (this.prev.started && burning !== this.prev.burning) { this.engineEvent(burning); if (!burning) this.cool = 1; }
     // mensajes nuevos: logro (misión) o precaución (aviso); las alarmas tienen su propio tono
     if (sim.log.length < this.logSeen) this.logSeen = 0;
     for (let i = this.logSeen; i < sim.log.length; i++) {

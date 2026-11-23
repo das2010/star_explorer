@@ -117,10 +117,12 @@ export class Simulation {
   /** Fracción iluminada del disco de la estrella vista desde la nave (0 en la sombra del planeta). */
   get illumination() { return this.lastIllum; }
 
-  say(level: LogLevel, text: string) {
+  /** keepWarp: una alarma que no corta la aceleración temporal (p. ej. la vibración en el tránsito, que no pide
+   *  ninguna acción inmediata del piloto). */
+  say(level: LogLevel, text: string, keepWarp = false) {
     this.log.push({ t: this.t, level, text });
     if (this.log.length > 500) this.log.shift();
-    if (level === 'alarma') this.stopRequested = true;
+    if (level === 'alarma' && !keepWarp) this.stopRequested = true;
   }
 
   // ── Geometría de la estación ─────────────────────────────────────────────────

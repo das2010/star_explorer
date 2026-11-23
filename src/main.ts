@@ -395,7 +395,24 @@ function frame(nowMs: number) {
   const mass = sim.ship.tel.mass || 72_000;
   const accelBody = new THREE.Vector3(act ? act.thrustMain / mass : 0, 0, 0);
   if (act && act.mdotRcs > 1e-5) accelBody.add(new THREE.Vector3(sim.pilot.trans.x, sim.pilot.trans.y, sim.pilot.trans.z).multiplyScalar(0.006));
-  cockpit.view.update(dt, { accelBody, mainFrac: act ? act.thrustMain / 60_000 : 0, rcs: !!act && act.mdotRcs > 1e-5, forming: sim.warp.phase === 'forming', transit: sim.warp.phase === 'transit' });
+  // tormenta de plasma en el tránsito: sacudones de cámara y golpes en la estructura
+  const storm = sim.warp.phase === 'transit' ? scene.warpStorm : 0;
+  const jolt = scene.takeWarpJolt();
+  if (jolt > 0) { cockpit.view.impulse(0.8 + 2.2 * jolt); audio.hullImpact(jolt); }
+  {
+    // vibración muy intensa: alarma (aviso maestro y tono), a lo sumo una cada 25 s; avisa también cuando remite.
+    // Aceleración de pico estimada del bamboleo de la estructura: ≈ 2,8 g con la tormenta al máximo
+    const tNow = performance.now() / 1000, peakG = storm * 2.8 + jolt * 1.2;
+    if (sim.warp.phase === 'transit' && (storm > 0.72 || jolt > 0.85) && tNow - vibAlarmAt > 25) {
+      vibAlarmAt = tNow; vibAlarmOn = true;
+      sim.say('alarma', `Vibración estructural severa: ≈ ${peakG.toFixed(1).replace('.', ',')} g de pico por la tormenta de plasma del túnel. Tripulación sujeta; la estructura soporta la carga.`, true);
+    } else if (vibAlarmOn && (storm < 0.2 || sim.warp.phase !== 'transit')) {
+      vibAlarmOn = false;
+      if (sim.warp.phase === 'transit') sim.say('aviso', 'La vibración remitió: la tormenta de plasma amainó.');
+    }
+  }
+  audio.setStorm(storm);
+  cockpit.view.update(dt, { accelBody, mainFrac: act ? act.thrustMain / 60_000 : 0, rcs: !!act && act.mdotRcs > 1e-5, forming: sim.warp.phase === 'forming', transit: sim.warp.phase === 'transit', storm });
   if (sim.ship.docked === null && prevDocked) cockpit.view.impulse(0.6);
   prevDocked = sim.ship.docked;
   // rango de la pantalla táctica: lo que importa ahora (objetivo o referencia)
@@ -467,6 +484,8 @@ function loop(nowMs: number) {
 // verificación en desarrollo: avanzar cuadros aunque el navegador frene la animación de una pestaña oculta
 if (import.meta.env.DEV) Object.assign(window, { __frames: (n: number, dtMs = 33) => { last = Math.max(last, performance.now() - dtMs); for (let i = 0; i < n; i++) frame(last + dtMs); } });
 let prevDocked: string | null = sim.ship.docked;
+// alarma de vibración estructural en las tormentas de plasma (tiempo real del último aviso y si está activa)
+let vibAlarmAt = -1e9, vibAlarmOn = false;
 let guideKey = '';
 
 /** Modo técnico opcional: telemetría extensa en un recuadro discreto. */

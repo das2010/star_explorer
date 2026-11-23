@@ -22,6 +22,7 @@ const NP = 1600;        // partículas
 const NNEB = 7;         // nebulosas a la vez
 const NBOLT = 5;        // descargas a la vez
 const NBH = 2;          // agujeros negros a la vez
+const NDEB = 900;       // restos de los agujeros negros que se disuelven
 const BHU = 6;          // el cuadro del agujero negro mide ±BHU radios de sombra
 
 const LOGV = /* glsl */`#include <common>
@@ -31,44 +32,82 @@ const LOGF = /* glsl */`#include <common>
 
 // ── plasma (paredes y fondo de la lente) ──
 const PLASMA = /* glsl */`
-uniform float uTime, uK, uFlash;
+uniform float uTime, uK, uFlash, uStorm;
+// color de cuerpo negro (aproximado) para t = 0 (≈ 1000 K, rojo oscuro) … 1 (≈ 6500 K, blanco)
+vec3 bb(float t){
+  t = clamp(t, 0.0, 1.0);
+  vec3 c = mix(vec3(0.22, 0.01, 0.0), vec3(0.85, 0.15, 0.02), smoothstep(0.0, 0.3, t));
+  c = mix(c, vec3(1.0, 0.45, 0.08), smoothstep(0.25, 0.55, t));
+  c = mix(c, vec3(1.0, 0.74, 0.36), smoothstep(0.5, 0.8, t));
+  return mix(c, vec3(1.0, 0.95, 0.88), smoothstep(0.8, 1.0, t));
+}
+// gas incandescente: turbulencia de dominio deformado dos veces (rizos que se enroscan, como en una llama o una
+// protuberancia solar) que corre hacia la nave; la temperatura sigue a la densidad y es mayor en las láminas de
+// corriente; emite ∝ densidad² con el color de su temperatura; el gas más frío absorbe (bandas de humo); el gas tenue
+// de los bordes emite en líneas (velo rosado, como el H-α)
 vec3 plasma(float x, float a, float layer){
   float t = uTime;
-  float s = x * 0.0026 + t * (1.4 + layer * 1.2);                    // corre hacia la nave
-  float tw = a + x * 0.0009 + t * (0.09 + layer * 0.06) + layer * 2.1;  // y se retuerce
+  float s = x * 0.0024 + t * (1.2 + layer * 0.5);
+  float tw = a + x * 0.0008 + t * (0.07 + layer * 0.03) + layer * 2.3;
   vec2 cs = vec2(cos(tw), sin(tw));
-  vec3 q = vec3(cs * 1.2, s * 0.5 + layer * 7.0);
-  vec3 w = vec3(fbm(q, 3), fbm(q + 5.2, 3), 0.0);
-  float env = fbm(vec3(cs, s * 0.3 + layer * 3.0) + w * 0.8, 4) * 0.5 + 0.5;          // dónde hay plasma
-  float f1 = pow(1.0 - abs(snoise(vec3(cs * 5.0, s * 0.8) + w * 1.1)), 9.0);          // filamentos
-  float f2 = pow(1.0 - abs(snoise(vec3(cs * 13.0, s * 1.7 + 2.0) + w * 1.8)), 16.0);  // hebras finas
-  float knots = smoothstep(0.55, 0.95, snoise(vec3(cs * 3.0, s * 2.5 + 9.0)));       // nudos brillantes que viajan
-  float m = smoothstep(0.3, 0.85, env);
-  vec3 bg = (vec3(0.012, 0.01, 0.035) + vec3(0.12, 0.05, 0.28) * pow(env, 3.0) * 0.6) * (1.0 - layer);
-  vec3 hot = mix(vec3(0.95, 0.32, 0.72), vec3(0.5, 0.85, 1.0), smoothstep(0.15, 0.85, f1));
-  vec3 glow = vec3(0.16, 0.08, 0.36) * smoothstep(0.45, 0.95, env) * (1.0 - layer * 0.6);   // el resplandor difuso del plasma denso
-  return bg + glow + (hot * f1 * 2.1 + vec3(0.85, 0.9, 1.0) * f2 * 1.5) * m * (0.6 + 1.2 * knots);
+  vec3 q = vec3(cs * 1.4, s * 0.8 + layer * 11.0);
+  vec3 w1 = vec3(fbm(q + vec3(0.0, 0.0, t * 0.15), 3), fbm(q + 5.2, 3), 0.0);
+  float ws = 1.5 + 1.6 * uStorm;   // en una tormenta la turbulencia se retuerce mucho más
+  vec3 w2 = vec3(fbm(q * 1.7 + w1 * ws + 1.3, 3), fbm(q * 1.7 + w1 * ws + 7.9, 3), 0.0);
+  float dens = fbm(q * vec3(1.0, 1.0, 0.7) + w2 * 1.3, layer > 0.5 ? 4 : 5) * 0.5 + 0.5;
+  float sheet = smoothstep(0.45, 1.0, 1.0 - abs(snoise(vec3(cs * 2.2, s * 0.8) + w2 * 1.4)));   // láminas anchas y suaves
+  float fine = layer > 0.5 ? 0.5 : fbm(vec3(cs * 9.0, s * 3.0) + w2 * 2.0, 2) * 0.5 + 0.5;
+  float T = clamp(0.1 + 0.6 * smoothstep(0.3, 0.9, dens) + 0.22 * sheet * dens + 0.15 * (fine - 0.5) + 0.18 * uStorm * sheet, 0.0, 1.0);
+  float em = pow(smoothstep(0.22, 0.95, dens), 1.5) * (0.6 + 0.5 * sheet);
+  float absorb = layer > 0.5 ? 0.0 : smoothstep(0.42, 0.8, fbm(q * 2.3 + w1 * 2.0 + 3.0, 3) * 0.5 + 0.5) * (1.0 - T) * 0.85;
+  vec3 col = bb(T) * em * (1.1 + 1.2 * T) * (1.0 - absorb);
+  col += bb(T * 0.6) * smoothstep(0.3, 0.9, dens) * 0.12;   // luz dispersada en el gas: un resplandor de volumen, sin bordes
+  col += vec3(0.5, 0.07, 0.2) * smoothstep(0.25, 0.5, dens) * (1.0 - smoothstep(0.5, 0.8, dens)) * 0.16;
+  return col;
 }
 vec3 wallCol(float x, float a, float layer){
   vec3 col = plasma(x, a, layer);
-  col *= mix(1.0, 1.8, smoothstep(${(FAR * 0.45).toFixed(1)}, ${FAR.toFixed(1)}, x)) * smoothstep(-260.0, 120.0, x);   // luz al fondo, penumbra detrás
-  col += vec3(0.55, 0.6, 1.0) * uFlash * 0.35 * smoothstep(1100.0, 0.0, x) * (1.0 - layer);   // destello de una descarga
+  // destello de una descarga: aclara y azula el gas que hay (donde no hay gas no ilumina nada)
+  float lum = dot(col, vec3(0.3, 0.55, 0.15));
+  col += vec3(0.75, 0.7, 1.0) * uFlash * min(1.0, lum * 2.5) * 0.35 * smoothstep(1100.0, 0.0, x) * (1.0 - layer);
+  // luz hacia el fondo; los dos extremos se deshacen (detrás de la nave y en el punto de fuga)
+  float ends = smoothstep(-380.0, 60.0, x) * (1.0 - smoothstep(${(FAR * 0.82).toFixed(1)}, ${FAR.toFixed(1)}, x));
+  col *= mix(1.0, 1.8, smoothstep(${(FAR * 0.45).toFixed(1)}, ${(FAR * 0.85).toFixed(1)}, x)) * ends;
   return col * uK;
 }`;
 
 const WALL_V = /* glsl */`${LOGV}
-varying vec3 vP;
-void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-#include <logdepthbuf_vertex>
+uniform float uTime, uLayer, uRad, uStorm;
+varying vec3 vP; varying vec3 vW; varying vec3 vN;
+${NOISE}
+void main(){
+  vec3 p = position;
+  float a = atan(p.z, p.y), t = uTime;
+  // radio irregular: bultos grandes que avanzan y cambian, y ondulaciones más chicas
+  vec3 q = vec3(cos(a) * 1.3, sin(a) * 1.3, p.x * 0.0022 + t * 0.35 + uLayer * 5.0);
+  float k = 1.0 + (0.26 + 0.2 * uStorm) * fbm(q, 3) + (0.09 + 0.1 * uStorm) * snoise(vec3(cos(a) * 3.0, sin(a) * 3.0, p.x * 0.006 + t * (0.6 + 1.2 * uStorm) + uLayer * 3.0));
+  // el eje serpentea (no junto a la nave: ahí el túnel la envuelve)
+  vec2 off = vec2(snoise(vec3(p.x * 0.0014, t * 0.18, 1.0 + uLayer)), snoise(vec3(p.x * 0.0014, t * 0.18, 7.0 + uLayer))) * uRad * 0.35 * smoothstep(150.0, 900.0, abs(p.x));
+  p.yz = p.yz * k + off;
+  vP = position;
+  vec4 wp = modelMatrix * vec4(p, 1.0); vW = wp.xyz;
+  vN = normalize(mat3(modelMatrix) * vec3(0.0, normalize(p.yz - off)));
+  gl_Position = projectionMatrix * viewMatrix * wp;
+  #include <logdepthbuf_vertex>
 }`;
 const WALL_F = /* glsl */`${LOGF}
-uniform float uLayer, uAmp;
-varying vec3 vP;
+uniform float uLayer, uAmp, uOutside;
+varying vec3 vP; varying vec3 vW; varying vec3 vN;
 ${NOISE}
 ${PLASMA}
 void main(){
   #include <logdepthbuf_fragment>
-  gl_FragColor = vec4(wallCol(vP.x, atan(vP.z, vP.y), uLayer) * uAmp, 1.0);
+  vec3 col = wallCol(vP.x, atan(vP.z, vP.y), uLayer) * uAmp;
+  // visto desde afuera: el gas de canto se desvanece y las zonas tenues se abren en jirones
+  float facing = abs(dot(normalize(vN), normalize(cameraPosition - vW)));
+  float lum = dot(col, vec3(0.3, 0.55, 0.15));
+  col *= mix(1.0, smoothstep(0.05, 0.75, facing) * smoothstep(0.02, 0.18, lum), uOutside);
+  gl_FragColor = vec4(col, 1.0);
 }`;
 
 // ── billboard común (nebulosas, punto de fuga): un cuadro siempre de frente a la cámara ──
@@ -125,7 +164,7 @@ void main(){
   #include <logdepthbuf_vertex>
 }`;
 const BH_F = /* glsl */`${LOGF}
-uniform float uSize, uAlpha, uSeed, uTimeL, uSmear, uSpin, uIncl, uDiskRot, uSpinK;
+uniform float uSize, uAlpha, uSeed, uTimeL, uSmear, uSpin, uIncl, uDiskRot, uSpinK, uBlur, uDiss, uDissK;
 uniform vec3 uHot, uWarm, uCamObj, uBhPos; uniform vec2 uMot;
 varying vec2 vUv; varying vec3 vObj;
 ${NOISE}
@@ -156,13 +195,17 @@ void main(){
   float phs = atan(qs.y, qs.x);
   float rS = 1.0 - 0.16 * uSpinK * smoothstep(0.15, 1.0, cos(phs - uSpin));
   float r = length(qs);
-  float inS = 1.0 - smoothstep(rS * 0.985, rS * 1.015, r);
+  // al pasar junto a la nave se ve difuminado: el borde de la sombra se ablanda
+  float soft = 0.015 + 0.55 * uBlur;
+  float inS = (1.0 - smoothstep(rS * (1.0 - soft), rS * (1.0 + soft), r)) * (1.0 - 0.35 * uBlur);
   // ── lente gravitatoria sobre el plasma de atrás: el rayo del píxel se desvía hacia el agujero ──
   vec3 o = uCamObj, d = normalize(vObj - o), bd = normalize(uBhPos - o);
   float thS = uSize / ${BHU.toFixed(1)} / length(uBhPos - o);
   float beta = acos(clamp(dot(d, bd), -1.0, 1.0));
   float thE = 1.75 * thS;
-  float al = min(3.0, thE * thE / max(beta, 1e-6));
+  // la desviación se anula de a poco hacia el borde del cuadro: la imagen desviada empalma con la pared real (antes
+  // se cortaba en seco y se veía una burbuja)
+  float al = min(3.0, thE * thE / max(beta, 1e-6)) * (1.0 - smoothstep(${(BHU * 0.4).toFixed(2)}, ${(BHU * 0.92).toFixed(2)}, r0));
   vec3 ax = cross(d, bd); float axl = length(ax);
   vec3 dl = d;
   if (axl > 1e-7) { ax /= axl; dl = d * cos(al) + cross(ax, d) * sin(al) + ax * dot(ax, d) * (1.0 - cos(al)); }
@@ -173,6 +216,9 @@ void main(){
   vec3 bg = vec3(0.0);
   float A = dl.y * dl.y + dl.z * dl.z, B = 2.0 * (o.y * dl.y + o.z * dl.z), C = o.y * o.y + o.z * o.z - ${(R * R).toFixed(1)};
   if (A > 1e-8) { float tt = (-B + sqrt(max(0.0, B * B - 4.0 * A * C))) / (2.0 * A); vec3 h = o + dl * tt; bg = wallCol(h.x, atan(h.z, h.y), 0.0); }
+  // la capa interior también se ve desviada (si no, dentro del cuadro faltaba y se notaba el disco)
+  float Ci = o.y * o.y + o.z * o.z - ${(R * 0.74 * R * 0.74).toFixed(1)};
+  if (A > 1e-8 && Ci < 0.0) { float ti = (-B + sqrt(max(0.0, B * B - 4.0 * A * Ci))) / (2.0 * A); vec3 hi = o + dl * ti; bg += wallCol(hi.x, atan(hi.z, hi.y), 1.0) * 0.55; }
   // ── disco algo inclinado: imagen directa, brillo Doppler y su imagen secundaria sobre la sombra ──
   float cr = cos(uDiskRot), sr = sin(uDiskRot);
   vec2 qd = vec2(cr * q.x + sr * q.y, -sr * q.x + cr * q.y);
@@ -182,7 +228,7 @@ void main(){
   float dop = 1.0 + 0.85 * sin(uIncl) * cos(thd);              // el lado +x del disco se acerca
   vec3 dcol = diskEm(rd, thd) * pow(dop, 3.0);
   dcol = mix(dcol, dcol * vec3(0.75, 0.9, 1.25), clamp(dop - 1.0, 0.0, 1.0)) * mix(vec3(1.0), vec3(1.2, 0.75, 0.55), clamp(1.0 - dop, 0.0, 1.0));
-  vec3 em = dcol * mix(1.0 - inS, 1.0, front);
+  vec3 em = dcol * mix(1.0 - inS, 1.0, front) * (1.0 - 0.55 * uBlur);
   // imagen secundaria: la cara trasera del disco curvada por encima y por debajo de la sombra, pegada al anillo
   float th2 = atan(qs.y, qs.x);
   if (r > rS && r < rS * 1.5) {
@@ -190,11 +236,35 @@ void main(){
     em += diskEm(1.8 + (r / rS - 1.0) * 5.5, th2 + 3.14159) * 0.6 * tilt * smoothstep(rS * 1.5, rS * 1.08, r);
   }
   // anillo de fotones, más brillante del lado que se acerca
-  em += uHot * 2.0 * exp(-pow((r - rS * 1.035) / 0.028, 2.0)) * (0.6 + 0.5 * (1.0 + cos(th2 - uSpin)));
+  float rw = 0.028 * (1.0 + 6.0 * uBlur);
+  em += uHot * 2.0 / (1.0 + 3.0 * uBlur) * exp(-pow((r - rS * 1.035) / rw, 2.0)) * (0.6 + 0.5 * (1.0 + cos(th2 - uSpin)));
   // composición: dentro del cuadro la pared se reemplaza por su imagen desviada; la sombra es negra
-  float wl = smoothstep(${BHU.toFixed(1)}, ${(BHU * 0.55).toFixed(1)}, r0);
+  float wl = (1.0 - smoothstep(${(BHU * 0.35).toFixed(2)}, ${(BHU * 0.95).toFixed(2)}, r0)) * (1.0 - 0.5 * uBlur);
   vec3 col = bg * wl * (1.0 - inS) + em;
-  gl_FragColor = vec4(col * uAlpha, max(wl, inS) * uAlpha);
+  float aOut = max(wl, inS);
+  // al pasar junto a la nave se deshace en granos: cada grano se encoge hasta un punto y se apaga a su turno
+  if (uDiss > 0.0) {
+    // granos redondos con centros al azar (sin grilla visible); a su turno cada uno se encoge hasta un punto y se
+    // apaga, primero los de afuera
+    float gs = mix(13.0, 6.0, uDissK);   // con poca intensidad, granos finos que casi no se notan
+    vec2 g = q0 * gs, gi = floor(g);
+    float m = 0.0;
+    for (int yy = -1; yy <= 1; yy++) for (int xx = -1; xx <= 1; xx++) {
+      vec2 c = gi + vec2(float(xx), float(yy));
+      vec2 hh = fract(sin(vec2(dot(c, vec2(127.1, 311.7)), dot(c, vec2(269.5, 183.3))) + uSeed) * 43758.5453);
+      vec2 ctr = c + 0.5 + (hh - 0.5) * 0.7;
+      float order = hh.x * 0.7 + 0.3 * (1.0 - smoothstep(0.0, ${BHU.toFixed(1)}, length(ctr) / gs));
+      float life = clamp((order + 0.2 - uDiss) / 0.4, 0.0, 1.0);
+      float rad = 0.95 * life;
+      m = max(m, smoothstep(rad, rad * 0.55, length(g - ctr)) * (0.45 + 0.55 * life));
+    }
+    // intensidad propia de cada agujero: casi siempre un desvanecimiento suave con un grano apenas visible; a veces
+    // se rompe de verdad en granos
+    float fade = 1.0 - smoothstep(0.1, 1.0, uDiss);
+    float k = mix(fade, m * (0.55 + 0.45 * fade), uDissK);
+    col *= k; aOut *= k;
+  }
+  gl_FragColor = vec4(col * uAlpha, aOut * uAlpha);
 }`;
 
 // ── partículas ──
@@ -208,6 +278,20 @@ uniform float uK; varying vec3 vC;
 void main(){
   #include <logdepthbuf_fragment>
   vec2 p = gl_PointCoord - 0.5; float r = length(p) * 2.0; float a = exp(-r * r * 4.0) * uK * 1.5;
+  gl_FragColor = vec4(vC * a, a);
+}`;
+
+// ── restos de un agujero negro: puntos con su propio brillo ──
+const DEB_V = /* glsl */`${LOGV}
+uniform float uScale; attribute float aSize; attribute vec3 aCol; attribute float aA; varying vec3 vC; varying float vA;
+void main(){ vC = aCol; vA = aA; vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mv; gl_PointSize = aSize * uScale / max(1.0, -mv.z);
+#include <logdepthbuf_vertex>
+}`;
+const DEB_F = /* glsl */`${LOGF}
+varying vec3 vC; varying float vA;
+void main(){
+  #include <logdepthbuf_fragment>
+  vec2 p = gl_PointCoord - 0.5; float r = length(p) * 2.0; float a = exp(-r * r * 4.0) * vA * 1.8;
   gl_FragColor = vec4(vC * a, a);
 }`;
 
@@ -229,14 +313,14 @@ void main(){
 
 const rnd = (a: number, b: number) => a + Math.random() * (b - a);
 const RAINBOW: [number, number, number][][] = [
-  [[0.35, 0.1, 0.6], [0.3, 0.75, 1.0]], [[0.6, 0.12, 0.4], [1.0, 0.55, 0.3]], [[0.1, 0.25, 0.6], [0.4, 1.0, 0.85]],
-  [[0.45, 0.1, 0.2], [1.0, 0.35, 0.6]], [[0.2, 0.1, 0.5], [0.75, 0.6, 1.0]],
+  [[0.45, 0.08, 0.04], [1.0, 0.55, 0.25]], [[0.5, 0.1, 0.25], [1.0, 0.45, 0.55]], [[0.12, 0.2, 0.35], [0.55, 0.8, 0.95]],
+  [[0.4, 0.15, 0.05], [1.0, 0.75, 0.4]], [[0.3, 0.06, 0.12], [0.95, 0.35, 0.3]],
 ];
 const randUnit = () => { const v = new THREE.Vector3(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)); return v.lengthSq() > 1e-6 ? v.normalize() : new THREE.Vector3(1, 0, 0); };
 
 type U = Record<string, { value: number | THREE.Vector3 | THREE.Vector2 }>;
 interface Neb { m: THREE.Mesh; u: U; p: THREE.Vector3; v: number; size: number }
-interface Bh { m: THREE.Mesh; u: U; p: THREE.Vector3; v: number; live: boolean }
+interface Bh { m: THREE.Mesh; u: U; p: THREE.Vector3; v: number; live: boolean; diss: number; dissK: number }
 interface Bolt { m: THREE.Mesh; life: number; max: number; strokes: number[] }
 
 /** Rayo fractal: desplazamiento del punto medio, perpendicular al tramo, cada nivel con la mitad (algo más) de amplitud. */
@@ -261,23 +345,44 @@ export class WarpTunnel {
   flash = 0;
   /** Densidad elegida en los ajustes de partículas (0 apagadas … 1 completas). */
   density = 1;
-  private wallU = { uTime: { value: 0 }, uK: { value: 0 }, uFlash: { value: 0 } };
+  private wallU = { uTime: { value: 0 }, uK: { value: 0 }, uFlash: { value: 0 }, uStorm: { value: 0 } };
+  /** Tormenta de plasma en curso (0…1, con sus ráfagas): sacude la nave y hace crujir la estructura. */
+  storm = 0;
+  /** Calma (0…1): el plasma se vuelve tenue. */
+  calm = 0;
+  private wx: { state: 'normal' | 'calm' | 'storm'; until: number } = { state: 'normal', until: 0 };
+  private stormS = 0; private jolt = 0;
+  /** Sacudón pendiente (0…1): lo toma la cabina (golpe de cámara) y el sonido (impacto en la estructura). */
+  takeJolt(): number { const j = this.jolt; this.jolt = 0; return j; }
   private ptU = { uScale: { value: 380 }, uK: { value: 0 } };
   private pts: THREE.Points; private ptPos = new Float32Array(NP * 3); private ptV = new Float32Array(NP);
-  private glow: THREE.Mesh; private glowU = { uColor: { value: new THREE.Vector3(0.85, 0.8, 1.0) }, uAlpha: { value: 0 }, uSize: { value: 260 } };
+  private deb!: THREE.Points; private debPos = new Float32Array(NDEB * 3); private debCol = new Float32Array(NDEB * 3);
+  private debA = new Float32Array(NDEB); private debSize = new Float32Array(NDEB); private debVel = new Float32Array(NDEB * 3);
+  private debLife = new Float32Array(NDEB); private debMax = new Float32Array(NDEB); private debPk = new Float32Array(NDEB); private debNext = 0; private debAcc = 0;
+  private glow: THREE.Mesh; private glowU = { uColor: { value: new THREE.Vector3(1.0, 0.82, 0.6) }, uAlpha: { value: 0 }, uSize: { value: 620 } };
   private nebs: Neb[] = []; private bhs: Bh[] = []; private bolts: Bolt[] = [];
   private boltMat: THREE.ShaderMaterial[] = [];
+  /** Intensidad del tramo en curso (envolvente del viaje): la cabina la sigue. */
+  intensity = 1;
   private t = 0; private k = 0; private tEnter = -1; private nextBolt = 0; private nextBh = 3; private speed = 1;
 
   constructor() {
     this.group.visible = false;
     // paredes: la exterior y una capa interior más rala y rápida (profundidad)
     for (const [layer, rad, amp] of [[0, R, 1], [1, R * 0.74, 0.55]]) {
-      const wg = new THREE.CylinderGeometry(rad, rad, FAR + 400, 96, 24, true);
+      const wg = new THREE.CylinderGeometry(rad, rad, FAR + 400, 128, 160, true);
       wg.rotateZ(-Math.PI / 2); wg.translate((FAR - 400) / 2, 0, 0);   // eje sobre +X, de −400 a FAR
-      const wall = new THREE.Mesh(wg, new THREE.ShaderMaterial({ uniforms: { ...this.wallU, uLayer: { value: layer }, uAmp: { value: amp } }, vertexShader: WALL_V, fragmentShader: WALL_F,
-        side: layer ? THREE.DoubleSide : THREE.BackSide, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+      const wu = { ...this.wallU, uLayer: { value: layer }, uAmp: { value: amp }, uRad: { value: rad }, uOutside: { value: 0 } };
+      const wall = new THREE.Mesh(wg, new THREE.ShaderMaterial({ uniforms: wu, vertexShader: WALL_V, fragmentShader: WALL_F,
+        side: THREE.DoubleSide, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
       wall.renderOrder = layer; wall.frustumCulled = false;
+      // ¿la cámara está afuera del túnel? (vista externa lejana): entonces se ve como un gas, sin silueta
+      const cl = new THREE.Vector3();
+      wall.onBeforeRender = (_r, _s, camera) => {
+        cl.copy(camera.position); this.group.worldToLocal(cl);
+        const rr = Math.hypot(cl.y, cl.z);
+        wu.uOutside.value = Math.max(Math.min(1, Math.max(0, (rr - rad * 0.6) / (rad * 0.4))), cl.x < -300 || cl.x > FAR ? 1 : 0);
+      };
       this.group.add(wall);
     }
     // luz del fondo
@@ -300,14 +405,14 @@ export class WarpTunnel {
     for (let i = 0; i < NBH; i++) {
       const u: U = {
         ...this.wallU, uSeed: { value: Math.random() * 50 }, uAlpha: { value: 0 }, uSize: { value: 300 }, uTimeL: { value: 0 }, uSmear: { value: 0 },
-        uSpin: { value: 0 }, uSpinK: { value: 1 }, uIncl: { value: 0.3 }, uDiskRot: { value: 0 },
+        uSpin: { value: 0 }, uSpinK: { value: 1 }, uIncl: { value: 0.3 }, uDiskRot: { value: 0 }, uBlur: { value: 0 }, uDiss: { value: 0 }, uDissK: { value: 0.3 },
         uHot: { value: new THREE.Vector3(1.0, 0.92, 0.75) }, uWarm: { value: new THREE.Vector3(1.0, 0.45, 0.12) },
         uCamObj: { value: new THREE.Vector3() }, uBhPos: { value: new THREE.Vector3() }, uMot: { value: new THREE.Vector2(1, 0) },
       };
       const m = new THREE.Mesh(quad, new THREE.ShaderMaterial({ uniforms: u, vertexShader: BH_V, fragmentShader: BH_F, transparent: true, depthWrite: false,
         blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor }));
       m.renderOrder = 4; m.frustumCulled = false; m.visible = false;
-      const b: Bh = { m, u, p: new THREE.Vector3(), v: 0, live: false };
+      const b: Bh = { m, u, p: new THREE.Vector3(), v: 0, live: false, diss: 0, dissK: 0.3 };
       // cámara en el marco del túnel y dirección en pantalla del movimiento aparente (para la estela)
       const tmpA = new THREE.Vector3(), tmpB = new THREE.Vector3();
       m.onBeforeRender = (_r, _s, camera) => {
@@ -319,7 +424,7 @@ export class WarpTunnel {
         if (mv.lengthSq() > 1e-12) mv.normalize(); else mv.set(1, 0);   // hacia donde se mueve en la pantalla: la estela queda del otro lado, hacia el punto de fuga
         // velocidad angular aparente → largo de la estela
         const D = tmpA.length(), sinT = Math.sqrt(Math.max(0, 1 - (-tmpA.z / D) ** 2));
-        u.uSmear.value = Math.min(1.2, (b.v * this.speed * sinT / D) * 0.9);
+        u.uSmear.value = Math.min(1.2, (b.v * this.speed * sinT / D) * 0.9) + 1.6 * (u.uBlur.value as number);
       };
       this.bhs.push(b); this.group.add(m);
     }
@@ -327,7 +432,7 @@ export class WarpTunnel {
     const col = new Float32Array(NP * 3), size = new Float32Array(NP);
     for (let i = 0; i < NP; i++) {
       this.spawnPt(i, rnd(-300, FAR));
-      const c = Math.random(); const cc = c < 0.5 ? [0.8, 0.85, 1.0] : c < 0.8 ? [0.55, 0.85, 1.0] : [0.85, 0.6, 1.0];
+      const c = Math.random(); const cc = c < 0.45 ? [1.0, 0.8, 0.55] : c < 0.8 ? [1.0, 0.55, 0.22] : [1.0, 0.95, 0.85];   // chispas: anaranjadas, ámbar y blancas
       col.set(cc, i * 3); size[i] = rnd(1.5, 4.5) * (Math.random() < 0.06 ? 2.5 : 1);
     }
     const pg = new THREE.BufferGeometry();
@@ -337,6 +442,15 @@ export class WarpTunnel {
     this.pts = new THREE.Points(pg, new THREE.ShaderMaterial({ uniforms: this.ptU, vertexShader: PT_V, fragmentShader: PT_F, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
     this.pts.renderOrder = 5; this.pts.frustumCulled = false;
     this.group.add(this.pts);
+    // restos de los agujeros negros que se disuelven
+    const dg = new THREE.BufferGeometry();
+    dg.setAttribute('position', new THREE.BufferAttribute(this.debPos, 3));
+    dg.setAttribute('aCol', new THREE.BufferAttribute(this.debCol, 3));
+    dg.setAttribute('aSize', new THREE.BufferAttribute(this.debSize, 1));
+    dg.setAttribute('aA', new THREE.BufferAttribute(this.debA, 1));
+    this.deb = new THREE.Points(dg, new THREE.ShaderMaterial({ uniforms: this.ptU, vertexShader: DEB_V, fragmentShader: DEB_F, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+    this.deb.renderOrder = 5; this.deb.frustumCulled = false;
+    this.group.add(this.deb);
     // descargas (la geometría se arma en cada golpe)
     for (let i = 0; i < NBOLT; i++) {
       const mat = new THREE.ShaderMaterial({ uniforms: { uA: { value: 0 }, uGlow: { value: 0 } }, vertexShader: BOLT_V, fragmentShader: BOLT_F, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide });
@@ -348,6 +462,28 @@ export class WarpTunnel {
   }
 
   setPixelRatio(pr: number) { this.ptU.uScale.value = pr * 380; }
+
+  /** Lluvia de partículas de un agujero negro que se disuelve: salen de su disco y su anillo, con su color. */
+  private emitDebris(b: Bh, count: number) {
+    this.debAcc += count;
+    const size = b.u.uSize.value as number, rS = size / BHU;
+    const hot = b.u.uHot.value as THREE.Vector3, warm = b.u.uWarm.value as THREE.Vector3;
+    while (this.debAcc >= 1) {
+      this.debAcc -= 1;
+      const i = this.debNext; this.debNext = (this.debNext + 1) % NDEB;
+      const a = rnd(0, Math.PI * 2), rr = rS * (Math.random() < 0.35 ? rnd(1.0, 1.15) : rnd(1.5, 4.2));   // del anillo o del disco
+      const ou = new THREE.Vector3(0, Math.cos(a), Math.sin(a));
+      this.debPos.set([b.p.x + rnd(-0.3, 0.3) * rS, b.p.y + ou.y * rr, b.p.z + ou.z * rr], i * 3);
+      // siguen el movimiento del agujero y se abren hacia afuera, girando con el disco
+      const sp = rnd(10, 55), sw = rnd(10, 40);
+      this.debVel.set([-b.v * this.speed * rnd(0.7, 1.0), ou.y * sp - ou.z * sw, ou.z * sp + ou.y * sw], i * 3);
+      const c = Math.random(), col = c < 0.4 ? hot : warm;
+      this.debCol.set([col.x, col.y, col.z], i * 3);
+      this.debSize[i] = rnd(1.0, 3.2) * (rr < rS * 1.2 ? 1.3 : 1) * (0.6 + 0.4 * b.dissK);
+      this.debPk[i] = 0.25 + 0.75 * b.dissK;
+      this.debMax[i] = this.debLife[i] = rnd(1.2, 2.8);
+    }
+  }
 
   private spawnPt(i: number, x: number) {
     const r = Math.sqrt(rnd(0.003, 0.85)) * R, a = rnd(0, Math.PI * 2);
@@ -362,7 +498,9 @@ export class WarpTunnel {
   private spawnBh(b: Bh) {
     // cerca de la pared: pasa por el costado (nunca por el eje, donde va la nave)
     const a = rnd(0, Math.PI * 2), r = R * rnd(0.6, 0.78);
-    b.p.set(FAR + 200, Math.cos(a) * r, Math.sin(a) * r); b.v = rnd(380, 620); b.live = true;
+    b.p.set(FAR + 200, Math.cos(a) * r, Math.sin(a) * r); b.v = rnd(380, 620); b.live = true; b.diss = 0;
+    // intensidad de la disolución: casi siempre sutil, de vez en cuando intensa
+    b.dissK = 0.06 + 0.94 * Math.pow(Math.random(), 2.6); b.u.uDissK.value = b.dissK;
     const u = b.u;
     u.uSize.value = rnd(110, 190); u.uSeed.value = Math.random() * 50;
     u.uSpin.value = rnd(0, Math.PI * 2); u.uSpinK.value = rnd(0.5, 1); u.uIncl.value = rnd(0.2, 0.5); u.uDiskRot.value = rnd(0, Math.PI * 2);
@@ -432,13 +570,38 @@ export class WarpTunnel {
   }
 
   /** transit: hay tránsito en curso · dt: tiempo real del cuadro (s). */
-  update(transit: boolean, dt: number, shipQ: THREE.Quaternion) {
-    if (!transit) { this.group.visible = false; this.tEnter = -1; this.flash = 0; this.k = 0; return; }
-    if (this.tEnter < 0) { this.tEnter = this.t; this.flash = 1; this.nextBolt = this.t + 0.8; this.nextBh = this.t + rnd(2.5, 5); }
+  /** Intensidad del túnel a lo largo del viaje (0…1): tenue al salir, crece hasta la mitad y se atenúa hacia el final. */
+  static envelope(p: number): number {
+    const s = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+    return 0.2 + 0.8 * s(0.03, 0.5, p) * (1 - s(0.62, 1.0, p));
+  }
+
+  /** transit: hay tránsito en curso · dt: tiempo real del cuadro (s) · progress: fracción del tramo recorrida. */
+  update(transit: boolean, dt: number, shipQ: THREE.Quaternion, progress = 0.5) {
+    if (!transit) { this.group.visible = false; this.tEnter = -1; this.flash = 0; this.k = 0; this.storm = this.calm = this.stormS = 0; this.jolt = 0; this.wx = { state: 'normal', until: 0 }; return; }
+    if (this.tEnter < 0) { this.tEnter = this.t; this.flash = 1; this.nextBolt = this.t + 0.8; this.nextBh = this.t + rnd(18, 45); this.wx = { state: 'normal', until: this.t + rnd(6, 14) }; }
     this.t += dt;
     const since = this.t - this.tEnter;
-    this.k = Math.min(1, since / 1.4);                               // el túnel se abre en ≈ 1,4 s
-    const speed = this.speed = 0.35 + 0.65 * Math.min(1, since / 2.5);   // y acelera
+    const env = this.intensity = WarpTunnel.envelope(progress);
+    // clima del túnel: períodos al azar de calma (plasma tenue) y de tormenta (agitado, rápido, con descargas y sacudones)
+    if (this.t > this.wx.until) {
+      const r = Math.random();
+      this.wx = this.wx.state !== 'normal' ? { state: 'normal', until: this.t + rnd(10, 28) }
+        : r < 0.42 ? { state: 'calm', until: this.t + rnd(8, 20) }
+        : r < 0.8 ? { state: 'storm', until: this.t + rnd(5, 13) }
+        : { state: 'normal', until: this.t + rnd(8, 18) };
+    }
+    const tS = this.wx.state === 'storm' ? 1 : 0, tC = this.wx.state === 'calm' ? 1 : 0;
+    this.stormS += (tS - this.stormS) * Math.min(1, dt * (tS > this.stormS ? 0.9 : 0.35));   // crece en ~1 s, amaina despacio
+    this.calm += (tC - this.calm) * Math.min(1, dt * 0.35);
+    // ráfagas dentro de la tormenta (más fuertes a mitad del viaje)
+    const gust = 0.55 + 0.45 * Math.sin(this.t * 1.7 + Math.sin(this.t * 0.63) * 2.0) * Math.sin(this.t * 0.91 + 1.3);
+    this.storm = this.stormS * gust * (0.45 + 0.55 * env);
+    if (this.storm > 0.05 && Math.random() < dt * (0.4 + 3.2 * this.storm)) this.jolt = Math.max(this.jolt, Math.min(1, this.storm * rnd(0.5, 1.3)));
+    const weather = (1 - 0.65 * this.calm) * (1 + 0.28 * this.stormS);
+    this.k = Math.min(1, since / 1.4) * env * weather;                // el túnel se abre en ≈ 1,4 s, con la intensidad del tramo y el clima
+    const speed = this.speed = (0.35 + 0.65 * Math.min(1, since / 2.5)) * (1 + 0.9 * this.stormS) * (1 - 0.3 * this.calm);   // y acelera
+    this.wallU.uStorm.value = this.stormS * (0.6 + 0.4 * gust);
     this.group.visible = true;
     this.group.quaternion.copy(shipQ);
     this.group.updateMatrixWorld();
@@ -447,7 +610,7 @@ export class WarpTunnel {
     if (this.t > this.nextBolt && this.density > 0) {
       const free = this.bolts.find(b => b.life <= 0);
       if (free) this.strike(free);
-      this.nextBolt = this.t + -Math.log(1 - Math.random() * 0.98) / 1.2;
+      this.nextBolt = this.t + -Math.log(1 - Math.random() * 0.98) / ((1.6 * env * env + 0.08) * (1 + 5 * this.stormS) * (1 - 0.8 * this.calm));   // casi sin descargas en los extremos y en calma; muchas en una tormenta
     }
     this.bolts.forEach((b, i) => {
       if (b.life <= 0) { b.m.visible = false; return; }
@@ -463,8 +626,9 @@ export class WarpTunnel {
     });
     this.flash = Math.max(this.flash - dt * 4.5, Math.min(1, strokeFlash * 0.8));
     this.wallU.uTime.value += dt * speed; this.wallU.uK.value = this.k; this.wallU.uFlash.value = this.flash;
-    this.glowU.uAlpha.value = this.k * (0.6 + 0.1 * Math.sin(this.t * 3.1)) + 1.5 * Math.max(0, 1 - since);
-    this.glowU.uSize.value = 260 + 1400 * Math.max(0, 1 - since * 0.8);   // estallido de entrada
+    // el fondo del túnel: el gas más caliente, una luz amplia (sin ella, el extremo del cilindro se veía como un hueco negro)
+    this.glowU.uAlpha.value = this.k * (0.85 + 0.1 * Math.sin(this.t * 3.1)) + 1.5 * Math.max(0, 1 - since);
+    this.glowU.uSize.value = 620 + 1100 * Math.max(0, 1 - since * 0.8);   // estallido de entrada
     // partículas
     const np = Math.round(NP * this.density);
     for (let i = 0; i < np; i++) {
@@ -488,17 +652,35 @@ export class WarpTunnel {
       n.u.uAlpha.value = this.k * 0.85 * Math.min(1, (FAR + 300 - x) / 500) * (0.35 + 0.65 * (1 - x / FAR));   // lejos, tenues
       n.u.uTime.value = this.t;
     });
+    // restos: avanzan, se frenan un poco y se apagan
+    for (let i = 0; i < NDEB; i++) {
+      if (this.debLife[i] <= 0) { this.debA[i] = 0; continue; }
+      this.debLife[i] -= dt;
+      const u = 1 - this.debLife[i] / this.debMax[i];
+      for (let k = 0; k < 3; k++) { this.debPos[i * 3 + k] += this.debVel[i * 3 + k] * dt; if (k) this.debVel[i * 3 + k] *= 1 - dt * 0.4; }
+      this.debA[i] = Math.max(0, this.k > 0 ? this.debPk[i] * (1 - u) * (1 - u) * (0.7 + 0.3 * Math.random()) : 0);
+    }
+    { const ga = this.deb.geometry.attributes;
+      (ga.position as THREE.BufferAttribute).needsUpdate = true; (ga.aA as THREE.BufferAttribute).needsUpdate = true;
+      (ga.aCol as THREE.BufferAttribute).needsUpdate = true; (ga.aSize as THREE.BufferAttribute).needsUpdate = true; }
     // agujeros negros
     if (this.t > this.nextBh && this.density > 0) {
       const free = this.bhs.find(b => !b.live);
       if (free) this.spawnBh(free);
-      this.nextBh = this.t + rnd(5, 11);
+      this.nextBh = this.t + rnd(35, 90) / (0.25 + env);   // raros
     }
     for (const b of this.bhs) {
       if (!b.live) { b.m.visible = false; continue; }
       b.p.x -= b.v * dt * speed;
       if (b.p.x < -350) { b.live = false; b.m.visible = false; continue; }
       b.m.visible = true; b.m.position.copy(b.p); (b.u.uBhPos.value as THREE.Vector3).copy(b.p);
+      // al acercarse se ablanda un poco y, al pasar junto a la nave, se deshace en granos que se apagan y en una
+      // lluvia de partículas incandescentes que se dispersan
+      const diss = Math.min(1, Math.max(0, (470 - b.p.x) / 330));
+      b.u.uBlur.value = 0.35 * diss * (0.4 + 0.6 * b.dissK);
+      b.u.uDiss.value = diss;
+      if (diss > b.diss) { this.emitDebris(b, (diss - b.diss) * 420 * b.dissK); b.diss = diss; }
+      if (diss >= 1) { b.live = false; b.m.visible = false; continue; }
       b.u.uAlpha.value = this.k * Math.min(1, (FAR + 200 - b.p.x) / 600);
       b.u.uTimeL.value = this.t;
     }

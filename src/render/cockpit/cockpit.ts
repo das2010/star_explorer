@@ -62,6 +62,8 @@ export class Cockpit {
   sunDirLocal: THREE.Vector3 | null = null;
   /** Destello de las descargas del túnel de pliegue (0…1): la luz violeta de la cabina salta un instante. */
   warpFlash = 0;
+  /** Intensidad del túnel a lo largo del tramo (0…1): la luz violeta de la cabina la acompaña. */
+  warpEnv = 1;
   /** Estado de los anunciadores (paneles de vidrio de las alas). */
   ann = new Map<string, { on: boolean; blink: boolean }>();
   private blinkOn = false;
@@ -361,7 +363,9 @@ export class Cockpit {
     L.warn.visible = L.warn.intensity > 0;   // apagada no se evalúa (cambia el número de luces sólo al empezar/terminar la alarma)
     const forming = sim.warp.phase === 'forming', transit = sim.warp.phase === 'transit';
     const wf = forming ? sim.warp.formEnergyPaid / WARP.formationEnergy : 0;
-    L.warp.intensity = forming ? 0.3 + 2.2 * wf * (0.8 + 0.2 * Math.sin(now * 9 * (0.5 + wf))) : transit ? 1.2 + 0.3 * Math.sin(now * 1.7) + this.warpFlash * 6 : 0;
+    L.warp.intensity = forming ? 0.3 + 2.2 * wf * (0.8 + 0.2 * Math.sin(now * 9 * (0.5 + wf))) : transit ? (1.2 + 0.3 * Math.sin(now * 1.7)) * (0.3 + 0.7 * this.warpEnv) + this.warpFlash * 6 : 0;
+    // formación: violeta del anillo; tránsito: la luz cálida del gas del túnel (los rayos la vuelven azulada)
+    if (forming) L.warp.color.setHex(0xa58aff); else if (transit) L.warp.color.setRGB(1.0, 0.62 + 0.25 * Math.min(1, this.warpFlash), 0.35 + 0.65 * Math.min(1, this.warpFlash));
     L.warp.visible = L.warp.intensity > 0;
     const scrArr = ['target', 'tactical', 'status'].map(id => M.screens.get(id)!);
     L.screenGlow[0].intensity = 0.065 * (scrArr[0].power + scrArr[1].power + scrArr[2].power) * this.screenBright;   // un resplandor por las tres pantallas

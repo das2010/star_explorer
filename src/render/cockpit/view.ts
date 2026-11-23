@@ -13,6 +13,7 @@ export interface FocusTarget { pos: THREE.Vector3; normal: THREE.Vector3; height
 export interface ViewInputs {
   accelBody: THREE.Vector3;   // aceleración propia en el marco de la nave (m/s²)
   mainFrac: number; rcs: boolean; forming: boolean; transit: boolean;
+  storm?: number;             // tormenta de plasma en el tránsito (0…1)
 }
 
 export class PilotView {
@@ -85,12 +86,20 @@ export class PilotView {
     this.push.add(this.pushV.clone().multiplyScalar(dt));
     if (this.push.length() > 0.05) this.push.setLength(0.05);
     // vibración localizada: motor principal, RCS, formación del campo, tránsito; nada en vuelo inercial
-    const amp = k * (0.0016 * inp.mainFrac + (inp.rcs ? 0.00035 : 0) + (inp.forming ? 0.0009 : 0) + (inp.transit ? 0.00025 : 0) + this.kick * 0.006);
+    const st = inp.storm ?? 0;
+    // la tormenta no pasa por el ajuste de efectos de cabeza: la nave entera se sacude (con un mínimo aunque estén bajos)
+    const amp = k * (0.0016 * inp.mainFrac + (inp.rcs ? 0.00035 : 0) + (inp.forming ? 0.0009 : 0) + (inp.transit ? 0.00025 : 0) + this.kick * 0.006) + Math.max(0.35, k) * (st * 0.006 + this.kick * 0.004 * st);
     this.kick = Math.max(0, this.kick - dt * 2.5);
     if (amp > 1e-6) {
       const t = this.time;
       this.shake.set(Math.sin(t * 71.3) * 0.6 + Math.sin(t * 43.1), Math.sin(t * 57.7 + 1.3) + Math.sin(t * 91.1) * 0.4, Math.sin(t * 63.9 + 2.1) * 0.8 + Math.sin(t * 37.3)).multiplyScalar(amp);
       this.shakeRot = Math.sin(t * 49.7) * amp * 0.8;
+      if (st > 0.01) {
+        // bamboleo grave de la estructura (2–6 Hz) además de la vibración fina
+        const sw = st * 0.018 * Math.max(0.35, k);
+        this.shake.add(new THREE.Vector3(Math.sin(t * 13.1) + 0.6 * Math.sin(t * 31.7 + 0.4), Math.sin(t * 17.9 + 1.1) * 0.8 + 0.5 * Math.sin(t * 27.3), Math.sin(t * 11.3 + 2.0) * 0.7 + 0.5 * Math.sin(t * 23.9)).multiplyScalar(sw));
+        this.shakeRot += Math.sin(t * 9.7 + 0.7) * sw * 0.9;
+      }
     } else { this.shake.set(0, 0, 0); this.shakeRot = 0; }
   }
 

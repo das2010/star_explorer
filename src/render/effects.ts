@@ -1,5 +1,5 @@
 // Efectos exteriores vistos desde la cabina: bocanadas del RCS en las toberas de la nariz (según el empuje real
-// de los propulsores) y estelas del túnel de pliegue durante el tránsito (ficción del motor, rotulada como tal).
+// de los propulsores). El túnel de pliegue está en warpTunnel.ts.
 import * as THREE from 'three';
 import type { Simulation } from '../sim/simulation.ts';
 
@@ -25,7 +25,6 @@ export class ShipEffects {
   private puffs: THREE.Points;
   /** Densidad de partículas elegida en los ajustes (0 apagadas … 1 completas). */
   density = 1;
-  private streaks: THREE.LineSegments; private streakPos: Float32Array; private streakState: { r: number; a: number; z: number; v: number }[] = [];
 
   constructor() {
     for (let i = 0; i < N; i++) this.vel.push(new THREE.Vector3());
@@ -43,15 +42,6 @@ export class ShipEffects {
     this.puffMat = mat;
     this.puffs.frustumCulled = false;
     this.group.add(this.puffs);
-    // túnel de pliegue: estelas alrededor del eje de avance
-    const S = 260;
-    this.streakPos = new Float32Array(S * 6);
-    for (let i = 0; i < S; i++) this.streakState.push({ r: 6 + Math.random() * 60, a: Math.random() * Math.PI * 2, z: Math.random() * 400, v: 250 + Math.random() * 350 });
-    const sg = new THREE.BufferGeometry();
-    sg.setAttribute('position', new THREE.BufferAttribute(this.streakPos, 3));
-    this.streaks = new THREE.LineSegments(sg, new THREE.LineBasicMaterial({ color: 0xc8b8ff, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false }));
-    this.streaks.frustumCulled = false; this.streaks.visible = false;
-    this.group.add(this.streaks);
   }
 
   update(sim: Simulation, dt: number, shipQ: THREE.Quaternion) {
@@ -83,24 +73,6 @@ export class ShipEffects {
     }
     const ga = this.puffs.geometry.attributes;
     (ga.position as THREE.BufferAttribute).needsUpdate = true; (ga.alpha as THREE.BufferAttribute).needsUpdate = true; (ga.psize as THREE.BufferAttribute).needsUpdate = true;
-    // ── túnel de pliegue: estelas que corren hacia atrás a lo largo del eje de avance ──
-    this.streaks.visible = transit && this.density > 0;
-    this.streaks.geometry.setDrawRange(0, Math.round(this.streakState.length * this.density) * 2);
-    if (transit) {
-      const fwd = new THREE.Vector3(1, 0, 0).applyQuaternion(shipQ), up = new THREE.Vector3(0, 0, 1).applyQuaternion(shipQ);
-      const side = new THREE.Vector3().crossVectors(up, fwd);
-      const prog = sim.warp.transit ? Math.min(1, (sim.t - sim.warp.transit.tStart) / 30) : 1;
-      this.streakState.forEach((st, i) => {
-        st.z -= st.v * dt * (0.4 + prog);
-        if (st.z < -60) { st.z = 400; st.a = Math.random() * Math.PI * 2; st.r = 6 + Math.random() * 60; }
-        const len = 6 + 40 * prog;
-        const c = Math.cos(st.a) * st.r, s = Math.sin(st.a) * st.r;
-        const p0 = fwd.clone().multiplyScalar(st.z).addScaledVector(side, c).addScaledVector(up, s);
-        const p1 = p0.clone().addScaledVector(fwd, len);
-        this.streakPos.set([p0.x, p0.y, p0.z, p1.x, p1.y, p1.z], i * 6);
-      });
-      (this.streaks.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
-    }
   }
 
   private spawn(local: THREE.Vector3, dir: THREE.Vector3, q: THREE.Quaternion) {
