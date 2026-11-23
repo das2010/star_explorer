@@ -18,6 +18,8 @@ export interface AutopilotState {
   customDir: Vec3 | null;
   burn: { active: boolean; dvRemaining: Vec3; tStart: number; label: string } | null;
   status: string;              // qué está haciendo (se muestra en la cabina)
+  /** Aproximación sin captura: retrocede hasta pasar el punto de espera antes de volver a intentar. */
+  retreat?: boolean;
 }
 
 export const newAutopilot = (): AutopilotState => ({ point: 'hold', trans: 'off', holdQ: null, customDir: null, burn: null, status: 'Mantener actitud' });
@@ -129,7 +131,8 @@ export function autopilotControls(ap: AutopilotState, s: ShipState, pilot: Contr
     } else if (ap.trans === 'approach' || ap.trans === 'station') {
       const fwdNow = qRotate(s.q, v3(1, 0, 0));
       const alignErr = nav.target.portAxis ? Math.acos(clamp(-dot(fwdNow, norm(nav.target.portAxis)), -1, 1)) * 57.2958 : 0;
-      const g = approachGuidance(nav.target.rRel, nav.target.vRel, nav.target.portAxis ?? null, ap.trans === 'station', alignErr);
+      const g = approachGuidance(nav.target.rRel, nav.target.vRel, nav.target.portAxis ?? null, ap.trans === 'station', alignErr, !!ap.retreat);
+      ap.retreat = g.retreat;
       aWant = g.aWant;
       status += ` · ${g.label}`;
     }
@@ -169,14 +172,14 @@ const HOLD = 12;       // m: punto de espera antes del contacto final
  * Corredor cónico: fuera del cono la nave va primero a un punto de espera sobre el eje (sin cruzar la estación);
  * dentro, cierra a lo largo del eje corrigiendo la deriva lateral con una velocidad acotada.
  */
-export function approachGuidance(rRel: Vec3, vRel: Vec3, portAxis: Vec3 | null, station: boolean, alignErr = 0): { aWant: Vec3; label: string; phase: string } {
+export function approachGuidance(rRel: Vec3, vRel: Vec3, portAxis: Vec3 | null, station: boolean, alignErr = 0, retreating = false): { aWant: Vec3; label: string; phase: string; retreat: boolean } {
   const axis = portAxis ? norm(portAxis) : norm(scale(rRel, -1));
   const p = scale(rRel, -1);                      // nave relativa al puerto
   const along = dot(p, axis);
   const lat = sub(p, scale(axis, along));
   const latD = len(lat);
   const vShip = scale(vRel, -1);                  // velocidad de la nave relativa al objetivo
-  let vDes: Vec3, phase: string;
+  let vDes: Vec3, phase: string, retreat = retreating;
   if (station) {
     const e = sub(scale(axis, 30), p);
     vDes = scale(norm(e), closeSpeed(len(e)));
@@ -189,7 +192,11 @@ export function approachGuidance(rRel: Vec3, vRel: Vec3, portAxis: Vec3 | null, 
     const committed = along < HOLD - 1;
     const ready = committed ? latD < 0.6 && alignErr < 4 : latD < 0.3 && alignErr < 2;
     let vAx: number;
-    if (along < 0.8) { vAx = 0.08; phase = 'Sin captura: retroceso al punto de espera'; }
+    // sin captura en el plano del puerto: retroceder hasta pasar el punto de espera (no sólo hasta 0,8 m, que dejaba a
+    // la nave entrando y saliendo a centímetros del anillo sin fin) y desde ahí volver a intentar
+    if (along < 0.15) retreat = true;   // llegó al anillo y no hubo captura (velocidad o ángulo fuera de tolerancia)
+    if (retreat && along > HOLD + 1) retreat = false;
+    if (retreat) { vAx = clamp(0.03 * (HOLD + 2 - along), 0.06, 0.15); phase = 'Sin captura: retroceso al punto de espera'; }
     else if (along < HOLD + 2 && !ready) { vAx = clamp((HOLD - along) * 0.05, -0.05, 0.05); phase = `Espera a ${HOLD} m: centrando y alineando (${alignErr.toFixed(1)}°)`; }
     else { vAx = -closeSpeed(along); phase = committed ? 'Contacto final' : 'En el corredor'; }
     vDes = add(scale(axis, vAx), latV);
@@ -206,9 +213,10 @@ export function approachGuidance(rRel: Vec3, vRel: Vec3, portAxis: Vec3 | null, 
     vDes = scale(norm(e), closeSpeed(len(e) + dot(entry, axis)));
     phase = 'Hacia el corredor';
   }
+  if (station || along > CORRIDOR * 1.2) retreat = false;
   const aWant = scale(sub(vDes, vShip), 1 / 6);
   const label = `${phase}: ${len(rRel) < 1e4 ? len(rRel).toFixed(1) + ' m' : (len(rRel) / 1e3).toFixed(1) + ' km'}, eje ${along.toFixed(0)} m, lateral ${latD.toFixed(1)} m, v rel ${len(vShip).toFixed(2)} m/s`;
-  return { aWant, label, phase };
+  return { aWant, label, phase, retreat };
 }
 
 function anyPerpTo(a: Vec3): Vec3 {

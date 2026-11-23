@@ -20,6 +20,15 @@ export const qNormalize = (q: Quat): Quat => {
   return { w: q.w / l, x: q.x / l, y: q.y / l, z: q.z / l };
 };
 
+/** Interpolación esférica entre dos orientaciones (k = 0 → a, 1 → b), por el camino corto. */
+export const qSlerp = (a: Quat, b: Quat, k: number): Quat => {
+  let c = a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z;
+  const s = c < 0 ? -1 : 1; c *= s;
+  if (c > 0.9995) return qNormalize({ w: a.w + (s * b.w - a.w) * k, x: a.x + (s * b.x - a.x) * k, y: a.y + (s * b.y - a.y) * k, z: a.z + (s * b.z - a.z) * k });
+  const th = Math.acos(c), sn = Math.sin(th), ka = Math.sin((1 - k) * th) / sn, kb = (s * Math.sin(k * th)) / sn;
+  return { w: a.w * ka + b.w * kb, x: a.x * ka + b.x * kb, y: a.y * ka + b.y * kb, z: a.z * ka + b.z * kb };
+};
+
 /** Rota un vector del marco nave al inercial. */
 export const qRotate = (q: Quat, v: Vec3): Vec3 => {
   // v' = q v q*  (forma optimizada)

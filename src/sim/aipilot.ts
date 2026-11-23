@@ -95,6 +95,9 @@ export function disengageAi(sim: Simulation, why: string, keepAttitude = false) 
 }
 
 function setPhase(sim: Simulation, p: AiPhase) {
+  // la aproximación final se hace con el lidar (distancia y velocidad relativa precisas): lo enciende si estaba apagado
+  if (p === 'aproximacion' && !sim.ship.instruments.lidar) { sim.ship.instruments.lidar = true; sim.say('asistente', 'Piloto IA: enciendo el lidar para la aproximación final.'); }
+  if (p !== 'aproximacion') sim.ap.retreat = false;
   sim.ai.phase = p; sim.ai.tPhase = sim.t;
   if (p === 'acercamiento') sim.ai.tArrive = 0; // 0 = salto todavía sin planificar
 }
@@ -231,7 +234,10 @@ export function tickAi(sim: Simulation, force = false) {
       }
       if (d > FAR) { setPhase(sim, 'plan'); break; }
       if (d < finalRange) { setPhase(sim, 'aproximacion'); sim.say('asistente', `Piloto IA: aproximación final a ${name} con RCS y lidar.`); break; }
-      if (ai.hops >= 3) { setPhase(sim, 'aproximacion'); break; }
+      // tras tres saltos se sigue con RCS sólo si ya está cerca; si quedó lejos (más allá de la fase terminal, donde la
+      // aproximación lo devolvería acá en el segundo siguiente, sin fin) se planifica una nueva tanda de saltos
+      if (ai.hops >= 3 && d <= NEAR) { setPhase(sim, 'aproximacion'); break; }
+      if (ai.hops >= 3) { ai.hops = 0; sim.say('asistente', `Piloto IA: quedé a ${fmtKm(d)} después de tres saltos; planifico otra tanda.`); }
       setPhase(sim, 'acercamiento');
       break;
     }

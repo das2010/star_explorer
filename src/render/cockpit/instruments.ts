@@ -2,7 +2,7 @@
 // la telemetría propia y el estado de los asistentes: nunca la verdad del universo.
 import { PHASE_LABEL } from '../../sim/aipilot.ts';
 import type { Simulation } from '../../sim/simulation.ts';
-import { fmtKm, WARP_LEVELS } from '../../sim/simulation.ts';
+import { fmtKm, WARP_LEVELS, DOCK_CONTACT } from '../../sim/simulation.ts';
 import type { Screen } from './model.ts';
 import { sub, len, norm, dot, cross, scale, add, v3 } from '../../core/vec3.ts';
 import type { Vec3 } from '../../core/vec3.ts';
@@ -126,8 +126,8 @@ export function drawTarget(scr: Screen, sim: Simulation) {
   if (sim.targetId === 'umbral' && d < 150 && !s.docked) {
     const fwd = qRotate(s.q, v3(1, 0, 0));
     const ang = t.portAxis ? Math.acos(Math.max(-1, Math.min(1, dot(fwd, scale(norm(t.portAxis), -1))))) * 57.3 : 99;
-    const ok = [d < 4, vrel < 0.35, ang < 10];
-    ['DIST <4 m', 'VEL <0,35', 'ÁNG <10°'].forEach((k, i) => txt(x, `${ok[i] ? '■' : '□'} ${k}`, L + i * W * 0.21, H * 0.96, H * 0.055, ok[i] ? COL.cyan : COL.grey, 'left', SANS, 600));
+    const ok = [d < DOCK_CONTACT, vrel < 0.35, ang < 10];
+    ['CONTACTO', 'VEL <0,35', 'ÁNG <10°'].forEach((k, i) => txt(x, `${ok[i] ? '■' : '□'} ${k}`, L + i * W * 0.21, H * 0.96, H * 0.055, ok[i] ? COL.cyan : COL.grey, 'left', SANS, 600));
   } else {
     const p = sim.kb.predict(tr.id, sim.t);
     const age = sim.t - tr.lastEmit;

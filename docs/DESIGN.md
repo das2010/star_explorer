@@ -433,7 +433,11 @@ La superficie se calcula por píxel en la GPU con ruido 3D sobre la esfera: tien
   * **Aproximación final.** Con RCS y lidar: el corredor del puerto hasta el acople, o la estación a 30 m de la sonda.
     * **Orientación:** en los últimos 150 m la proa se alinea paralela al eje del puerto, con el balanceo de la nave acoplada, y no apunta al puerto: así la nariz, a 15,5 m del centro de masa, no se desplaza al corregir.
     * **Espera a 12 m:** no entra hasta estar centrada (< 0,3 m) y alineada (< 2°); el contacto final es a 0,1 m/s.
-    * **Retirada:** si llega al plano del puerto sin captura, retrocede al punto de espera en vez de atravesarlo.
+    * **Retirada:** si llega al plano del puerto sin captura, retrocede hasta pasar el punto de espera (no sólo unos centímetros) y desde ahí vuelve a intentar.
+    * **Captura y retracción:** la captura blanda ocurre al contacto de los anillos (nariz a < 0,4 m del plano del puerto, < 0,35 m/s, < 10°). Desde ahí el anillo amortigua y se retrae durante 6 s, alineando la nave con el puerto hasta el acople rígido. Antes bastaban 4 m y la nave aparecía acoplada de golpe (un salto de hasta 4 m en un cuadro); ahora el paso máximo entre cuadros es de unos 2 mm. La pantalla OBJETIVO muestra CONTACTO en lugar de DIST < 4 m.
+    * **Re-acople tras desacoplar:** la captura se arma cuando la nariz se separa 10 m del anillo (antes 30 m). Con 30 m, un acople pedido enseguida de desacoplar quedaba entrando y saliendo del anillo sin poder capturar nunca.
+    * **Medición en los últimos km:** el piloto IA enciende el lidar para la aproximación final, y las balizas de acople de Umbral dan la velocidad relativa a menos de 5 km. La velocidad del modelo deriva con cada pulso del RCS y hacía que el guiado fino corrigiera contra un dato falso.
+    * **Tres saltos sin llegar:** si quedó a más de 25 km, planifica otra tanda en vez de alternar cada segundo entre igualar y aproximación.
     * **Resultado:** las capturas quedan a 0,11 m/s y < 1°; antes podían entrar al límite de 10° y fallar.
     * **Giro urgente:** con un encendido ya debido, gira con ayuda del RCS a ≈ 2 °/s, para no derivar minutos lejos del objetivo.
 * **Mando del piloto.**

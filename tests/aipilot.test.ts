@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { Simulation } from '../src/sim/simulation.ts';
 import { engageAi } from '../src/sim/aipilot.ts';
 import { qLookAt, qRotate } from '../src/core/quat.ts';
-import { v3, sub, norm, add, scale, dot, cross } from '../src/core/vec3.ts';
+import { v3, sub, norm, add, scale, dot, cross, len } from '../src/core/vec3.ts';
 
 /** Nave libre cerca de Umbral: `behind` m detrás en la órbita, `below` m hacia Ceniza, con velocidad relativa `dv` (m/s, a lo largo). */
 function nearUmbral(seed: number, behind: number, below: number, dv: number) {
@@ -116,6 +116,51 @@ test('Piloto IA · ir a Umbral alejándose a 84 m/s desde 20 km: gira rápido, f
   const said = sim.log.filter(l => l.text.startsWith('Piloto IA')).map(l => l.text);
   assert.ok(docked, `no acopló: fase ${sim.ai.phase} · ${sim.ai.note}\n${said.join('\n')}`);
   assert.ok(sim.t < 1.6 * 3600, `tardó ${(sim.t / 60).toFixed(0)} min`);
+});
+
+test('Piloto IA · re-acople inmediato tras desacoplar (lidar apagado): retrocede al punto de espera, se arma la captura y acopla sin bucle', () => {
+  // antes: la captura sólo se armaba a 30 m, el guiado retrocedía hasta 0,8 m y entraba y salía del anillo sin fin
+  const sim = new Simulation(null, 5);
+  sim.ship.radDeployed = true; sim.ship.instruments.lidar = false;
+  sim.undock();
+  sim.setTarget('umbral');
+  engageAi(sim, 'goto');
+  let changes = 0, last = '';
+  const t0 = sim.t;
+  let docked = false;
+  while (!docked && sim.t - t0 < 1800 && sim.ai.active) {
+    sim.warpIdx = 3; sim.advance(0.1); docked = sim.tryDock();
+    const lab = (sim.ap.status.split('· ')[1] ?? '').split(':')[0];
+    if (lab !== last) { changes++; last = lab; }
+  }
+  assert.ok(docked, `no acopló en 30 min: ${sim.ap.status}`);
+  assert.ok(changes < 12, `${changes} cambios de guiado (bucle de correcciones)`);
+  assert.equal(sim.ship.instruments.lidar, true, 'el piloto IA enciende el lidar para la aproximación final');
+});
+
+test('Acople continuo: la captura ocurre al contacto de los anillos y la retracción no produce saltos', () => {
+  // antes: la captura se disparaba con la nariz a hasta 4 m y la nave aparecía acoplada en un cuadro
+  const sim = new Simulation(null, 22);
+  const um = sim.u.sys('hr7703').stateOf('umbral', 0); const ax = sim.portAxis(0);
+  const side = norm(cross(v3(0, 0, 1), ax)), fwd = norm(add(scale(ax, -Math.cos(0.1)), scale(side, Math.sin(0.1))));
+  sim.ship.docked = null; sim.ship.radDeployed = true;
+  sim.ship.r = sub(add(add(um.r, scale(ax, 66)), scale(side, 0.5)), scale(fwd, 15.5)); sim.ship.v = add(um.v, scale(ax, -0.15));
+  sim.ship.q = qLookAt(fwd, v3(0, 0, 1)); sim.navFix(); sim.ship.instruments.lidar = true; sim.flags.dockArmed = true;
+  sim.setTarget('umbral'); engageAi(sim, 'goto');
+  const rel = () => sub(sim.ship.r, sim.u.sys('hr7703').stateOf('umbral', sim.t).r);
+  let prev = rel(), maxStep = 0, dAtCapture = -1, tCap = -1;
+  const t0 = sim.t;
+  while (sim.t - t0 < 1800 && (tCap < 0 || sim.t - tCap < 7)) {
+    const near = len(sub(sim.portPos(sim.t), sim.shipNose())) < 2 || !!sim.ship.docked;
+    const before = len(sub(sim.portPos(sim.t), sim.shipNose()));
+    sim.warpIdx = near ? 0 : 3; sim.advance(near ? 1 / 60 : 0.1);
+    if (!sim.ship.docked && tCap < 0) { if (sim.tryDock()) { tCap = sim.t; dAtCapture = before; } }
+    const r = rel(); if (near) maxStep = Math.max(maxStep, len(sub(r, prev))); prev = r;
+  }
+  assert.ok(tCap > 0, `no acopló: ${sim.ap.status}`);
+  assert.ok(dAtCapture < 0.45, `captura con la nariz a ${dAtCapture.toFixed(2)} m del anillo`);
+  assert.ok(maxStep < 0.02, `salto de ${(maxStep * 100).toFixed(1)} cm en un cuadro`);
+  assert.equal(sim.dockCapture, null, 'la retracción termina en el acople rígido');
 });
 
 test('Aproximación final: desde 8 m, desviada 1,2 m e inclinada 12°, espera, se alinea al eje y acopla derecha', () => {

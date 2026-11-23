@@ -1,5 +1,7 @@
 // Bucle maestro: verdad (universo + nave) → mediciones → modelo; aceleración temporal y eventos.
 import type { Vec3 } from '../core/vec3.ts';
+import { qSlerp } from '../core/quat.ts';
+import type { Quat } from '../core/quat.ts';
 import { v3, add, sub, scale, len, norm, dot, cross } from '../core/vec3.ts';
 import { qRotate, qLookAt } from '../core/quat.ts';
 import { Rng } from '../core/rng.ts';
@@ -48,6 +50,11 @@ export const WARP_LEVELS = [1, 2, 5, 10, 50, 100, 1_000, 10_000, 100_000];
 
 export interface SimSettings { assisted: boolean }
 
+/** Captura: nariz a menos de esto del plano del puerto (contacto de los anillos, guiado por los pétalos). */
+export const DOCK_CONTACT = 0.4;
+/** Segundos de retracción del anillo de captura hasta el acople rígido. */
+const DOCK_RETRACT = 6;
+
 export class Simulation {
   u: Universe;
   ship: ShipState;
@@ -57,6 +64,8 @@ export class Simulation {
   rng: Rng;
   t = 0;
   warpIdx = 0;
+  /** Captura blanda en curso: desplazamiento y orientación al contacto, que se retraen hasta la pose acoplada. */
+  dockCapture: { t0: number; off: Vec3; q0: Quat } | null = null;
   science: ScienceBoard;
   mission: MissionState;
   maneuvers: Maneuver[] = [];
@@ -160,6 +169,9 @@ export class Simulation {
             portAxis = this.portAxis(this.t);
           }
           let vRelT = sub(p.v, est.v);
+          // las balizas de acople de Umbral dan también la velocidad relativa en los últimos kilómetros (como el lidar):
+          // el guiado fino no puede depender de la velocidad del modelo, que deriva con cada pulso del RCS
+          if (this.targetId === 'umbral' && len(rRel) < 5000) vRelT = sub(this.u.sys('hr7703').stateOf('umbral', this.t).v, this.ship.v);
           // con navegación relativa al planeta (radar reciente), las lunas se apuntan en el marco del planeta
           if (tr.parent && tr.kind !== 'planet' && this.t - Number(this.flags[`radar:${tr.parent}`] ?? -1e12) < 3 * 86400) {
             const sys = this.u.sys(this.ship.systemId);
@@ -287,9 +299,18 @@ export class Simulation {
     // ── traslación ──
     if (s.docked) {
       const st = this.u.sys(s.systemId).stateOf(s.docked, t0 + h);
-      s.r = add(st.r, scale(this.portAxis(t0 + h), 60 + SHIP.length / 2));
-      s.v = st.v;
-      s.q = qLookAt(scale(this.portAxis(t0 + h), -1), v3(0, 0, 1)); s.w = v3();
+      const rDock = add(st.r, scale(this.portAxis(t0 + h), 60 + SHIP.length / 2));
+      const qDock = qLookAt(scale(this.portAxis(t0 + h), -1), v3(0, 0, 1));
+      s.v = st.v; s.w = v3();
+      const cap = this.dockCapture;
+      if (cap) {
+        // captura blanda → acople rígido: el anillo de captura amortigua el contacto y se retrae, alineando la nave
+        // con el puerto en DOCK_RETRACT segundos (sin el salto de antes, que la teletransportaba a la pose final)
+        const k = Math.min(1, (t0 + h - cap.t0) / DOCK_RETRACT), e = k * k * (3 - 2 * k);
+        s.r = add(rDock, scale(cap.off, 1 - e));
+        s.q = qSlerp(cap.q0, qDock, e);
+        if (k >= 1) { this.dockCapture = null; this.say('mision', 'Acople rígido: anillo retraído y pestillos estructurales cerrados.'); }
+      } else { s.r = rDock; s.q = qDock; }
     } else if (s.systemId !== 'transito') {
       const aT = thrustAccelInertial(s, act, mass);
       const sys = this.u.sys(s.systemId);
@@ -434,6 +455,7 @@ export class Simulation {
   // ── Acciones del piloto ─────────────────────────────────────────────────────
   undock() {
     if (!this.ship.docked) return;
+    this.dockCapture = null;
     if (!this.ship.radDeployed) { this.say('aviso', 'Desplegá los radiadores antes de desacoplar: sin el umbilical de la estación el reactor se sobrecalentaría.'); return; }
     const axis = this.portAxis(this.t);
     this.ship.docked = null;
@@ -447,13 +469,18 @@ export class Simulation {
     const nose = this.shipNose();
     const port = this.portPos(this.t);
     const d = len(sub(nose, port));
-    if (d > 30) this.flags.dockArmed = true;
+    // se arma al separarse 10 m (antes del punto de espera de 12 m): con 30 m, tras desacoplar el guiado nunca se
+    // alejaba lo suficiente y entraba y salía del anillo sin que la captura pudiera ocurrir
+    if (d > 10) this.flags.dockArmed = true;
     if (!this.flags.dockArmed) return false;
     const st = this.u.sys('hr7703').stateOf('umbral', this.t);
     const rv = len(sub(this.ship.v, st.v));
     const fwd = qRotate(this.ship.q, v3(1, 0, 0));
     const ang = Math.acos(Math.max(-1, Math.min(1, dot(fwd, scale(this.portAxis(this.t), -1))))) / DEG;
-    if (d < 4 && rv < 0.35 && ang < 10) {
+    // captura blanda al contacto de los anillos (nariz a < 0,4 m del plano del puerto): antes bastaban 4 m
+    if (d < DOCK_CONTACT && rv < 0.35 && ang < 10) {
+      const st0 = this.u.sys('hr7703').stateOf('umbral', this.t);
+      this.dockCapture = { t0: this.t, off: sub(this.ship.r, add(st0.r, scale(this.portAxis(this.t), 60 + SHIP.length / 2))), q0: { ...this.ship.q } };
       this.ship.docked = 'umbral'; this.ap.trans = 'off'; this.flags.dockArmed = false;
       if (this.ai.active) { this.ai.active = false; this.ai.note = ''; this.ap.point = 'hold'; this.ap.holdQ = null; this.say('asistente', 'Piloto IA: acoplados en Estación Umbral. Mando devuelto al piloto.'); }
       this.say('mision', `Contacto y captura en el puerto de Umbral (${rv.toFixed(2)} m/s, ${ang.toFixed(1)}°).`);
