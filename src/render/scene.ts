@@ -58,6 +58,16 @@ export class CockpitScene {
 
   /** Escala de resolución de render (1 = nativa hasta 2× de densidad; > 1 sobremuestreo). */
   renderScale = 1;
+  /** Resolución dinámica: escala adicional (0,5…1) sobre la elegida, regulada por el tiempo real de GPU de cada cuadro
+   *  para sostener la meta de cuadros por segundo. */
+  dynRes = true; dynScale = 1; targetFps = 60;
+  /** Aviso a quien depende del tamaño del búfer (la cabina usa su alto para el grosor de las líneas del HUD). */
+  onResize: () => void = () => {};
+  private basePR = 1;
+  private gpuExt: { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null | undefined = undefined;
+  private gpuPending: WebGLQuery[] = []; private gpuActive: WebGLQuery | null = null; private gpuSamples: number[] = [];
+  private dynHold = 0; private dynFrameMs: number[] = []; private dynNoDown = 0; private dynSettle = false;
+  private dynProbe: { prev: number; dtBefore: number } | null = null;
   /** Factor del campo visual de base elegido en los ajustes. */
   fovScale = 1;
   /** Halo amplio alrededor de la estrella (resplandor en el ojo y el cristal). */
@@ -88,6 +98,9 @@ export class CockpitScene {
   private shadowDirty = true;
   /** Velocidad angular de la nave (rad/s): si gira, las sombras se recalculan en cada cuadro. */
   private shipSpin = 0;
+  private glassMeshes: THREE.Mesh[] | null = null;
+  private frustum = new THREE.Frustum(); private projView = new THREE.Matrix4(); private frustumFrame = -1;
+  private tmpBoxV = new THREE.Vector3();
 
   constructor(canvas: HTMLCanvasElement, cockpit: Cockpit, opts: { antialias?: boolean } = {}) {
     // en desarrollo se conserva el búfer para poder capturar la imagen aunque la pestaña esté oculta
@@ -104,6 +117,16 @@ export class CockpitScene {
     this.camera = new THREE.PerspectiveCamera(this.fovDeg, 1, 0.02, 1e9);
     this.camera.up.set(0, 0, 1);
     this.cockpit = cockpit;
+    // pantallas de la cabina: sólo se actualizan las que están en el cuadro (y ninguna con la cámara exterior lejos,
+    // donde detrás del vidrio tintado ocupan unos pocos píxeles)
+    cockpit.screenVisible = (m) => {
+      if (this.external && Math.max(this.extS.dist, this.extDist) > 25) return false;
+      if (this.frustumFrame !== this.frameNo) {
+        this.frustumFrame = this.frameNo;
+        this.frustum.setFromProjectionMatrix(this.projView.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse));
+      }
+      return this.frustum.intersectsObject(m);
+    };
     // el sol ilumina el exterior y proyecta las sombras de los marcos sobre la cabina
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(2048, 2048);
@@ -132,6 +155,17 @@ export class CockpitScene {
     this.scene.add(this.exterior.jets);
   }
 
+  /** Activa o apaga la resolución dinámica y fija la meta (el límite de cuadros elegido, o 60). */
+  setDynamic(on: boolean, targetFps: number) {
+    this.dynRes = on; this.targetFps = Math.max(20, targetFps);
+    if (!on && this.dynScale !== 1) this.applyScale(1);
+  }
+  private applyScale(s: number) {
+    this.dynScale = s;
+    this.renderer.setPixelRatio(this.basePR * s);
+    this.resize(this.vw, this.vh);
+  }
+
   resize(w: number, h: number) {
     this.vw = w; this.vh = h;
     this.renderer.setSize(w, h, false);
@@ -140,6 +174,11 @@ export class CockpitScene {
     this.baseFov = Math.min(110, Math.max(40, Math.min(88, Math.max(66, 2 * Math.atan(Math.tan(32 * Math.PI / 180) / (w / h)) * 180 / Math.PI)) * this.fovScale));
     if (wasBase) this.fovDeg = this.baseFov;
     this.camera.updateProjectionMatrix();
+    // estrellas y partículas: tamaño en píxeles del búfer, proporcional a la resolución efectiva
+    const pr = this.renderer.getPixelRatio();
+    if (this.stars) (this.stars.material as THREE.ShaderMaterial).uniforms.uScale.value = pr;
+    this.fx.setPixelRatio(pr);
+    this.onResize();
   }
 
   /**
@@ -180,7 +219,8 @@ export class CockpitScene {
   /** Ajustes gráficos (se aplican en caliente, salvo el suavizado MSAA que exige recrear el contexto). */
   setGraphics(o: { renderScale: number; shadows: number; exposure: number; glow: boolean; fovScale: number; particles: number }) {
     this.renderScale = o.renderScale;
-    this.renderer.setPixelRatio(Math.min(2.5, Math.min(2, window.devicePixelRatio) * o.renderScale));
+    this.basePR = Math.min(2.5, Math.min(2, window.devicePixelRatio) * o.renderScale);
+    this.renderer.setPixelRatio(this.basePR * this.dynScale);
     const sl = this.sunLight, want = o.shadows > 0;
     sl.castShadow = want;
     if (want && sl.shadow.mapSize.x !== o.shadows) { sl.shadow.mapSize.set(o.shadows, o.shadows); sl.shadow.map?.dispose(); sl.shadow.map = null; }
@@ -240,7 +280,7 @@ export class CockpitScene {
     g.setAttribute('size', new THREE.Float32BufferAttribute(size, 1));
     const mat = new THREE.ShaderMaterial({
       vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-      uniforms: { uScale: { value: Math.min(2, window.devicePixelRatio || 1) }, uBright: { value: 1 } },
+      uniforms: { uScale: { value: this.renderer.getPixelRatio() }, uBright: { value: 1 } },
       vertexShader: `uniform float uScale; uniform float uBright; attribute float size; varying vec3 vC; void main(){ vC = color * uBright; vec4 mv = modelViewMatrix*vec4(position,1.0); gl_Position = projectionMatrix*mv; gl_PointSize = size * uScale; }`,
       // núcleo nítido y halo gaussiano: las estrellas brillantes se ven como estrellas, no como discos
       fragmentShader: `varying vec3 vC; void main(){ vec2 p = gl_PointCoord-0.5; float r = length(p)*2.0; float core = exp(-r*r*14.0); float halo = exp(-r*r*3.5)*0.35; float a = clamp(core + halo, 0.0, 1.0); gl_FragColor = vec4(vC*a, a); }`,
@@ -336,7 +376,7 @@ export class CockpitScene {
       this.planetShine.intensity = 0;
       this.cockpit.sunDirLocal = null;
       this.sunWorld = null; this.updateFlare();
-      this.finish();
+      this.finish(dtReal);
       return;
     }
     if (this.stars) this.stars.rotation.set(0, 0, 0);
@@ -432,6 +472,8 @@ export class CockpitScene {
         const ax = sim.portAxis(t); o.lookAt(o.position.x + ax.x, o.position.y + ax.y, o.position.z + ax.z);
         const sunL = this.sunWorld ? this.sunWorld.clone().applyQuaternion(o.quaternion.clone().invert()) : null;
         this.station.update(t, performance.now() / 1000, sunL);
+        this.station.setNear(d < 400);
+        this.station.setDocked(s.docked === 'umbral', performance.now() / 1000);
       }
       if (b.id === 'ambar' && this.plume) {
         const phase = Math.acos(Math.max(-1, Math.min(1, (sd.x * -rel.x + sd.y * -rel.y + sd.z * -rel.z) / d)));
@@ -462,7 +504,7 @@ export class CockpitScene {
     // ambiente interior: de noche, rojo y más tenue
     this.interiorAmbient.color.lerp(this.cockpit.night ? AMB_NIGHT : AMB_DAY, Math.min(1, dtReal * 4));
     this.interiorAmbient.intensity += ((this.cockpit.night ? 0.045 : 0.09) - this.interiorAmbient.intensity) * Math.min(1, dtReal * 4);
-    this.finish();
+    this.finish(dtReal);
   }
 
   /** Destello de lente (sólo vista externa, con «resplandor» activo): fantasmas de colores sobre la línea que une el
@@ -554,18 +596,88 @@ export class CockpitScene {
     this.renderer.toneMappingExposure = this.userExposure * (1.1 - 0.22 * Math.min(1, this.adapt));
   }
 
+  private finish(dtReal: number) {
+    this.gpuBegin();
+    this.passes();
+    this.gpuEnd();
+    this.regulate(dtReal);
+  }
+
+  /** Mide el tiempo de GPU de las pasadas con una consulta de temporizador (sin bloquear: se lee cuadros después). */
+  private gpuBegin() {
+    if (!this.dynRes) return;
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    if (this.gpuExt === undefined) this.gpuExt = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+    if (!this.gpuExt || this.gpuPending.length > 5) return;
+    const q = gl.createQuery(); if (!q) return;
+    gl.beginQuery(this.gpuExt.TIME_ELAPSED_EXT, q); this.gpuActive = q;
+  }
+  private gpuEnd() {
+    if (!this.gpuActive || !this.gpuExt) return;
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    gl.endQuery(this.gpuExt.TIME_ELAPSED_EXT); this.gpuPending.push(this.gpuActive); this.gpuActive = null;
+  }
+  /**
+   * Regulador de resolución. La señal principal es el intervalo real entre cuadros: sólo se baja la resolución cuando de
+   * verdad se pierde la meta (mediana > 112 % del cuadro) y, si hay temporizador de GPU, cuando la GPU es la causa (si
+   * el cuello es la CPU, bajar la resolución no ayuda). Baja en proporción (el costo va con el área: raíz del cociente,
+   * a lo sumo 20 %). Para subir no sirve el tiempo de GPU: una placa integrada ociosa baja su frecuencia y el mismo
+   * cuadro «tarda» más; entonces, con los cuadros a tiempo, prueba +5 % cada 1,5 s, y tras bajar espera 8 s. Pasos de
+   * 5 %, entre 50 y 100 % de la resolución elegida. Cada bajada se verifica: si los cuadros no mejoran al menos 7 %, el
+   * cuello no era la resolución (CPU, compositor del navegador): vuelve a la anterior y no baja más por 20 s. La ventana
+   * que sigue a un cambio se descarta (el cambio de tamaño del búfer produce un tirón).
+   */
+  private regulate(dtReal: number) {
+    if (!this.dynRes) return;
+    const gl = this.renderer.getContext() as WebGL2RenderingContext, ext = this.gpuExt;
+    while (ext && this.gpuPending.length) {
+      const q = this.gpuPending[0];
+      if (!gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE)) break;
+      const ns = gl.getQueryParameter(q, gl.QUERY_RESULT) as number;
+      const disjoint = gl.getParameter(ext.GPU_DISJOINT_EXT) as boolean;
+      gl.deleteQuery(q); this.gpuPending.shift();
+      if (!disjoint) this.gpuSamples.push(ns / 1e6);
+    }
+    if (dtReal > 0 && dtReal < 0.25) this.dynFrameMs.push(dtReal * 1000);
+    if (this.dynFrameMs.length < 24) return;
+    const med = (a: number[]) => { const o = [...a].sort((x, y) => x - y); return o[o.length >> 1]; };
+    const dt = med(this.dynFrameMs), gpu = this.gpuSamples.length ? med(this.gpuSamples) : null;
+    this.dynFrameMs.length = 0; this.gpuSamples.length = 0;
+    const frame = 1000 / this.targetFps, now = performance.now() / 1000;
+    if (this.dynSettle) { this.dynSettle = false; return; }
+    if (this.dynProbe) {
+      const p = this.dynProbe; this.dynProbe = null;
+      if (dt > p.dtBefore * 0.93) { this.dynNoDown = now + 20; this.dynSettle = true; this.applyScale(p.prev); return; }
+    }
+    let s = this.dynScale;
+    const late = dt > frame * 1.12, gpuBound = gpu === null || gpu > frame * 0.6;
+    if (late && gpuBound && now > this.dynNoDown) s *= Math.max(0.8, Math.sqrt(frame / dt));
+    else if (!late && dt <= frame * 1.04 && now > this.dynHold && s < 1) { s *= 1.05; this.dynHold = now + 1.5; }
+    s = Math.min(1, Math.max(0.5, Math.round(s * 20) / 20));
+    if (s < this.dynScale) { this.dynHold = now + 8; this.dynProbe = { prev: this.dynScale, dtBefore: dt }; }
+    if (s !== this.dynScale) this.dynSettle = true;
+    if (s !== this.dynScale) this.applyScale(s);
+  }
+
   /** Dos pasadas: exterior (capa 0) y cabina + simbología (capa 1) sobre un búfer de profundidad limpio. */
-  private finish() {
+  private passes() {
     const r = this.renderer;
     r.clear();
     this.camera.layers.set(0);
-    // sombras: se recalculan cada 2 cuadros si la nave casi no gira (el mapa anterior sigue siendo coherente con su matriz)
+    // sombras: si la nave casi no gira, el sol no se mueve respecto de la cabina y el mapa anterior sigue valiendo; se
+    // recalculan cada 4 cuadros en la cabina (sólo se mueven la palanca y el mando) y cada 2 afuera (radiadores, chorros)
     this.frameNo++;
-    const shadowNow = this.frameNo % 2 === 0 || this.shipSpin > 0.004 || this.shadowDirty;
+    const shadowNow = this.frameNo % (this.external ? 2 : 4) === 0 || this.shipSpin > 0.004 || this.shadowDirty;
     this.shadowDirty = false;
     if (this.external && shadowNow) r.shadowMap.needsUpdate = true;
     r.render(this.scene, this.camera);
     if (this.external) {
+      // tijera: el vidrio, el interior y la máscara sólo se dibujan dentro del rectángulo de pantalla que ocupan los
+      // vidrios. Con la profundidad logarítmica el sombreador escribe la profundidad y la GPU no puede descartar por
+      // esténcil antes de sombrear; la tijera sí descarta antes (el interior pasa de ~7 ms a casi nada lejos de la cabina)
+      const box = this.glassScreenBox();
+      if (!box) { this.camera.layers.set(0); return; }
+      r.setScissor(box.x, box.y, box.w, box.h); r.setScissorTest(true);
       // de cerca, el interior de la cabina se ve a través de los vidrios (misma geometría que ve el piloto): se dibuja
       // con la profundidad del exterior (el casco lo tapa) y sin espejos, reflejos ni simbología; el vidrio va al final
       if (this.extS.dist < 45) {
@@ -600,6 +712,7 @@ export class CockpitScene {
       }
       this.camera.layers.set(GLASS_LAYER);
       r.render(this.scene, this.camera);
+      r.setScissorTest(false);
       this.camera.layers.set(0);
       return;
     }
@@ -608,6 +721,32 @@ export class CockpitScene {
     this.camera.layers.set(COCKPIT_LAYER);
     r.render(this.scene, this.camera);
     this.camera.layers.set(0);
+  }
+
+  /** Rectángulo de pantalla (px lógicos, origen abajo a la izquierda) que cubren los vidrios de la cabina vistos desde
+   *  afuera; null si quedan fuera de la imagen. Si algún vértice de su caja queda detrás de la cámara, toda la pantalla. */
+  private glassScreenBox(): { x: number; y: number; w: number; h: number } | null {
+    if (!this.glassMeshes) {
+      this.glassMeshes = [];
+      this.shipMesh.traverse(o => { const m = o as THREE.Mesh; if (m.isMesh && m.layers.mask === 1 << GLASS_LAYER) { m.geometry.computeBoundingBox(); this.glassMeshes!.push(m); } });
+    }
+    const W = this.vw, H = this.vh, v = this.tmpBoxV;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const m of this.glassMeshes) {
+      const b = m.geometry.boundingBox!;
+      for (let k = 0; k < 8; k++) {
+        v.set(k & 1 ? b.max.x : b.min.x, k & 2 ? b.max.y : b.min.y, k & 4 ? b.max.z : b.min.z).applyMatrix4(m.matrixWorld);
+        v.applyMatrix4(this.camera.matrixWorldInverse);
+        if (v.z > -this.camera.near) return { x: 0, y: 0, w: W, h: H };   // la caja cruza el plano de la cámara
+        v.applyMatrix4(this.camera.projectionMatrix);
+        x0 = Math.min(x0, v.x); x1 = Math.max(x1, v.x); y0 = Math.min(y0, v.y); y1 = Math.max(y1, v.y);
+      }
+    }
+    if (!this.glassMeshes.length) return { x: 0, y: 0, w: W, h: H };
+    x0 = Math.max(-1, x0); y0 = Math.max(-1, y0); x1 = Math.min(1, x1); y1 = Math.min(1, y1);
+    if (x0 >= x1 || y0 >= y1) return null;
+    const px = Math.floor((x0 + 1) / 2 * W) - 2, py = Math.floor((y0 + 1) / 2 * H) - 2;
+    return { x: px, y: py, w: Math.ceil((x1 - x0) / 2 * W) + 4, h: Math.ceil((y1 - y0) / 2 * H) + 4 };
   }
 
   /** Proyección de una dirección inercial a la pantalla (para el HUD). null si está detrás. */

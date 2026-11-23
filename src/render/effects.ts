@@ -15,6 +15,9 @@ const NOZZLES = [
 ];
 
 export class ShipEffects {
+  puffMat!: THREE.ShaderMaterial;
+  /** Tamaño de las partículas en píxeles del búfer: sigue a la resolución de render (incluida la dinámica). */
+  setPixelRatio(pr: number) { this.puffMat.uniforms.uScale.value = pr * 380; }
   group = new THREE.Group();
   private pos = new Float32Array(N * 3); private alpha = new Float32Array(N); private size = new Float32Array(N);
   private vel: THREE.Vector3[] = []; private life = new Float32Array(N); private maxLife = new Float32Array(N);
@@ -37,6 +40,7 @@ export class ShipEffects {
       fragmentShader: `varying float vA; void main(){ vec2 p = gl_PointCoord-0.5; float r = length(p)*2.0; float a = exp(-r*r*3.0) * vA; gl_FragColor = vec4(vec3(0.85,0.92,1.0)*a, a); }`,
     });
     this.puffs = new THREE.Points(g, mat);
+    this.puffMat = mat;
     this.puffs.frustumCulled = false;
     this.group.add(this.puffs);
     // túnel de pliegue: estelas alrededor del eje de avance

@@ -6,6 +6,14 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
  * Fusiona por material todas las mallas estáticas bajo root (menos los subárboles de keep, que se animan): cientos de
  * llamadas de dibujo pasan a unas pocas decenas, en la pasada principal y en la de sombras.
  */
+/** Todo con índices: las primitivas indexadas conservan sus vértices compartidos (la GPU reutiliza los ya
+ *  transformados) y las que no tienen índice reciben uno trivial; así se pueden fusionar juntas. Desindexar todo
+ *  triplicaba los vértices a transformar en cada pasada (cabina, espejos, interior visto desde afuera). */
+export function indexed(geo: THREE.BufferGeometry): THREE.BufferGeometry {
+  if (!geo.index) { const n = geo.attributes.position.count, idx = new Uint32Array(n); for (let i = 0; i < n; i++) idx[i] = i; geo.setIndex(new THREE.BufferAttribute(idx, 1)); }
+  return geo;
+}
+
 export function mergeStatic(root: THREE.Object3D, keep: Set<THREE.Object3D>) {
   root.updateMatrixWorld(true);
   const inv = root.matrixWorld.clone().invert();
@@ -15,8 +23,7 @@ export function mergeStatic(root: THREE.Object3D, keep: Set<THREE.Object3D>) {
   root.traverse(o => {
     const m = o as THREE.Mesh;
     if (!m.isMesh || Array.isArray(m.material) || kept(m) || (m as unknown as { isInstancedMesh?: boolean }).isInstancedMesh) return;
-    let geo = m.geometry.clone().applyMatrix4(inv.clone().multiply(m.matrixWorld));
-    if (geo.index) geo = geo.toNonIndexed();
+    const geo = indexed(m.geometry.clone().applyMatrix4(inv.clone().multiply(m.matrixWorld)));
     for (const k of Object.keys(geo.attributes)) if (k !== 'position' && k !== 'normal' && k !== 'uv') geo.deleteAttribute(k);
     if (!geo.attributes.normal) geo.computeVertexNormals();
     if (!geo.attributes.uv) geo.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(geo.attributes.position.count * 2), 2));

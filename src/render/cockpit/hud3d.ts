@@ -43,7 +43,7 @@ function shapeTexture(shape: Shape, col: string): THREE.CanvasTexture {
 }
 
 class TextSprite {
-  sprite: THREE.Sprite; private c: HTMLCanvasElement; private x: CanvasRenderingContext2D; private tex: THREE.CanvasTexture; private last = '';
+  sprite: THREE.Sprite; private c: HTMLCanvasElement; private x: CanvasRenderingContext2D; private tex: THREE.CanvasTexture; private last = ''; private lastUp = -1;
   private aspect = 4; private hgt = 0.05; private h = 96;
   constructor() {
     this.c = document.createElement('canvas'); this.c.width = 512; this.c.height = this.h;
@@ -57,14 +57,17 @@ class TextSprite {
   /** Contenido: el ancho del lienzo se ajusta al texto medido (sin recortes). */
   set(lines: { t: string; c: string; size?: number }[], align: 'left' | 'center' = 'left') {
     const key = align + lines.map(l => l.t + l.c + (l.size ?? 1)).join('|');
-    if (key !== this.last) {
-      this.last = key;
+    // a lo sumo ~12 subidas por segundo por rótulo: los números que cambian en cada cuadro no se suben en cada cuadro
+    const nowS = performance.now() / 1000;
+    if (key !== this.last && nowS - this.lastUp >= 0.08) {
+      this.last = key; this.lastUp = nowS;
       const x = this.x;
       const lh = this.h / Math.max(1, lines.length);
       const font = (l: { size?: number }) => `600 ${Math.round(lh * 0.72 * (l.size ?? 1))}px "Segoe UI", system-ui, sans-serif`;
       let wMax = 64;
       for (const l of lines) { x.font = font(l); wMax = Math.max(wMax, x.measureText(l.t).width + 16); }
-      const W = Math.min(4096, Math.ceil(wMax));
+      // ancho en pasos de 128 px: los números que cambian no obligan a recrear la textura en la GPU a cada rato
+      const W = Math.min(4096, Math.ceil(wMax / 128) * 128);
       if (this.c.width !== W) { this.c.width = W; this.tex.dispose(); this.tex = new THREE.CanvasTexture(this.c); this.tex.colorSpace = THREE.SRGBColorSpace; (this.sprite.material as THREE.SpriteMaterial).map = this.tex; (this.sprite.material as THREE.SpriteMaterial).needsUpdate = true; }
       x.clearRect(0, 0, W, this.h);
       lines.forEach((l, i) => {

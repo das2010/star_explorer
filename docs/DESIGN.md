@@ -280,7 +280,7 @@ La presentación se organiza alrededor de una cabina tridimensional (`render/coc
 * **Cristal:** polvo y marcas finas que sólo se ven a contraluz (su opacidad sigue al ángulo con el sol), bordes oscurecidos junto a los sellos, reflejo tenue de las pantallas en el vidrio bajo y un vidrio frontal en cada pantalla que capta reflejos especulares.
 * **Orientación en el HUD:** horizonte local de la referencia (plano perpendicular a la vertical del cuerpo), discontinuo y ocluido por los marcos, con marcas de rumbo medidas desde el prógrado horizontal (PRO, NOR, RET, A-NOR) y una lectura de cabeceo y rumbo bajo la retícula. Los rótulos del HUD usan desplazamientos angulares fijos.
 * **Cabina guiada (modo Asistido):** el control que pide el paso actual de la misión pulsa en cian: la tecla táctil, un anillo alrededor del pulsador físico o el borde de la consola. Dentro de la consola abierta se resalta el elemento exacto (por ejemplo, el deslizador del reactor), y la pantalla de misión dice qué hacer y dónde.
-* **Ayudas al pasar el cursor:** cada tecla, pulsador, mando, pantalla y consola muestra nombre, efecto, atajo y estado.
+* **Ayudas al pasar el cursor:** cada tecla, pulsador, mando, pantalla y consola muestra nombre, efecto, atajo y estado. Dentro de una consola abierta y en Ajustes, la ayuda es de cada opción: botones, selectores, deslizadores, casillas, pestañas, mapas y datos de lectura. Pasar el cursor por la etiqueta de una fila explica su control, y un control deshabilitado dice por qué no está disponible.
 * **Exterior vivo:** bocanadas del RCS en toberas de la nariz visibles por el parabrisas, según la fuerza y el par reales de los propulsores. Durante el tránsito, un túnel de estelas en el eje de avance (ficción del motor).
 * **Interior usado:** panel superior de disyuntores por sistema con leyendas retroiluminadas, asideros sobre los umbrales, rotulación de seguridad y esclusa con anillo de advertencia y panel de presión.
 * **Audio espacial interior (HRTF):** reactor detrás, ventilación según la carga térmica de la cabina, motor, RCS, CMG bajo el piso, relés en la posición de cada control, anclajes en el puerto y alarmas en la lámpara maestra. El oyente sigue la cabeza. Las teclas táctiles suenan como un blip electrónico, distinto del relé de los pulsadores físicos. Hay un acorde al completar un paso de la misión, dos tonos de precaución para los avisos, ignición y corte del motor, y un aviso breve cuando la guía cambia de control.
@@ -328,13 +328,20 @@ La estación se construye en su propio marco: +Z es el eje del puerto, hacia el 
 
 * **Escala de acople exacta:** la simulación acopla la nariz de la nave a 60 m del centro. El anillo de captura del puerto está en z = 59,42 m, donde apoya el anillo del adaptador de la Golondrina; los tres pétalos de la estación (30°, 150° y 270°) se intercalan con los de la nave. El modelo anterior dejaba el puerto a 40 m y la nave acoplada flotaba a 20 m. El balanceo de la estación usa el mismo «arriba» que la nave acoplada.
 * **Arquitectura, de cenit a nadir:**
-  * **Adaptador de acople:** túnel con escotilla cerrada, pestillos, franja de peligro, blanco con separador y luces de alineación (verdes fijas y blancas pulsantes), más dos focos reales que iluminan el puerto.
-  * **Nodo:** cúpula de seis ventanas con un brillo interior tenue, esclusa de EVA con asideros, nave de carga *Albatros* acoplada en un puerto lateral y brazo robótico plegado.
+  * **Adaptador de acople:** vestíbulo con escotilla articulada (ver *Puertos a escala humana*), pestillos, franja de peligro, blanco con separador y luces de alineación (verdes fijas y blancas pulsantes), más dos focos reales que iluminan el puerto.
+  * **Nodo:** cúpula de seis ventanas con un brillo interior tenue, esclusa con escotilla de EVA, un segundo puerto de acople (−Y) con su escotilla cerrada, nave de carga *Albatros* acoplada en el puerto +Y y brazo robótico plegado.
   * **Tres módulos presurizados:** blindaje antimicrometeoritos, asideros con patas, palés de experimentos, haz de líneas de servicio con abrazaderas, fijación de agarre para el brazo, cámaras en postes y focos de EVA encendidos. El módulo del medio tiene ocho ventanas.
   * **Cubo no giratorio:** con su cojinete metálico, el rótulo UMBRAL y diez ventanas rectangulares de la sala de control.
   * **Anillo habitable giratorio:** 12 módulos poligonales unidos por nodos cilíndricos (con collares de atraque atornillados y una escotilla de servicio hacia afuera), cuatro ventanas por cara hacia el puerto y hacia Ceniza, asideros, lazo de refrigerante por la cara interior y tres rayos blindados con ascensor. Gira a 0,25 rad/s (≈ 0,3 g en el piso).
   * **Celosía:** con equipos, líneas de amoníaco por dentro y radiadores de canto.
   * **Articulación alfa y alas solares:** cuatro alas que siguen a la estrella en dos ejes (alfa y beta) y antena en el extremo.
+* **Puertos a escala humana:** la referencia es el piloto sentado en la cabina de la Golondrina (asiento de 0,42–0,50 m de ancho, ~0,9 m de la base del asiento a la coronilla, hombros de ~0,46 m).
+  * **Medidas:** el paso libre de la escotilla es de 0,80 m de diámetro, el estándar internacional de acople; un astronauta pasa flotando con holgura en los hombros. El túnel interior mide 1,12 m y la hoja 0,94 m con su sello.
+  * **Vestíbulo:** túnel blanco iluminado por tres tiras de luz, con tres asideros, sensor y luz verde de presión igualada, y mamparo con marco, sello y pernos. En la cara de contacto hay guías de alineación y conectores de servicio.
+  * **Escotilla:** hoja abombada de borde reforzado, mecanismo central con palanca de accionamiento, dos manijas, mirilla, válvula de igualación de presión, trabas en el perímetro, rótulo «IGUALAR PRESIÓN ANTES DE ABRIR» y bisagra lateral con dos brazos.
+  * **Apertura:** con la nave acoplada al puerto principal, tras 6 s de verificación de hermeticidad, la escotilla gira 100° hacia adentro en 6 s y deja ver el interior iluminado del nodo (racks, asideros en cruz, luz del techo). Al desacoplar se cierra en 4 s.
+  * **Puerto lateral −Y:** mismo estándar, con vestíbulo corto, porque el casco del nodo está a 0,9 m de la cara de captura.
+  * **Esclusa:** la escotilla de EVA se abre hacia afuera. Tiene marco con aro amarillo, hoja con manta térmica, manija en T, dos manijas, mirilla, bisagra arriba y asideros a los lados.
 * **Ventanas reales, no pintadas:** cada ventana es geometría: un marco de aluminio en relieve, un vidrio grueso hundido 6 cm que refleja el entorno y, detrás, un interior tenue (luz que cae del techo, bordes en penumbra, siluetas de equipos). Las hay cálidas (zonas de vida), frías (laboratorios) y apagadas, y algunas tienen la tapa antimicrometeoritos cerrada o abierta sobre su bisagra. Reemplazan las franjas de óvalos de colores, que parecían etiquetas.
 * **Blindaje con desgaste:** cada panel tiene su tono (lotes de pintura y años de radiación UV), un leve abombado, juntas con bisel, filas de pernos, tapas de acceso, cráteres diminutos, alguna mancha de escape y rótulos pequeños. La repetición se ajusta a cada pieza para que los paneles tengan su proporción real y no se estiren.
 * **Rendimiento:** la geometría estática se fusiona por material, así que toda la estación cuesta ≈ 60 llamadas de dibujo más las luces.
@@ -377,6 +384,39 @@ La superficie se calcula por píxel en la GPU con ruido 3D sobre la esfera: tien
 * **Espejos de reflejo de la cabina:** el parabrisas se renueva cada 2 cuadros y los laterales cada 4, intercalados (≈ 1 reflejo por cuadro), y las piezas de menos de 3 cm no se reflejan.
 * **Sombras:** se recalculan cada 2 cuadros si la nave no gira, y siempre que cambia el encuadre de la sombra. La estación recibe sombras pero no las proyecta.
 * **Interior visto desde afuera:** omite las piezas de menos de 10 cm, que detrás del vidrio tintado no se distinguen.
+
+**Segunda ronda (medida con consultas de temporizador de GPU en una Intel Iris Xe integrada).** Antes de tocar nada se midió dónde se iba el tiempo. La simulación y la cabina cuestan menos de 2 ms; casi todo era GPU, y no por los píxeles: con la resolución al mínimo la cabina seguía costando ~6 ms.
+
+* **Pantallas de la cabina** (lo más caro): redibujar las once pantallas y subir sus texturas con mipmaps costaba ~7 ms de GPU por cuadro, también en la vista exterior.
+  * Sólo se actualizan las que están en el cuadro, y ninguna con la cámara exterior a más de 25 m.
+  * Los paneles táctiles y los anunciadores llevan una firma barata de su contenido: si no cambió, ni se redibujan ni se suben.
+  * Las pantallas de datos se renuevan a 5–8 Hz, como la aviónica real.
+* **Luces:** cada luz puntual se evalúa en cada píxel de cada material.
+  * Cabina: de 10 a 4. Se fusionaron los focos con las luces de cortesía y los tres resplandores de pantalla en uno; las luces de alarma y del campo de pliegue sólo existen mientras están encendidas.
+  * Exterior: de 5 a 3. Las dos estroboscópicas comparten una luz que salta a la que destella, y la de la pluma sólo existe con el motor encendido.
+  * Los focos del puerto de la estación se encienden a menos de 400 m.
+* **Geometría fusionada con índices:** desindexar todo triplicaba los vértices a transformar. Ahora las primitivas conservan sus vértices compartidos y las que no tienen índice reciben uno trivial. La cabina pasó de 217 000 a 112 000 vértices.
+* **Interior visto desde afuera:** se dibuja dentro del rectángulo de pantalla que ocupan los vidrios (tijera). Con la profundidad logarítmica el esténcil no descarta antes de sombrear; la tijera sí.
+* **Costos fijos por cuadro:**
+  * Espejos del parabrisas a 768×384 cada 3 cuadros, y laterales a 384² cada 6.
+  * Sombras de la cabina cada 4 cuadros si la nave no gira, porque el sol no se mueve respecto de ella.
+  * Rótulos del HUD a lo sumo ~12 veces por segundo, con anchos en pasos de 128 px que no recrean la textura.
+* **Lámparas de la estación:** las 28 son puntos (bombilla y halo) de un conjunto por pieza móvil: 7 llamadas de dibujo en vez de 56.
+* **Resultado** (GPU por cuadro, búfer de 765×862; la placa integrada cambia de frecuencia y los valores oscilan):
+
+  | Escena | Antes | Después |
+  |---|---|---|
+  | Cabina | ≈ 19 ms | ≈ 10–12 ms |
+  | Exterior cercano | ≈ 12,5 ms | ≈ 4,5–5 ms |
+  | Cabina a 160 m de la estación | ≈ 27 ms | ≈ 12–14 ms |
+  | Acoplada, cabina | ≈ 32 ms | ≈ 14–16 ms |
+  | Acoplada, exterior | ≈ 12 ms | ≈ 5,5 ms |
+
+* **Resolución dinámica** (Ajustes → Gráficos, activa por omisión): escala adicional de 50 a 100 % sobre la resolución elegida, para sostener 60 cuadros por segundo o el límite elegido.
+  * La señal es el intervalo real entre cuadros. El tiempo de GPU sirve sólo para confirmar que la GPU es la causa: una placa integrada ociosa baja su frecuencia y el mismo cuadro «tarda» más.
+  * Baja en proporción a lo que falta (raíz del cociente, a lo sumo 20 % por paso). Si después los cuadros no mejoran al menos 7 %, el cuello era otro (CPU, compositor): vuelve a la anterior y no baja por 20 s.
+  * Con los cuadros a tiempo prueba +5 % cada 1,5 s; tras una bajada espera 8 s.
+  * Estrellas y partículas se dimensionan con la resolución efectiva. El contador de rendimiento muestra la escala cuando es menor que 100 %.
 
 ### 10.3 Objetivo y piloto IA (`sim/aipilot.ts`)
 

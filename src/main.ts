@@ -14,6 +14,7 @@ import { ShipAudio } from './audio/audio.ts';
 import { SettingsMenu } from './ui/settings.ts';
 import { tipFor, tipForScreen, tipForConsole } from './ui/tooltips.ts';
 import type { TipInfo } from './ui/tooltips.ts';
+import { tipForPanelEl } from './ui/paneltips.ts';
 import { v3, len, sub } from './core/vec3.ts';
 
 const catalog = catalogJson as unknown as Catalog;
@@ -57,6 +58,7 @@ consoles.onPose = (id, a, t) => {
 };
 const panels = new Panels(sim, DEFS.map(d => ({ id: d.id, title: d.title, key: `[${d.key}]`, tabs: d.tabs, root: consoles.items.get(d.id)!.el })));
 panels.powered = id => cockpit.consolePowered(sim, id);
+scene.onResize = () => { cockpit.pxH = scene.bufferSize().h; };   // también cuando la resolución dinámica cambia el búfer
 
 try { Object.assign(panels.prefs, JSON.parse(localStorage.getItem(PREF_KEY) ?? '{}') as Partial<Prefs>); } catch { /* sin preferencias guardadas */ }
 const applyPrefs = () => {
@@ -64,6 +66,7 @@ const applyPrefs = () => {
   audio.enabled = panels.prefs.sound; audio.volume = panels.prefs.volume;
   const P = panels.prefs;
   scene.setGraphics({ renderScale: P.renderScale, shadows: P.shadows, exposure: P.exposure, glow: P.glow, fovScale: P.fovScale, particles: P.particles });
+  scene.setDynamic(P.dynRes ?? true, P.fpsCap > 0 ? P.fpsCap : 60);
   cockpit.night = !!P.night; cockpit.dimLevel = P.screenDim ?? 5;
   cockpit.glassFx = P.glassFx; cockpit.reflections = P.reflections ?? 2; cockpit.particles = P.particles;
   cockpit.pxH = scene.bufferSize().h;
@@ -309,6 +312,8 @@ window.addEventListener('pointermove', e => {
 });
 let hoverX = -1, hoverY = -1, hoverT = 0;
 let hoverConsole: string | null = null;
+// posición del cursor en toda la ventana (también sobre las consolas y los ajustes, para la ayuda por opción)
+window.addEventListener('pointermove', e => { hoverX = e.clientX; hoverY = e.clientY; }, true);
 // las consolas en reposo también muestran su ayuda
 for (const [id, it] of consoles.items) {
   it.el.addEventListener('pointerenter', () => { hoverConsole = consoles.focused === id ? null : id; });
@@ -317,18 +322,17 @@ for (const [id, it] of consoles.items) {
 }
 const tipEl = document.createElement('div');
 tipEl.id = 'tip';
-view.appendChild(tipEl);
+document.body.appendChild(tipEl);   // por encima de las consolas y del menú de ajustes
 let tipKey = '';
 function showTip(t: TipInfo | null, lit: boolean) {
   if (!t) { tipEl.style.display = 'none'; tipKey = ''; return; }
-  const key = t.title + lit;
+  const key = t.title + t.body + lit;
   if (key !== tipKey) {
     tipKey = key;
     tipEl.innerHTML = `<b>${t.title}</b>${lit ? ' <span class="on">· activo</span>' : ''}<div>${t.body}</div>${t.key ? `<span class="k">${t.key}</span>` : ''}`;
   }
   tipEl.style.display = 'block';
-  const r = view.getBoundingClientRect();
-  const x = Math.min(hoverX + 18, r.width - tipEl.offsetWidth - 8), y = Math.min(hoverY + 20, r.height - tipEl.offsetHeight - 8);
+  const x = Math.min(hoverX + 18, window.innerWidth - tipEl.offsetWidth - 8), y = Math.min(hoverY + 20, window.innerHeight - tipEl.offsetHeight - 8);
   tipEl.style.transform = `translate(${x}px, ${y}px)`;
 }
 glCanvas.addEventListener('dblclick', e => {
@@ -409,7 +413,17 @@ function frame(nowMs: number) {
   if (cockpit.guide?.where === 'console' && cockpit.guide.sel && consoles.focused === cockpit.guide.id) for (const el of consoles.items.get(cockpit.guide.id)!.el.querySelectorAll(cockpit.guide.sel)) el.classList.add('guide-el');
   panels.render();
   // controles bajo el cursor (descubrimiento)
-  if (started && now - hoverT > 0.08 && !looking && !press && !document.pointerLockElement) {
+  // ayuda por opción: en la consola abierta y en los ajustes, la del control bajo el cursor
+  const pel = hoverX >= 0 && now - hoverT > 0.08 ? document.elementFromPoint(hoverX, hoverY) : null;
+  const conEl = pel?.closest('.console') as HTMLElement | null;
+  const inPanel = !!pel && ((settings.open && !!pel.closest('#settings')) || (!!conEl && consoles.focused === conEl.dataset.console));
+  if (inPanel && !looking && !press) {
+    hoverT = now;
+    cockpit.setHover(null); cockpit.setHoverKey(null, null);
+    const pt = tipForPanelEl(pel!);
+    showTip(pt?.tip ?? null, pt?.lit ?? false);
+  } else if (settings.open) { if (now - hoverT > 0.08) { hoverT = now; showTip(null, false); } }
+  else if (started && now - hoverT > 0.08 && !looking && !press && !document.pointerLockElement) {
     hoverT = now;
     const ud = hoverX >= 0 ? controlOf(pick(hoverX, hoverY)) : null;
     cockpit.setHover(ud?.control as string ?? null);
@@ -446,7 +460,7 @@ function loop(nowMs: number) {
   fpsWork += performance.now() - t0; fpsN++;
   if (panels.prefs.showFps && nowMs - fpsT > 500) {
     const b = scene.bufferSize();
-    fpsEl.textContent = `${Math.round(fpsN * 1000 / (nowMs - fpsT))} FPS · ${(fpsWork / fpsN).toFixed(1)} ms · ${b.w}×${b.h}`;
+    fpsEl.textContent = `${Math.round(fpsN * 1000 / (nowMs - fpsT))} FPS · ${(fpsWork / fpsN).toFixed(1)} ms · ${b.w}×${b.h}${scene.dynRes && scene.dynScale < 1 ? ` (${Math.round(scene.dynScale * 100)} %)` : ''}`;
     fpsN = 0; fpsWork = 0; fpsT = nowMs;
   } else if (!panels.prefs.showFps) { fpsN = 0; fpsWork = 0; fpsT = nowMs; }
 }

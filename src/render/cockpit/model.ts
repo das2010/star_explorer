@@ -25,6 +25,8 @@ export interface Screen {
   keys?: TouchKey[]; kind?: 'touch' | 'ann'; hover?: string | null; r?: V; u?: V;
   /** Última pulsación (destello de confirmación). */
   pressed?: { id: string; t: number };
+  /** Firma del contenido dibujado la última vez (paneles táctiles y anunciadores): igual → no se redibuja ni se sube. */
+  contentKey?: string;
 }
 export interface Control {
   id: string; act: string; v: string; label: string; mesh: THREE.Object3D; cap: THREE.Mesh | null;
@@ -309,18 +311,19 @@ export function buildCockpit(): CockpitModel {
   glassLayer(W.topR, W.topL, W.roofL, W.roofR, smudgeMat, 0.0045, [0.15, 0.3, 0.55, 0.62]);
   // reflejos reales del tablero: espejos planares en el parabrisas y en los vidrios laterales delanteros
   // (con su plano real: los marcos, las lámparas y la cabina iluminada por el sol se reflejan con su paralaje correcto)
-  const mirrorFront = paneReflector([W.baseR, W.baseL, W.topL, W.topR], [1024, 512], smudgeTex, UV_FRONT);
-  const mirrorL = paneReflector([W.baseL, W.sillL, W.topL], [512, 512], smudgeTex, UV_SIDE_L);
-  const mirrorR = paneReflector([W.sillR, W.baseR, W.topR], [512, 512], smudgeTex, UV_SIDE_R);
+  // el reflejo es tenue y algo difuso: 768×384 en el parabrisas y 384² en los laterales alcanzan
+  const mirrorFront = paneReflector([W.baseR, W.baseL, W.topL, W.topR], [768, 384], smudgeTex, UV_FRONT);
+  const mirrorL = paneReflector([W.baseL, W.sillL, W.topL], [384, 384], smudgeTex, UV_SIDE_L);
+  const mirrorR = paneReflector([W.sillR, W.baseR, W.topR], [384, 384], smudgeTex, UV_SIDE_R);
   const mirrors = [mirrorFront, mirrorL, mirrorR];
   for (const m of mirrors) g.add(m);
   // un espejo no debe verse dentro de otro (evita la recursión de reflejos enfrentados)
   // los laterales se renuevan cuadro por medio (conservan la imagen anterior): el parabrisas, en cada cuadro
-  // rendimiento: el parabrisas se renueva cada 2 cuadros y los laterales cada 4, intercalados (≈ 1 reflejo por cuadro);
-  // el tablero casi no cambia de un cuadro al siguiente y el espejo conserva la imagen anterior
+  // rendimiento: el parabrisas se renueva cada 3 cuadros y los laterales cada 6, intercalados (a lo sumo un reflejo
+  // por cuadro, y en uno de cada tres ninguno); el tablero casi no cambia y el espejo conserva la imagen anterior
   mirrors.forEach((m, mi) => {
     const orig = m.onBeforeRender.bind(m);
-    const period = m === mirrorFront ? 2 : 4, phase = m === mirrorFront ? 0 : mi === 1 ? 1 : 3;
+    const period = m === mirrorFront ? 3 : 6, phase = m === mirrorFront ? 0 : mi === 1 ? 1 : 4;
     let tick = 0;
     m.onBeforeRender = (...args: Parameters<typeof orig>) => {
       if ((tick++ % period) !== phase % period) return;
@@ -739,18 +742,19 @@ export function buildCockpit(): CockpitModel {
     const head = new THREE.Mesh(new RoundedBoxGeometry(0.1, 0.3, 0.2, 3, 0.04), M.fabric); head.position.set(-0.24, 0, 0.12); add(head); }
 
   // ════════════════════════════ ILUMINACIÓN INTERIOR ════════════════════════════
+  // Cada luz puntual se evalúa en cada píxel de cada material de la cabina: son pocas y bien puestas. Dos focos
+  // laterales bajos (iluminan tablero y apoyabrazos con los mandos), el domo, un único resplandor de las pantallas
+  // y dos luces de evento (alarma, campo de pliegue) que sólo existen mientras están encendidas.
   const flood: THREE.PointLight[] = [];
   for (const s of [1, -1]) {
-    const l = new THREE.PointLight(0xdfe7f2, 0.05, 1.4, 2);
-    l.position.set(0.5, s * 0.42, -0.36); g.add(l); flood.push(l);
+    const l = new THREE.PointLight(0xdfe7f2, 0.05, 1.5, 2);
+    l.position.set(0.34, s * 0.42, -0.3); g.add(l); flood.push(l);
   }
   const dome = new THREE.PointLight(0xd8e4ff, 0.03, 2.5, 2); dome.position.set(-0.4, 0, 0.55); g.add(dome); flood.push(dome);
-  // luces de cortesía sobre los apoyabrazos (mandos de empuje y de rotación)
-  for (const s of [1, -1]) { const l = new THREE.PointLight(0xdfe7f2, 0.05, 0.6, 2); l.position.set(0.12, s * 0.42, -0.22); g.add(l); flood.push(l); }
-  const warn = new THREE.PointLight(0xff2a1a, 0, 0.75, 2); warn.position.set(0.58, -0.3, -0.27); g.add(warn);
-  const warp = new THREE.PointLight(0xa58aff, 0, 3, 2); warp.position.set(-0.3, 0, 0.2); g.add(warp);
+  const warn = new THREE.PointLight(0xff2a1a, 0, 0.75, 2); warn.position.set(0.58, -0.3, -0.27); warn.visible = false; g.add(warn);
+  const warp = new THREE.PointLight(0xa58aff, 0, 3, 2); warp.position.set(-0.3, 0, 0.2); warp.visible = false; g.add(warp);
   const screenGlow: THREE.PointLight[] = [];
-  for (const yy of [0.27, 0, -0.27]) { const l = new THREE.PointLight(0xa9bccd, 0, 0.7, 2); l.position.set(0.52, yy, -0.36); g.add(l); screenGlow.push(l); }
+  { const l = new THREE.PointLight(0xa9bccd, 0, 0.95, 2); l.position.set(0.5, 0, -0.36); g.add(l); screenGlow.push(l); }
 
   // Tornillos (instanciados)
   const boltGeo = new THREE.CylinderGeometry(0.0042, 0.0042, 0.003, 6);

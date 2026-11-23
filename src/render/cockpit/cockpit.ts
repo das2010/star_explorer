@@ -54,7 +54,10 @@ export class Cockpit {
   private lastMsg: { text: string; level: string; at: number } | null = null;
   private msgCount = 0;
   private hover: string | null = null;
-  private screenPeriod: Record<string, number> = { tp_light: 0.15, target: 0.1, tactical: 0.2, status: 0.25, strip: 0.08, mission: 0.1, chrono: 0.5, tp_flight: 0.08, tp_ped: 0.1, ann_nav: 0.12, ann_sys: 0.12 };
+  /** ¿Se ve la pantalla en el cuadro? (lo fija la escena). Redibujar una pantalla y subir su textura con mipmaps a
+   *  la GPU cuesta caro: las once juntas eran ~7 ms por cuadro. Las que están fuera de la vista no se actualizan. */
+  screenVisible: (m: THREE.Object3D) => boolean = () => true;
+  private screenPeriod: Record<string, number> = { tp_light: 0.15, target: 0.15, tactical: 0.2, status: 0.25, strip: 0.12, mission: 0.2, chrono: 0.5, tp_flight: 0.08, tp_ped: 0.1, ann_nav: 0.12, ann_sys: 0.12 };   // ≈ 5–8 Hz en las de datos, como la aviónica real
   /** Dirección del sol en el marco de la cabina (la fija la escena cada cuadro; null en tránsito). */
   sunDirLocal: THREE.Vector3 | null = null;
   /** Estado de los anunciadores (paneles de vidrio de las alas). */
@@ -247,11 +250,16 @@ export class Cockpit {
       if (!powered && scr.power < 0.02) scr.bootAt = now; // al volver la energía, se repite la autoprueba
       const per = this.screenPeriod[scr.id] ?? 0.2;
       if (now - scr.lastDraw < per) continue;
+      if (!this.screenVisible(scr.mesh)) continue;   // fuera de cuadro: se redibuja apenas vuelva a verse
       scr.lastDraw = now;
-      this.draw(scr, sim, now);
       // brillo: la pantalla se ve igual contra una estrella o en la oscuridad (emisiva, sin mapeo tonal)
       const flick = scr.power < 0.98 && scr.power > 0.05 ? 0.85 + Math.random() * 0.15 : 1;
       scr.mat.color.setScalar(Math.min(1, scr.power) * flick * this.screenBright);
+      // paneles que casi nunca cambian: si su contenido es el mismo, ni se redibujan ni se suben a la GPU
+      const key = this.contentKey(scr, sim, now);
+      if (key !== null && key === scr.contentKey) continue;
+      scr.contentKey = key ?? undefined;
+      this.draw(scr, sim, now);
       scr.tex.needsUpdate = true;
     }
 
@@ -344,11 +352,13 @@ export class Cockpit {
       f.color.lerp(this.night ? NIGHT_RED : (f === L.flood[2] ? DOME_DAY : FLOOD_DAY), Math.min(1, dt * 4));
     }
     L.warn.intensity = this.masterActive && powered ? (blinkOn ? 0.4 : 0.05) : 0;
+    L.warn.visible = L.warn.intensity > 0;   // apagada no se evalúa (cambia el número de luces sólo al empezar/terminar la alarma)
     const forming = sim.warp.phase === 'forming', transit = sim.warp.phase === 'transit';
     const wf = forming ? sim.warp.formEnergyPaid / WARP.formationEnergy : 0;
     L.warp.intensity = forming ? 0.3 + 2.2 * wf * (0.8 + 0.2 * Math.sin(now * 9 * (0.5 + wf))) : transit ? 1.2 + 0.3 * Math.sin(now * 1.7) : 0;
+    L.warp.visible = L.warp.intensity > 0;
     const scrArr = ['target', 'tactical', 'status'].map(id => M.screens.get(id)!);
-    L.screenGlow.forEach((g, i) => { g.intensity = 0.12 * scrArr[i].power * this.screenBright; });
+    L.screenGlow[0].intensity = 0.065 * (scrArr[0].power + scrArr[1].power + scrArr[2].power) * this.screenBright;   // un resplandor por las tres pantallas
 
     // ── cristal: el polvo se enciende a contraluz; el reflejo de las pantallas sigue a su brillo ──
     const look = this.view.lookDir();
@@ -379,6 +389,25 @@ export class Cockpit {
     const camQ = this.rig.getWorldQuaternion(new THREE.Quaternion()).multiply(this.view.localQuat());
     this.hud.update(sim, eye, technical, this.view.fovDeg, this.started && !external, camQ);
     void SHIP; void len;
+  }
+
+  /** Firma barata de lo que mostraría un panel táctil o un anunciador (null para las pantallas de datos, que cambian
+   *  siempre): energía, autoprueba, estado de cada tecla o celda, cursor, destello de pulsación y guía pulsante. */
+  private contentKey(scr: Screen, sim: Simulation, now: number): string | null {
+    const touch = scr.kind === 'touch', ann = scr.id.startsWith('ann_');
+    if (!touch && !ann) return null;
+    const age = now - scr.bootAt;
+    let k = `${Math.round(scr.power * 60)}|${age < 1.1 ? Math.round(age * 30) : 'ok'}|`;
+    if (touch) {
+      const gid = this.guide?.where === 'key' ? this.guide.id : null;
+      for (const t of scr.keys ?? []) {
+        const pr = scr.pressed && scr.pressed.id === t.id ? Math.max(0, 1 - (now - scr.pressed.t) / 0.35) : 0;
+        k += (this.keyLit(sim, t.act, t.v) ? 'L' : '-') + (this.keyAvail(sim, t.act) ? 'A' : '-') + (pr > 0 ? Math.round(pr * 12) : '') + ',';
+      }
+      k += `${scr.hover}|${gid}`;
+      if (gid && scr.keys?.some(t => t.id === gid)) k += '|' + Math.round((0.5 + 0.5 * Math.sin(now * 5)) * 12);
+    } else for (const t of scr.keys ?? []) { const st = this.ann.get(t.id); k += st && st.on && (!st.blink || this.blinkOn) ? '1' : '0'; }
+    return k;
   }
 
   private draw(scr: Screen, sim: Simulation, now: number) {

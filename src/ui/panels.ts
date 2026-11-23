@@ -42,6 +42,8 @@ export interface Prefs {
   // gráficos
   gfxPreset: GfxPreset; renderScale: number; shadows: number; particles: number; glassFx: boolean; glow: boolean; reflections: number;
   exposure: number; fovScale: number; fpsCap: number; showFps: boolean; msaa: boolean;
+  /** Resolución dinámica: baja la resolución sola cuando la placa de video no llega a la meta de cuadros. */
+  dynRes: boolean;
 }
 /** Niveles de calidad: fijan resolución, sombras, partículas y efectos del cristal. */
 export const GFX_PRESETS: Record<Exclude<GfxPreset, 'custom'>, Pick<Prefs, 'renderScale' | 'shadows' | 'particles' | 'glassFx' | 'glow' | 'reflections'>> = {
@@ -56,7 +58,7 @@ export class Panels {
   hosts: ConsoleHost[] = [];
   prefs: Prefs = {
     effects: 0.6, technical: false, sensitivity: 1, sound: true, volume: 1, invertDrag: true, night: false, screenDim: 5,
-    gfxPreset: 'alta', ...GFX_PRESETS.alta, exposure: 1, fovScale: 1, fpsCap: 0, showFps: false, msaa: true,
+    gfxPreset: 'alta', ...GFX_PRESETS.alta, exposure: 1, fovScale: 1, fpsCap: 0, showFps: false, msaa: true, dynRes: true,
   };
   // estado de formularios
   nav = { zoom: 0, center: 'ref' as 'ref' | 'ship', when: 'apo' as 'now' | 'apo' | 'peri' | 'min', minutes: 10, dv: v3(0, 0, 0), traj: null as ReturnType<typeof predictTrajectory> | null, trajT: -1e9 };
@@ -161,7 +163,7 @@ export class Panels {
         <span class="k">Marea τ</span><span class="${tau < WARP.tauMax ? 'ok' : 'bad'}">${tau.toExponential(2)} s⁻² ${tau < WARP.tauMax ? '(pliegue posible)' : '(zona de marea: no se puede formar el campo)'}</span>
         <span class="k">Posición propia</span><span>±${fmtKm(s.kb.ship.sigR)} <button data-act="fix">Fijar posición</button></span>
       </div>
-      <canvas id="navmap" class="map" width="416" height="360" title="Rueda: zoom"></canvas>
+      <canvas id="navmap" class="map" width="416" height="360"></canvas>
       <div class="row"><button data-act="navzoom" data-v="-1">+</button><button data-act="navzoom" data-v="1">−</button><button data-act="navcenter">Centrar en ${this.nav.center === 'ref' ? 'nave' : 'referencia'}</button><span class="note">— trayectoria prevista con el modelo; ⋯ zona de marea; ○ elipse 1σ</span></div>
       ${sid === 'hr7703' && !s.ship.docked ? `<div class="row"><button data-act="tug" class="warn" ${s.flags.tugEta ? 'disabled' : ''}>${s.flags.tugEta ? 'Remolque en camino' : 'Pedir remolque a Umbral'}</button><span class="note">Si no podés llegar al puerto por tus medios.</span></div>` : ''}
       <h3>Maniobra</h3>
@@ -176,7 +178,7 @@ export class Panels {
         <span class="k">Nuevo periastro</span><span>${fmtKm(node.after.rp - refR)} alt.</span>
         <span class="k">Nuevo apoastro</span><span>${Number.isFinite(node.after.ra) ? fmtKm(node.after.ra - refR) + ' alt.' : 'escape'}</span>
         <span class="k">τ en apoastro</span><span class="${node.tauApo < WARP.tauMax ? 'ok' : 'warnc'}">${Number.isFinite(node.tauApo) ? node.tauApo.toExponential(1) : '—'}</span></div></div>` : ''}
-      <div class="row"><button data-act="suggest">Sugerir: salir de la zona de marea</button><button data-act="rendezvous" ${s.targetId && s.kb.tracks.get(s.targetId)?.parent ? "" : "disabled"} title="Transferencia de dos encendidos hacia el objetivo (modelo kepleriano). Repetila de cerca para corregir.">Encuentro con el objetivo</button><button data-act="burn" class="big">Crear y ejecutar con asistente</button><button data-act="clearman">Borrar</button></div>
+      <div class="row"><button data-act="suggest">Sugerir: salir de la zona de marea</button><button data-act="rendezvous" ${s.targetId && s.kb.tracks.get(s.targetId)?.parent ? "" : "disabled"}>Encuentro con el objetivo</button><button data-act="burn" class="big">Crear y ejecutar con asistente</button><button data-act="clearman">Borrar</button></div>
       <p class="note">El asistente orienta la nave al vector de maniobra y enciende el motor principal centrado en el nodo. Podés intervenir en cualquier momento (cualquier tecla de rotación toma el control).</p>`;
   }
 
@@ -187,16 +189,16 @@ export class Panels {
     const KIND: Record<string, string> = { planet: 'planeta', moon: 'luna', station: 'estación', probe: 'sonda', asteroid: 'asteroide', comet: 'cometa' };
     const rows = s.targetCandidates().map(({ tr, d }) => {
       const sel = tr.id === s.targetId;
-      return `<button class="trow ${sel ? 'on' : ''}" data-act="tgt" data-v="${tr.id}" title="Elegir como objetivo"><span>${sel ? '◆' : '◇'} ${esc(tr.name)}</span><span class="dim">${KIND[tr.kind] ?? tr.kind}${tr.status !== 'observado' ? ' · ' + tr.status : ''}</span><span class="num">${Number.isFinite(d) ? fmtKm(d) : '—'}</span></button>`;
+      return `<button class="trow ${sel ? 'on' : ''}" data-act="tgt" data-v="${tr.id}"><span>${sel ? '◆' : '◇'} ${esc(tr.name)}</span><span class="dim">${KIND[tr.kind] ?? tr.kind}${tr.status !== 'observado' ? ' · ' + tr.status : ''}</span><span class="num">${Number.isFinite(d) ? fmtKm(d) : '—'}</span></button>`;
     }).join('');
     const block = gotoBlocker(s, s.targetId);
     const name = s.targetId ? s.kb.tracks.get(s.targetId)?.name ?? s.targetId : '';
     const on = (g: string) => (ai.active && ai.goal === g ? 'on' : '');
     return `<h3>Objetivo <span class="note">· Tab · clic sobre él en el cielo</span></h3>
       <div class="tlist">${rows || '<p class="note">Sin contactos en este sistema.</p>'}</div>
-      <div class="row"><button data-act="pointtarget" ${s.targetId ? '' : 'disabled'} title="Asistente de actitud OBJETIVO (sin piloto IA)">Apuntar</button><button data-act="tgt" data-v="" ${s.targetId ? '' : 'disabled'}>Liberar</button></div>
+      <div class="row"><button data-act="pointtarget" ${s.targetId ? '' : 'disabled'}>Apuntar</button><button data-act="tgt" data-v="" ${s.targetId ? '' : 'disabled'}>Liberar</button></div>
       <h3>Piloto IA <span class="note">· tecla Y</span></h3>
-      <div class="row"><button data-act="ai" data-v="orient" class="${on('orient')}" ${s.targetId ? '' : 'disabled'} title="Gira la proa al objetivo y lo sigue (giróscopos, sin hidracina)">Orientar al objetivo</button><button data-act="ai" data-v="goto" class="big ${on('goto')}" ${block ? `disabled title="${esc(block)}"` : 'title="Encuentro completo: transferencia, correcciones, frenado, acercamiento y acople o estación"'}>Ir al objetivo</button><button data-act="ai" data-v="off" ${ai.active ? '' : 'disabled'}>Desconectar</button></div>
+      <div class="row"><button data-act="ai" data-v="orient" class="${on('orient')}" ${s.targetId ? '' : 'disabled'}>Orientar al objetivo</button><button data-act="ai" data-v="goto" class="big ${on('goto')}" ${block ? `disabled data-why="${esc(block)}"` : ''}>Ir al objetivo</button><button data-act="ai" data-v="off" ${ai.active ? '' : 'disabled'}>Desconectar</button></div>
       ${ai.active ? `<div class="box"><b class="cy">PILOTO IA · ${PHASE_LABEL[ai.phase]}</b> <span class="dim">— ${ai.goal === 'goto' ? 'ir a' : 'orientar a'} ${esc(name)}</span><br><span class="note">${esc(ai.note || '…')}</span></div>` : ''}
       <p class="note">${block && s.targetId && !ai.active ? esc(block) : 'Decide con el modelo de navegación y usa los mismos asistentes que vos: planifica, orienta, enciende, corrige y aproxima. Un mando manual de actitud o de empuje lo desconecta.'}</p>`;
   }
@@ -385,7 +387,7 @@ export class Panels {
       <p class="note">0° = del lado opuesto a la estrella (noche); 90°/270° = terminadores; 180° = hacia la estrella. La distancia la fija el nivel isopotencial.</p>
       <div class="row"><span class="lbl">Velocidad efectiva ${fmt(this.wp.vEff, 0)} c</span><input type="range" min="${WARP.vMinC}" max="${WARP.vMaxC}" step="10" data-bind="wveff" value="${this.wp.vEff}"></div>
       <div class="row"><label><input type="checkbox" data-bind="wres" ${this.wp.reserve ? 'checked' : ''}> Reservar energía para abortar</label> <label><input type="checkbox" data-bind="walt" ${this.wp.alt ? 'checked' : ''}> Salida alternativa (lado opuesto)</label></div>
-      <canvas id="warpmap" class="map" width="416" height="300" title="Rueda: zoom"></canvas>
+      <canvas id="warpmap" class="map" width="416" height="300"></canvas>
       <p class="note">Curva violeta: superficie isopotencial de tu nivel actual según el modelo. Rojo punteado: zonas de marea. Bandas: regiones inferidas.</p>
       ${sol ? `<h3>Solución ${sol.ok ? '<span class="ok">válida</span>' : '<span class="bad">con problemas</span>'}</h3>
       <div class="kv">
@@ -503,7 +505,7 @@ export class Panels {
     const instBtns = (Object.keys(INSTRUMENTS) as InstrumentId[]).map(id => {
       const on = s.ship.instruments[id];
       const extra = id === 'ir' && on ? ` ${s.ship.irCool < 1 ? '(enfriando ' + fmt(s.ship.irCool * 100, 0) + ' %)' : '(listo)'}` : '';
-      return `<button data-act="inst" data-v="${id}" class="${on ? 'on' : ''}" title="${esc(INSTRUMENTS[id].desc)}">${esc(INSTRUMENTS[id].name.split(' ')[0])} · ${fmtPower(INSTRUMENT_POWER[id])}${extra}</button>`;
+      return `<button data-act="inst" data-v="${id}" class="${on ? 'on' : ''}" data-desc="${esc(INSTRUMENTS[id].desc)}">${esc(INSTRUMENTS[id].name.split(' ')[0])} · ${fmtPower(INSTRUMENT_POWER[id])}${extra}</button>`;
     }).join('');
     const sb = s.science;
     const hyp = sb.hypotheses.map(h => `<div class="hyp ${h.status.split(' ')[0]}"><b>${h.id} · ${esc(h.title)}</b> — <span class="${h.status === 'descartada' ? 'bad' : h.status.includes('apoyada') ? 'ok' : h.status === 'debilitada' ? 'warnc' : 'dim'}">${h.status}</span><br><span class="note">${esc(h.claim)}</span>${s.settings.assisted ? `<br><span class="note">Predicción: ${esc(h.prediction)}</span>` : ''}</div>`).join('');
@@ -609,7 +611,7 @@ export class Panels {
   private galHtml(): string {
     const cat = this.sim.u.catalog;
     return `<h3>Espacio profundo (modelo galáctico de Imperial)</h3>
-      <canvas id="galmap" class="map" width="416" height="400" title="Arrastrar: rotar · rueda: radio"></canvas>
+      <canvas id="galmap" class="map" width="416" height="400"></canvas>
       <p class="note">Estrellas reales a ${fmt(this.gal.radius, 0)} ly de tu posición. Cada una se ve como era cuando partió su luz: la etiqueta indica su antigüedad. Línea cian: corredor de exploración.</p>
       <div class="note">${cat ? esc(cat.provenance.source) + '<br>' + esc(cat.provenance.method) : 'Catálogo no cargado.'}</div>`;
   }

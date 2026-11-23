@@ -101,10 +101,11 @@ export class SettingsMenu {
           <div class="set-row"><span class="lbl">Resplandor del sol</span>${this.sw('glow', p.glow)}</div>
           <div class="set-row"><span class="lbl">Brillo</span><input type="range" data-set="exposure" min="0.6" max="1.6" step="0.05" value="${p.exposure}" aria-label="Brillo"><span class="val" data-val="exposure">${pct(p.exposure)}</span></div>
           <div class="set-row"><span class="lbl">Campo visual</span><input type="range" data-set="fovScale" min="0.8" max="1.25" step="0.01" value="${p.fovScale}" aria-label="Campo visual"><span class="val" data-val="fovScale">${this.fovTxt()}</span></div>
+          <div class="set-row"><span class="lbl">Resolución dinámica</span>${this.sw('dynRes', p.dynRes ?? true, 'Activa', 'Fija')}</div>
           <div class="set-row"><span class="lbl">Límite de cuadros</span>${this.seg('fpsCap', String(p.fpsCap), [['0', 'Sin límite'], ['60', '60 FPS'], ['30', '30 FPS']])}</div>
           <div class="set-row"><span class="lbl">Suavizado de bordes</span>${this.sw('msaa', p.msaa, 'MSAA', 'Apagado')}${p.msaa !== this.d.gfxInfo().msaaActive ? '<span class="val warnc">se aplica al recargar</span>' : ''}</div>
           <div class="set-row"><span class="lbl">Mostrar rendimiento</span>${this.sw('showFps', p.showFps, 'Visible', 'Oculto')}</div>
-          <p class="note">Si el juego va lento, bajá primero la resolución y las sombras. Por encima de 100 % la imagen se sobremuestrea: más nítida, pero exige mucho más a la placa de video.</p>
+          <p class="note">La resolución dinámica baja la resolución sola (hasta la mitad) cuando la placa de video no llega a 60 cuadros por segundo, o al límite elegido, y la recupera cuando sobra. Si el juego igual va lento, bajá la resolución y las sombras. Por encima de 100 % la imagen se sobremuestrea: más nítida, pero exige mucho más a la placa de video.</p>
         </section>
         <section><h3>Expedición</h3>
           <div class="set-row"><button data-set="save">Guardar expedición</button><button data-set="load">Cargar la guardada</button><span class="val" data-val="msg"></span></div>
@@ -162,6 +163,7 @@ export class SettingsMenu {
       case 'fpsCap': p.fpsCap = +b!.dataset.v!; this.d.applyPrefs(); break;
       case 'msaa': p.msaa = !p.msaa; this.d.applyPrefs(); break;
       case 'showFps': p.showFps = !p.showFps; this.d.applyPrefs(); break;
+      case 'dynRes': p.dynRes = !(p.dynRes ?? true); this.d.applyPrefs(); break;
       case 'save': P.runAction('save'); msg = P.sim.log.at(-1)?.text ?? ''; break;
       case 'load': P.runAction('load'); msg = P.sim.log.at(-1)?.text ?? ''; break;
     }

@@ -629,7 +629,7 @@ export function buildShipExterior(): ShipExterior {
   exitGlow.position.set(-18.6, 0, 0); exitGlow.scale.set(5, 5, 1); g.add(exitGlow);
   const machDisk = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0, color: 0xd8e4ff }));
   machDisk.position.set(-21.4, 0, 0); machDisk.scale.set(2.2, 2.2, 1); g.add(machDisk);
-  const plumeLight = new THREE.PointLight(0xa8c0ff, 0, 40, 1.6); plumeLight.position.set(-19.5, 0, 0); g.add(plumeLight);
+  const plumeLight = new THREE.PointLight(0xa8c0ff, 0, 40, 1.6); plumeLight.position.set(-19.5, 0, 0); plumeLight.visible = false; g.add(plumeLight);
 
   // ── 3 · alas de radiadores (2 alas × 2 segmentos, 110 m² de planta), con despliegue real ──
   const panelL = 2.8, panelW = 9.8;     // cuerda (a lo largo de X) × envergadura: 4 × 27,4 m² ≈ 110 m²
@@ -828,6 +828,7 @@ export function buildShipExterior(): ShipExterior {
   // cada luz: bombilla en su carcasa, destello con tamaño de pantalla constante (no se 'pega' al casco) y una luz
   // puntual débil que tiñe el casco cercano (rojo y verde fijas, blancas al destellar)
   const navLights: { m: THREE.Sprite; kind: 'steady' | 'strobe'; phase: number; p: V; size: number; pl: THREE.PointLight | null; I: number }[] = [];
+  let strobeLight: THREE.PointLight | null = null;
   const glow = (() => { const { c, x } = canvas(64, 64); const gr = x.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.25, 'rgba(255,255,255,0.6)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = gr; x.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })();
   const light = (p: V, color: number, kind: 'steady' | 'strobe', size = 0.9, phase = 0, I = 0) => {
     const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: glow, color, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
@@ -836,8 +837,10 @@ export function buildShipExterior(): ShipExterior {
     // carcasa: cúpula translúcida sobre una base corta (la luz no flota sobre el casco)
     const base = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 0.08, 12), M.darkAlu); base.position.copy(p).addScaledVector(V3(p.x > 15 ? -1 : 0, p.x > 15 ? 0 : Math.sign(p.y), p.x > 15 || p.y !== 0 ? 0 : Math.sign(p.z)), -0.07);
     base.quaternion.setFromUnitVectors(V3(0, 1, 0), V3(p.x > 15 ? 1 : 0, p.x > 15 ? 0 : Math.sign(p.y), p.x > 15 || p.y !== 0 ? 0 : Math.sign(p.z)).normalize()); g.add(base);
+    // las fijas tienen su luz; las dos estroboscópicas (nunca destellan juntas) comparten una que salta a la que destella
     let pl: THREE.PointLight | null = null;
-    if (I > 0) { pl = new THREE.PointLight(color, 0, 4.5, 2); pl.position.copy(p); g.add(pl); }
+    if (I > 0 && kind === 'steady') { pl = new THREE.PointLight(color, 0, 4.5, 2); pl.position.copy(p); g.add(pl); }
+    if (I > 0 && kind === 'strobe') { strobeLight ??= (() => { const s = new THREE.PointLight(color, 0, 4.5, 2); g.add(s); return s; })(); pl = strobeLight; }
     navLights.push({ m: sp, kind, phase, p: p.clone(), size, pl, I });
   };
   light(V3(11.0, 2.33, 0.2), 0xff2a1a, 'steady', 0.9, 0, 1.2); light(V3(11.0, -2.33, 0.2), 0x2aff5a, 'steady', 0.9, 0, 1.2);
@@ -989,7 +992,7 @@ export function buildShipExterior(): ShipExterior {
       plume.scale.set(1, 0.75 + 0.45 * thr, 1); plume.position.x = -18.25 - 12 * (0.75 + 0.45 * thr);
       (exitGlow.material as THREE.SpriteMaterial).opacity = tv * (0.85 + 0.15 * Math.random());
       (machDisk.material as THREE.SpriteMaterial).opacity = tv * 0.9;
-      plumeLight.intensity = tv * 60;
+      plumeLight.intensity = tv * 60; plumeLight.visible = tv > 0;   // apagada no cuesta
       // antena de alta ganancia: apunta a casa (Umbral en el sistema de origen; si no, hacia HR 7703)
       let homeW: THREE.Vector3 | null = null;
       if (s.systemId === 'hr7703') {
@@ -1009,13 +1012,15 @@ export function buildShipExterior(): ShipExterior {
       // luces: fijas o destellos (80 ms cada 1,2 s); el destello mide lo mismo en pantalla a cualquier distancia y
       // se adelanta hacia la cámara para no cortarse contra el casco
       g.updateMatrixWorld(); const camL = g.worldToLocal(camWorld.copy(camPos));
+      if (strobeLight) strobeLight.intensity = 0;
       for (const l of navLights) {
         const on = l.kind === 'steady' ? 1 : (((now + l.phase) % 1.2) < 0.08 ? 1 : 0);
         l.m.material.opacity = on;
         const toCam = tmpV.copy(camL).sub(l.p); const dc = toCam.length(); toCam.multiplyScalar(1 / Math.max(1e-6, dc));
         l.m.position.copy(l.p).addScaledVector(toCam, Math.min(0.35, dc * 0.5));
         l.m.scale.setScalar(Math.max(l.size * 0.25, Math.min(l.size * 2.5, dc * 0.012 * (l.kind === 'strobe' ? 1.6 : 1))));
-        if (l.pl) l.pl.intensity = on * l.I;
+        if (l.pl && l.kind === 'steady') l.pl.intensity = l.I;
+        else if (l.pl && on) { l.pl.intensity = l.I; l.pl.position.copy(l.p); }
       }
       // ventanas: resplandor interior según la iluminación de cabina
       M.glass.emissive.setHex(sim.ship.docked ? 0x0b1824 : 0x081420);

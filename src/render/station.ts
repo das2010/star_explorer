@@ -10,6 +10,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { canvas, rng, tex, hullTextures, mliTextures, radiatorTextures, decalTexture, betaClothTextures } from './exterior.ts';
+import { indexed } from './merge.ts';
 
 /** Plano de acople (m sobre el eje del puerto, desde el centro de la estación). */
 export const PORT_Z = 59.42;
@@ -20,6 +21,10 @@ export interface StationModel {
   /** t: tiempo de simulación (s) · now: tiempo real (s) · sunLocal: dirección a la estrella en el marco de la estación. */
   update(t: number, now: number, sunLocal: THREE.Vector3 | null): void;
   setEnv(env: THREE.Texture, k: number): void;
+  /** Los focos del puerto sólo existen cerca (cada luz se evalúa en cada píxel de cada material del exterior). */
+  setNear(near: boolean): void;
+  /** Nave acoplada al puerto principal: tras la verificación de hermeticidad (6 s) la escotilla se abre hacia adentro. */
+  setDocked(docked: boolean, now: number): void;
 }
 
 type V = THREE.Vector3;
@@ -31,8 +36,8 @@ class Parts {
   private map = new Map<THREE.Material, THREE.BufferGeometry[]>();
   add(geo: THREE.BufferGeometry, mat: THREE.Material, m?: THREE.Matrix4) {
     if (m) geo.applyMatrix4(m);
-    // todo sin índices: así se pueden fusionar primitivas indexadas y no indexadas (RoundedBox) del mismo material
-    const g = geo.index ? geo.toNonIndexed() : geo;
+    // todo con índices (las no indexadas, como RoundedBox, reciben uno trivial): se fusionan juntas sin triplicar vértices
+    const g = indexed(geo);
     if (!g.attributes.uv) g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
     (this.map.get(mat) ?? this.map.set(mat, []).get(mat)!).push(g);
   }
@@ -289,27 +294,143 @@ export function buildStationModel(): StationModel {
   };
   const mmodLong = mmodRep(1, 8), mmodCore = mmodRep(3, 3), mmodRing = mmodRep(3, 6), mmodHub = mmodRep(4, 2);
 
+  // ═══ PUERTOS DE ACOPLE A ESCALA HUMANA ═══
+  // Referencia: el piloto sentado en la cabina de la Golondrina (asiento de 0,42–0,50 m de ancho, ~0,9 m de la base del
+  // asiento a la coronilla, hombros de ~0,46 m). El paso libre de la escotilla es de 0,80 m de diámetro (el estándar
+  // internacional de acople): un astronauta pasa flotando con holgura en los hombros, sin traje. El túnel interior
+  // mide 1,12 m, y la escotilla (0,94 m, con su sello) se abre hacia adentro de la estación sobre una bisagra lateral.
+  // Marco local de cada puerto: +Z hacia afuera por el eje, z = 0 en la cara de captura.
+  type Add = (g: THREE.BufferGeometry, m: THREE.Material) => void;
+  const hatchMat = new THREE.MeshStandardMaterial({ color: 0xcfd2d5, roughness: 0.5, metalness: 0.35 });
+  const vestMat = new THREE.MeshStandardMaterial({ color: 0xd9dbdd, roughness: 0.75, metalness: 0.1, emissive: 0x2c2a26, side: THREE.BackSide });
+  const ledMat = new THREE.MeshBasicMaterial({ color: 0xfff1dc, toneMapped: false });
+  // dentro del vestíbulo las tiras de luz iluminan la hoja y el marco: se imita con un brillo propio (sin luces reales)
+  const hatchIn = hatchMat.clone(); hatchIn.emissive.setHex(0x48453f);
+  const frameIn = frameMat.clone(); frameIn.emissive.setHex(0x2e2c29);
+  const darkIn = M.dark.clone(); darkIn.emissive.setHex(0x1c1b19);
+  const okLamp = new THREE.MeshBasicMaterial({ color: 0x5cff8a, toneMapped: false });
+  const wellMat = new THREE.MeshStandardMaterial({ color: 0xc8cacc, roughness: 0.8, emissive: 0x8a8274, side: THREE.BackSide });
+  // fondo del nodo visto por la escotilla abierta: paneles de equipos, asideros y la luz del techo
+  const wellBack = (() => {
+    const W = 256, { c, x } = canvas(W, W), r = rng(1717);
+    x.fillStyle = '#9a968e'; x.fillRect(0, 0, W, W);
+    const g = x.createRadialGradient(W / 2, W * 0.4, 10, W / 2, W / 2, W * 0.7); g.addColorStop(0, 'rgba(255,248,232,0.7)'); g.addColorStop(1, 'rgba(0,0,0,0.45)'); x.fillStyle = g; x.fillRect(0, 0, W, W);
+    for (let i = 0; i < 4; i++) for (let j = 0; j < 3; j++) { const v = 150 + Math.floor(r() * 50); x.fillStyle = `rgb(${v},${v - 2},${v - 8})`; x.fillRect(18 + i * 58, 30 + j * 68, 50, 58); x.strokeStyle = 'rgba(40,40,40,0.5)'; x.strokeRect(18 + i * 58, 30 + j * 68, 50, 58);
+      for (let k = 0; k < 3; k++) { x.fillStyle = ['#2a6a3a', '#7a1d14', '#d8a240', '#2c3e66'][Math.floor(r() * 4)]; x.fillRect(24 + i * 58 + k * 14, 36 + j * 68, 8, 5); } }
+    x.fillStyle = '#d8a83a'; x.fillRect(0, W / 2 - 4, W, 8); x.fillRect(W / 2 - 4, 0, 8, W);   // asideros en cruz
+    x.fillStyle = 'rgba(255,246,226,0.95)'; x.fillRect(W * 0.3, 10, W * 0.4, 8);              // luz del techo
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+    return new THREE.MeshStandardMaterial({ map: t, emissiveMap: t, emissive: 0xffffff, emissiveIntensity: 0.55, roughness: 0.8 });
+  })();
+  const placard = new THREE.MeshStandardMaterial({ map: decalTexture([{ text: 'ESCOTILLA', size: 70, color: '#1b2c4a', weight: 800 }, { text: 'IGUALAR PRESIÓN ANTES DE ABRIR', size: 34, color: '#7a1d14', weight: 700 }], 640, 200), transparent: true, roughness: 0.6, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
+  /** Anillo de captura blanda, cara de contacto con guías y conectores, tres pétalos (30°, 150°, 270°, intercalados con
+   *  los de la nave), brida y 12 pestillos estructurales. */
+  const capturePort = (add: Add) => {
+    add(new THREE.TorusGeometry(1.1, 0.05, 10, 64).translate(0, 0, -0.49), M.alu);
+    add(new THREE.TorusGeometry(0.86, 0.07, 14, 64).translate(0, 0, -0.07), M.dark);
+    add(new THREE.RingGeometry(0.56, 1.0, 64).translate(0, 0, -0.28), M.dark);
+    add(new THREE.TorusGeometry(0.565, 0.022, 8, 64).translate(0, 0, -0.28), frameMat);                   // labio del túnel
+    for (const deg of [30, 150, 270]) {
+      const a = (deg * Math.PI) / 180;
+      const q = qZ(a - Math.PI / 2).multiply(new THREE.Quaternion().setFromAxisAngle(V3(1, 0, 0), -0.35));
+      add(boxGeo(0.34, 0.08, 0.42, V3(Math.cos(a) * 0.66, Math.sin(a) * 0.66, -0.18), q), M.dark);
+    }
+    for (let i = 0; i < 12; i++) { const a = (i / 12) * Math.PI * 2; add(boxGeo(0.08, 0.1, 0.12, V3(Math.cos(a) * 1.04, Math.sin(a) * 1.04, -0.42), qZ(a)), M.alu); }
+    // guías de alineación (perno y casquillo) y dos conectores de servicio (energía, datos) en la cara de contacto
+    for (const [deg, pin] of [[90, true], [210, false]] as [number, boolean][]) {
+      const a = (deg * Math.PI) / 180, c = V3(Math.cos(a) * 0.8, Math.sin(a) * 0.8, -0.28);
+      add(pin ? cylZ(0.022, 0.016, -0.28, -0.19, 12).translate(c.x, c.y, 0) : cylZ(0.035, 0.035, -0.28, -0.26, 16).translate(c.x, c.y, 0), pin ? M.alu : M.black);
+    }
+    for (const deg of [330, 110]) { const a = (deg * Math.PI) / 180; add(new RoundedBoxGeometry(0.13, 0.08, 0.05, 2, 0.01).applyMatrix4(M4(V3(Math.cos(a) * 0.86, Math.sin(a) * 0.86, -0.255), qZ(a + Math.PI / 2))), M.black); }
+  };
+  const BULK_MAIN = -1.78, HINGE_X = 0.52;   // mamparo de la escotilla principal (profundidad en el túnel) y eje de la bisagra
+  /** Vestíbulo: túnel interior blanco iluminado con asideros, mamparo con marco y sello de la escotilla, luz de
+   *  presión igualada; con 'well', el volumen iluminado del nodo que se ve cuando la escotilla está abierta. */
+  const vestibule = (add: Add, well: boolean, BULK_Z = BULK_MAIN) => {
+    add(cylZ(0.56, 0.56, BULK_Z, -0.28, 48, true), vestMat);
+    add(new THREE.RingGeometry(0.4, 0.57, 64).translate(0, 0, BULK_Z), frameIn);                         // marco del mamparo
+    add(new THREE.TorusGeometry(0.42, 0.022, 8, 64).translate(0, 0, BULK_Z + 0.01), M.black);             // sello
+    for (let i = 0; i < 16; i++) { const a = (i / 16) * Math.PI * 2; add(cylZ(0.012, 0.012, BULK_Z, BULK_Z + 0.02, 6).translate(Math.cos(a) * 0.51, Math.sin(a) * 0.51, 0), M.dark); }
+    // asideros a lo largo del túnel (tres, con patas) y dos tiras de luz
+    for (const deg of [60, 180, 300]) {
+      const a = (deg * Math.PI) / 180, cx = Math.cos(a), sy = Math.sin(a);
+      const z0 = BULK_Z + Math.min(0.25, (-0.5 - BULK_Z) * 0.3), z1 = -0.42;
+      add(tubeGeo(V3(cx * 0.47, sy * 0.47, z0), V3(cx * 0.47, sy * 0.47, z1), 0.016, 8), M.yellow);
+      for (const z of [z0, z1]) add(tubeGeo(V3(cx * 0.47, sy * 0.47, z), V3(cx * 0.555, sy * 0.555, z), 0.012, 6), M.yellow);
+    }
+    for (const deg of [0, 120, 240]) { const a = (deg * Math.PI) / 180; add(boxGeo(0.012, 0.03, Math.max(0.2, -0.28 - BULK_Z - 0.4), V3(Math.cos(a) * 0.552, Math.sin(a) * 0.552, (BULK_Z - 0.28) / 2), qZ(a)), ledMat); }
+    // luz verde de presión igualada y caja del sensor junto a la escotilla
+    const zl = BULK_Z + Math.min(0.22, (-0.28 - BULK_Z) * 0.4);
+    add(boxGeo(0.02, 0.09, 0.06, V3(-0.548, 0.2, zl)), M.dark);
+    add(boxGeo(0.006, 0.025, 0.025, V3(-0.537, 0.2, zl)), okLamp);
+    if (well) {
+      // por encima del casco del nodo (su cima está 1,6 m debajo del mamparo): el hueco muestra el interior, no el casco
+      add(cylZ(0.92, 0.92, BULK_Z - 1.5, BULK_Z - 0.005, 40, true), wellMat);
+      add(new THREE.CircleGeometry(0.92, 40).translate(0, 0, BULK_Z - 1.5), wellBack);
+      for (const deg of [45, 135, 225, 315]) { const a = (deg * Math.PI) / 180; add(tubeGeo(V3(Math.cos(a) * 0.82, Math.sin(a) * 0.82, BULK_Z - 1.4), V3(Math.cos(a) * 0.82, Math.sin(a) * 0.82, BULK_Z - 0.15), 0.018, 8), M.yellow); }
+    }
+  };
+  /** Escotilla de presión: hoja abombada con borde reforzado, mecanismo central con palanca de accionamiento, dos
+   *  manijas, mirilla, válvula de igualación de presión, ocho trabas en el perímetro, rótulo y bisagra lateral. */
+  const hatchDoor = (add: Add, BULK_Z = BULK_MAIN) => {
+    const z0 = BULK_Z + 0.015;
+    add(cylZ(0.47, 0.47, z0, z0 + 0.05, 48), hatchIn);
+    add(latheZ([[0.47, z0 + 0.05], [0.4, z0 + 0.07], [0.2, z0 + 0.085], [0, z0 + 0.09]], 48), hatchIn);  // cara abombada
+    add(new THREE.TorusGeometry(0.455, 0.018, 8, 64).translate(0, 0, z0 + 0.05), frameIn);
+    const zf = z0 + 0.088;
+    add(cylZ(0.085, 0.07, zf - 0.01, zf + 0.04, 24), darkIn);                                            // caja de engranajes
+    add(boxGeo(0.04, 0.3, 0.03, V3(0, -0.15, zf + 0.055)), frameIn);                                       // palanca
+    add(cylZ(0.028, 0.028, zf + 0.04, zf + 0.12, 12).translate(0, -0.29, 0), M.black);                   // pomo
+    for (const x of [-0.25, 0.25]) {                                                                      // manijas en U
+      for (const y of [-0.11, 0.11]) add(tubeGeo(V3(x, y, zf - 0.01), V3(x, y, zf + 0.07), 0.012, 6), frameIn);
+      add(tubeGeo(V3(x, -0.11, zf + 0.07), V3(x, 0.11, zf + 0.07), 0.016, 8), M.black);
+    }
+    add(new THREE.TorusGeometry(0.066, 0.012, 6, 24).translate(0, 0.27, zf + 0.005), frameIn);          // mirilla
+    add(new THREE.CircleGeometry(0.058, 24).translate(0, 0.27, zf + 0.003), winGlass[1]);
+    add(cylZ(0.03, 0.03, zf - 0.01, zf + 0.05, 12).translate(-0.27, -0.13, 0), frameIn);                   // válvula de igualación
+    add(boxGeo(0.12, 0.022, 0.02, V3(-0.27, -0.13, zf + 0.06)), M.yellow);
+    for (let i = 0; i < 8; i++) {                                                                         // trabas
+      const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
+      if (Math.cos(a) > 0.8) continue;                                                                    // del lado de la bisagra no
+      add(boxGeo(0.07, 0.05, 0.03, V3(Math.cos(a) * 0.475, Math.sin(a) * 0.475, z0 + 0.03), qZ(a)), darkIn);
+    }
+    add(new THREE.PlaneGeometry(0.32, 0.1).translate(0, -0.03, zf + 0.002), placard);                    // rótulo
+    // bisagra: dos brazos de la hoja a los nudillos fijos en el marco
+    for (const y of [-0.2, 0.2]) {
+      add(boxGeo(0.2, 0.05, 0.03, V3(HINGE_X - 0.1, y, z0 + 0.04)), darkIn);
+      const k = new THREE.CylinderGeometry(0.03, 0.03, 0.1, 12); k.translate(HINGE_X, y, z0 + 0.04); add(k, frameIn);
+    }
+  };
+  /** Escotilla de EVA (se abre hacia afuera): marco con franja de peligro, hoja con manta térmica, manija en T,
+   *  dos manijas, mirilla, bisagra arriba y asideros a los lados para salir y entrar con el traje. */
+  const evaHatch = (add: Add) => {
+    add(new THREE.RingGeometry(0.52, 0.74, 64).translate(0, 0, 0.012), frameMat);
+    add(new THREE.TorusGeometry(0.74, 0.035, 8, 64).translate(0, 0, 0.012), M.yellow);
+    add(cylZ(0.53, 0.53, 0.01, 0.07, 48), hatchMat);
+    add(latheZ([[0.53, 0.07], [0.45, 0.1], [0, 0.115]], 48), M.beta);                                    // manta térmica
+    add(cylZ(0.07, 0.06, 0.1, 0.15, 20), M.dark);
+    add(boxGeo(0.34, 0.035, 0.03, V3(0, 0, 0.165)), M.alu);                                              // manija en T
+    for (const x of [-0.3, 0.3]) { for (const y of [-0.12, 0.12]) add(tubeGeo(V3(x, y, 0.09), V3(x, y, 0.17), 0.013, 6), M.alu); add(tubeGeo(V3(x, -0.12, 0.17), V3(x, 0.12, 0.17), 0.017, 8), M.black); }
+    add(new THREE.TorusGeometry(0.06, 0.012, 6, 24).translate(0, -0.3, 0.11), frameMat);
+    add(new THREE.CircleGeometry(0.052, 24).translate(0, -0.3, 0.108), winGlass[1]);
+    for (const x of [-0.22, 0.22]) { add(boxGeo(0.12, 0.07, 0.04, V3(x, 0.52, 0.07)), M.dark); const k = new THREE.CylinderGeometry(0.035, 0.035, 0.12, 12); k.rotateZ(Math.PI / 2); k.translate(x, 0.6, 0.06); add(k, M.alu); }
+    for (const x of [-0.92, 0.92]) {                                                                      // asideros de EVA
+      add(tubeGeo(V3(x, -0.55, 0.14), V3(x, 0.55, 0.14), 0.022, 8), M.gold);
+      for (const y of [-0.55, 0, 0.55]) add(tubeGeo(V3(x, y, 0.14), V3(x, y, 0.0), 0.018, 6), M.gold);
+    }
+  };
+
   const S = new Parts();   // estructura fija (no giratoria)
 
   // ── 1 · adaptador de acople (cenit) ──
   // perfil: base atornillada al nodo → cuerpo cónico → túnel → anillo de captura en PORT_Z
   S.add(latheZ([[0.0, 55.9], [1.32, 55.9], [1.32, 56.25], [1.2, 56.35], [1.18, 57.4], [1.05, 57.7], [1.02, PORT_Z - 0.75], [1.1, PORT_Z - 0.62], [1.1, PORT_Z - 0.36], [0.98, PORT_Z - 0.3]], 64), M.mmod);
-  S.add(new THREE.TorusGeometry(1.1, 0.05, 10, 64).translate(0, 0, PORT_Z - 0.49), M.alu);   // brida del anillo de captura
-  // cara interna del túnel y escotilla cerrada (con mirilla y manija), retranqueada: lo que se ve al acercarse
-  S.add(cylZ(0.8, 0.8, PORT_Z - 1.6, PORT_Z - 0.3, 48, true), M.dark);
-  S.add(cylZ(0.8, 0.8, PORT_Z - 1.62, PORT_Z - 1.58, 48), M.alu);                                      // escotilla
-  S.add(cylZ(0.12, 0.12, PORT_Z - 1.6, PORT_Z - 1.55, 24), M.glass);                                    // mirilla
-  S.add(boxGeo(0.5, 0.06, 0.05, V3(0, -0.35, PORT_Z - 1.54)), M.yellow);                                // manija
-  // anillo de captura blanda + cara de contacto + tres pétalos guía, intercalados con los de la nave (30°, 150°, 270°)
-  S.add(new THREE.TorusGeometry(0.86, 0.07, 14, 64).translate(0, 0, PORT_Z - 0.07), M.dark);
-  S.add(new THREE.RingGeometry(0.8, 1.0, 64).translate(0, 0, PORT_Z - 0.28), M.dark);
-  for (const deg of [30, 150, 270]) {
-    const a = (deg * Math.PI) / 180;
-    const q = qZ(a - Math.PI / 2).multiply(new THREE.Quaternion().setFromAxisAngle(V3(1, 0, 0), -0.35));
-    S.add(boxGeo(0.34, 0.08, 0.42, V3(Math.cos(a) * 0.66, Math.sin(a) * 0.66, PORT_Z - 0.18), q), M.dark);
-  }
-  // pestillos (12) alrededor del anillo
-  for (let i = 0; i < 12; i++) { const a = (i / 12) * Math.PI * 2; S.add(boxGeo(0.08, 0.1, 0.12, V3(Math.cos(a) * 1.04, Math.sin(a) * 1.04, PORT_Z - 0.42), qZ(a)), M.alu); }
+  const F_MAIN = new THREE.Matrix4().makeTranslation(0, 0, PORT_Z);
+  capturePort((g, m) => S.add(g, m, F_MAIN));
+  vestibule((g, m) => S.add(g, m, F_MAIN), true);
+  // la escotilla del puerto principal es una pieza aparte que gira sobre su bisagra (se abre con la nave acoplada)
+  const hatchPivot = new THREE.Group(); hatchPivot.position.set(HINGE_X, 0, PORT_Z + BULK_MAIN); group.add(hatchPivot);
+  { const H = new Parts(); const toPivot = new THREE.Matrix4().makeTranslation(-HINGE_X, 0, -BULK_MAIN); hatchDoor((g, m) => H.add(g, m, toPivot)); H.build(hatchPivot); }
   // franja de peligro sobre el cuerpo del adaptador
   {
     const { c, x } = canvas(512, 32); for (let i = -2; i < 40; i++) { x.fillStyle = i % 2 ? '#1a1a1a' : '#e8b41c'; x.beginPath(); x.moveTo(i * 16, 32); x.lineTo(i * 16 + 16, 32); x.lineTo(i * 16 + 32, 0); x.lineTo(i * 16 + 16, 0); x.fill(); }
@@ -331,10 +452,17 @@ export function buildStationModel(): StationModel {
 
   // ── 2 · nodo: esfera presurizada con cúpula (+X), esclusa (−X) y dos puertos cerrados (±Y) ──
   S.add(latheZ([[0, 49.2], [1.5, 49.4], [2.3, 50.0], [2.65, 51.0], [2.7, 52.8], [2.65, 54.6], [2.3, 55.5], [1.4, 56.0], [0, 56.05]], 64), M.mmod);
-  for (const [ax, ay] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as [number, number][]) {
+  for (const [ax, ay] of [[1, 0], [-1, 0], [0, 1]] as [number, number][]) {
     const dir = V3(ax, ay, 0), q = qFrom(V3(0, 1, 0), dir);
     const g = new THREE.CylinderGeometry(1.15, 1.25, 1.2, 40); g.applyMatrix4(M4(V3(ax * 2.9, ay * 2.9, 52.8), q)); S.add(g, M.alu);
-    if (ay !== 0) { const cap = new THREE.CylinderGeometry(1.0, 1.0, 0.1, 40); cap.applyMatrix4(M4(V3(ax * 3.52, ay * 3.52, 52.8), q)); S.add(cap, M.dark); }
+  }
+  // puerto lateral −Y: mismo estándar que el principal (anillo de captura, pétalos, vestíbulo y escotilla cerrada),
+  // listo para recibir otra nave; su cara de captura queda a 3,62 m del eje del nodo
+  {
+    const F = new THREE.Matrix4().makeBasis(V3(1, 0, 0), V3(0, 0, 1), V3(0, -1, 0)).setPosition(0, -3.62, 52.8);
+    const add = (g: THREE.BufferGeometry, m: THREE.Material) => S.add(g, m, F);
+    add(latheZ([[1.3, -1.4], [1.3, -1.15], [1.2, -1.05], [1.05, -0.92], [1.02, -0.75], [1.1, -0.62], [1.1, -0.36], [0.98, -0.3]], 64), M.mmod);
+    capturePort(add); vestibule(add, false, -0.8); hatchDoor(add, -0.8);   // vestíbulo corto: el casco del nodo está a 0,9 m de la cara
   }
   // cúpula: anillo de seis ventanas trapezoidales y una cenital, encendidas por dentro (los astronautas miran el acople)
   {
@@ -347,8 +475,8 @@ export function buildStationModel(): StationModel {
   // esclusa de EVA con escotilla, asideros y luz
   {
     S.add(cylZ(1.1, 1.1, 0, 3.2, 40).applyMatrix4(M4(V3(-3.4, 0, 52.8), qFrom(Z, V3(-1, 0, 0)))), M.mmod);
-    const hatch = new THREE.CylinderGeometry(0.62, 0.62, 0.08, 32); hatch.applyMatrix4(M4(V3(-6.62, 0, 52.8), qFrom(V3(0, 1, 0), V3(-1, 0, 0)))); S.add(hatch, M.alu);
-    S.add(new THREE.TorusGeometry(0.66, 0.05, 8, 40).applyMatrix4(M4(V3(-6.63, 0, 52.8), qFrom(Z, V3(-1, 0, 0)))), M.yellow);
+    const F = new THREE.Matrix4().makeBasis(V3(0, -1, 0), V3(0, 0, 1), V3(-1, 0, 0)).setPosition(-6.6, 0, 52.8);   // base directa (una base espejada invierte las caras)
+    evaHatch((g, m) => S.add(g, m, F));
     for (const z of [52.2, 53.4]) S.add(tubeGeo(V3(-3.8, 1.15, z), V3(-6.2, 1.15, z), 0.025), M.gold);
   }
 
@@ -630,13 +758,12 @@ export function buildStationModel(): StationModel {
   }
 
   // ── 9 · luces: acople (inundación y alineación), navegación, estroboscópicas ──
-  const glowTex = (() => { const { c, x } = canvas(64, 64); const gr = x.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.25, 'rgba(255,255,255,0.55)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = gr; x.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })();
-  const lights: { s: THREE.Sprite; kind: 'steady' | 'strobe' | 'pulse' | 'chase'; phase: number; size: number; parent: THREE.Object3D }[] = [];
-  const lamp = (p: V, color: number, kind: 'steady' | 'strobe' | 'pulse' | 'chase', size: number, parent: THREE.Object3D = group, phase = 0) => {
-    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false }));
-    s.position.copy(p); s.scale.setScalar(size); parent.add(s);
-    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 6), new THREE.MeshBasicMaterial({ color, toneMapped: false })); bulb.position.copy(p); parent.add(bulb);
-    lights.push({ s, kind, phase, size, parent });
+  // Cada lámpara es un punto (bombilla sólida + halo) de un único conjunto de puntos por pieza que se mueve: las 28
+  // lámparas cuestan 7 llamadas de dibujo en vez de 56 (antes, un destello y una esfera con material propio cada una).
+  type LampKind = 'steady' | 'strobe' | 'pulse' | 'chase';
+  const lampDefs = new Map<THREE.Object3D, { p: V; color: THREE.Color; kind: LampKind; size: number; phase: number }[]>();
+  const lamp = (p: V, color: number, kind: LampKind, size: number, parent: THREE.Object3D = group, phase = 0) => {
+    (lampDefs.get(parent) ?? lampDefs.set(parent, []).get(parent)!).push({ p: p.clone(), color: new THREE.Color(color), kind, size, phase });
   };
   // luces de alineación del puerto: verdes fijas a los lados, blancas pulsantes arriba y abajo
   for (const [x, y, c, k] of [[1.3, 0, 0x5cff8a, 'steady'], [-1.3, 0, 0x5cff8a, 'steady'], [0, 1.3, 0xffffff, 'pulse'], [0, -1.3, 0xffffff, 'pulse']] as [number, number, number, 'steady' | 'pulse'][]) lamp(V3(x, y, PORT_Z - 0.5), c, k, 0.32);
@@ -648,17 +775,61 @@ export function buildStationModel(): StationModel {
     lamp(n.clone().multiplyScalar(2.47).setZ(z), 0xfff0d8, 'steady', 0.55);
   }
   // focos que iluminan el puerto y el blanco (luz real sobre la geometría)
+  const spots: THREE.SpotLight[] = [];
   for (const sgn of [1, -1]) {
-    const spot = new THREE.SpotLight(0xfff0dd, 60, 40, 0.5, 0.6, 1.6);
+    const spot = new THREE.SpotLight(0xfff0dd, 60, 40, 0.5, 0.6, 1.6); spot.visible = false; spots.push(spot);
     spot.position.set(sgn * 2.4, 2.0, 55.6); spot.target.position.set(0, 0, PORT_Z + 2); group.add(spot, spot.target);
     S.add(boxGeo(0.3, 0.3, 0.25, V3(sgn * 2.4, 2.0, 55.6)), M.dark);
   }
   S.build(group);
   // navegación en el anillo (gira con él) y estroboscópicas en las puntas de las alas
-  lamp(V3(RING_R + 3.72, 0, 0), 0xff2a1a, 'steady', 1.3, ring); lamp(V3(-RING_R - 3.75, 0, 0), 0x2aff5a, 'steady', 1.3, ring);
+  lamp(V3(RING_R + 3.72, 0, 0), 0xff2a1a, 'steady', 1.3, ring); lamp(V3(-RING_R - 3.72, 0, 0), 0x2aff5a, 'steady', 1.3, ring);
   for (let i = 0; i < 3; i++) { const a = (i / 3) * Math.PI * 2; lamp(V3(Math.cos(a) * (RING_R + 3.72), Math.sin(a) * (RING_R + 3.72), 0), 0xffffff, 'strobe', 2.0, ring, i * 0.13); }
   wings.forEach((w, i) => lamp(V3((i % 2 ? -1 : 1) * (wingL + 2.0), 0, 0), 0xffffff, 'strobe', 2.4, w, 0.5 + i * 0.07));
   lamp(V3(0, 0, -50.5), 0xff3020, 'pulse', 1.6, alpha, 0.3);
+  const lampMat = new THREE.ShaderMaterial({
+    uniforms: { uProj: { value: 800 } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: `#include <common>
+#include <logdepthbuf_pars_vertex>
+attribute vec3 aColor; attribute float aSize; attribute float aOn;
+uniform float uProj;
+varying vec3 vC; varying float vOn; varying float vBulb;
+void main() {
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  gl_Position = projectionMatrix * mv;
+  float k = uProj / max(1e-3, -mv.z);              // píxeles por metro a esa distancia
+  float px = max(aSize * k, 1.5);
+  gl_PointSize = min(px, 1024.0);
+  vBulb = clamp(0.14 * k / px, 0.0, 0.6);          // bombilla de 14 cm, como fracción del punto
+  vC = aColor; vOn = aOn;
+  #include <logdepthbuf_vertex>
+}`,
+    fragmentShader: `#include <common>
+#include <logdepthbuf_pars_fragment>
+varying vec3 vC; varying float vOn; varying float vBulb;
+void main() {
+  float r = length(gl_PointCoord - 0.5) * 2.0;
+  if (r > 1.0) discard;
+  float halo = r < 0.25 ? mix(1.0, 0.55, r / 0.25) : 0.55 * (1.0 - (r - 0.25) / 0.75);
+  float a = min(1.0, halo * vOn + (r < vBulb ? 1.0 : 0.0));
+  gl_FragColor = vec4(vC, a);
+  #include <logdepthbuf_fragment>
+  #include <colorspace_fragment>
+}`,
+  });
+  const lampFields: { list: { kind: LampKind; phase: number }[]; on: THREE.BufferAttribute }[] = [];
+  const bufV = new THREE.Vector2();
+  for (const [parent, list] of lampDefs) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(list.flatMap(l => [l.p.x, l.p.y, l.p.z]), 3));
+    g.setAttribute('aColor', new THREE.Float32BufferAttribute(list.flatMap(l => [l.color.r, l.color.g, l.color.b]), 3));
+    g.setAttribute('aSize', new THREE.Float32BufferAttribute(list.map(l => l.size), 1));
+    const on = new THREE.Float32BufferAttribute(new Float32Array(list.length).fill(1), 1); on.setUsage(THREE.DynamicDrawUsage); g.setAttribute('aOn', on);
+    const pts = new THREE.Points(g, lampMat); pts.renderOrder = 5;
+    // tamaño en metros → píxeles con la proyección y el alto del destino de esta pasada (pantalla, espejo o cubo de entorno)
+    pts.onBeforeRender = (r, _s, cam) => { const rt = r.getRenderTarget(); const h = rt ? rt.height : r.getDrawingBufferSize(bufV).y; lampMat.uniforms.uProj.value = h * cam.projectionMatrix.elements[5] * 0.5; };
+    parent.add(pts); lampFields.push({ list, on });
+  }
 
   // ── materiales que reflejan el entorno ──
   const ENV_K = new Map<THREE.Material, number>([[M.alu, 1.0], [M.dark, 0.8], [M.truss, 0.9], [M.gold, 1.0], [M.mli, 1.0], [M.mliGold, 1.1], [M.glass, 1.6], [M.solar, 1.4], [M.mmod, 0.4], [mmodLong, 0.4], [M.hull, 0.35], [M.rad, 0.4], [frameMat, 0.9], [coverMat, 0.6], ...winGlass.map(m => [m, 1.8] as [THREE.Material, number])]);
@@ -667,6 +838,8 @@ export function buildStationModel(): StationModel {
 
   // seguimiento de la estrella: alfa (giro de la celosía exterior) y beta (inclinación de cada ala)
   let alphaA = 0, betaA = 0;
+  // escotilla principal: 0 cerrada … 1 abierta (100°); abre en 6 s tras 6 s de verificación, cierra en 4 s al desacoplar
+  let hatchDocked = false, hatchSince = 0, hatchK = 0, hatchLast = 0;
   const tmp = new THREE.Vector3();
   return {
     group,
@@ -681,12 +854,25 @@ export function buildStationModel(): StationModel {
         let db = bT - betaA; db = Math.atan2(Math.sin(db), Math.cos(db)); betaA += db * 0.02;
       }
       alpha.rotation.z = alphaA;
+      { const dtR = Math.min(0.1, Math.max(0, now - hatchLast)); hatchLast = now;
+        const want = hatchDocked && now - hatchSince > 6 ? 1 : 0;
+        hatchK = want > hatchK ? Math.min(1, hatchK + dtR / 6) : Math.max(0, hatchK - dtR / 4);
+        const e = hatchK * hatchK * (3 - 2 * hatchK);
+        hatchPivot.rotation.y = -1.75 * e; }
       for (const w of wings) w.rotation.x = betaA;
-      for (const l of lights) {
-        const on = l.kind === 'chase' ? (Math.floor(now * 10) % 8 === l.phase ? 1 : 0.12) : l.kind === 'steady' ? 1 : l.kind === 'pulse' ? 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(now * 3 + l.phase * 10)) : (((now + l.phase) % 1.5) < 0.09 ? 1 : 0);
-        l.s.material.opacity = on;
+      for (const f of lampFields) {
+        const a = f.on.array as Float32Array; let changed = false;
+        f.list.forEach((l, i) => {
+          const on = l.kind === 'chase' ? (Math.floor(now * 10) % 8 === l.phase ? 1 : 0.12) : l.kind === 'steady' ? 1 : l.kind === 'pulse' ? 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(now * 3 + l.phase * 10)) : (((now + l.phase) % 1.5) < 0.09 ? 1 : 0);
+          if (a[i] !== on) { a[i] = on; changed = true; }
+        });
+        if (changed) f.on.needsUpdate = true;
       }
     },
+    setDocked(docked: boolean, now: number) {
+      if (docked !== hatchDocked) { hatchDocked = docked; hatchSince = now; }
+    },
+    setNear(near: boolean) { if (spots[0].visible !== near) for (const s of spots) s.visible = near; },
     setEnv(env: THREE.Texture, k: number) {
       for (const m of allMats) {
         const st = m as THREE.MeshStandardMaterial;
