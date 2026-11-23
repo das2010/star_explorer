@@ -322,6 +322,15 @@ El exterior de la *Golondrina* sigue la especificación de `config.ts` y coincid
   * **Radiadores:** 2 alas × 2 segmentos de 2,8 × 9,8 m (110 m²) que se despliegan en acordeón siguiendo el estado real.
   * **Anillo:** brilla en la costura interior y el halo durante la formación y el tránsito.
   * **Tobera:** se calienta en degradé, de la garganta a la salida, al rojo y naranja, y se enfría despacio después de apagar.
+  * **Interior de la tobera:** mirando por la boca se ve lo que tendría un motor nuclear térmico.
+    * **Pared de tubos:** 360 tubos de refrigeración regenerativa que corren a lo largo hasta la garganta, cada uno con su cresta y sus juntas de soldadura. Se ensanchan solos hacia la salida, como en las toberas reales, porque son siempre los mismos. Tienen revenido azul acero junto a la garganta y pajizo en el medio.
+    * **Junta y extensión:** una brida abulonada separa los tubos de la extensión enfriada por radiación, de niobio oscuro con marcas del repulsado.
+    * **Garganta y cámara:** la garganta es de aleación de cobre, y detrás está la cámara convergente.
+    * **Cara del núcleo:** al fondo, la cara de salida del núcleo del reactor, con elementos combustibles hexagonales de grafito, sus canales de hidrógeno y el reflector alrededor.
+    * **Calor:** con el motor encendido, los canales del núcleo brillan blanco amarillento (≈ 2700 K) y el interior y la garganta brillan más que la cara externa. Después de apagar, los canales y las paredes quedan rojos con el calor residual.
+    * **Resplandor de la boca:** mirando por el eje desde atrás se atenúa, porque el hidrógeno es casi transparente y no debe tapar el interior.
+
+    Antes el cono alrededor de la garganta y el cuerpo del reactor estaban cerrados: sus tapas formaban un disco gris (con el microrrelieve en bloques) justo en la garganta. Los vástagos del cardán atravesaban la campana y ahora van por fuera.
   * **Pluma de hidrógeno:** visible a propósito. Una pluma real de NTR es casi transparente, pero acá se muestra para leer el empuje. Tiene un resplandor blanco en la boca, un disco de Mach, diamantes de choque que se apagan aguas abajo y un largo que crece con el empuje. Una luz azulada baña la celosía y los radiadores mientras el motor está encendido.
   * **Antena de alta ganancia:** sobre un cardán, apunta a Umbral, o al sistema de origen fuera de él.
   * **Luces:** de navegación (roja a babor, verde a estribor), estroboscópicas blancas y de acople.

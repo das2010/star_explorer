@@ -170,6 +170,97 @@ function nozzleTextures() {
   return { map: tex(col.c), bump: tex(bump.c, 1, 1, false) };
 }
 
+/**
+ * Interior de la tobera (u alrededor, v de la garganta a la salida; fila 0 = garganta). Arriba, la pared de tubos de
+ * refrigeración regenerativa: 360 tubos que corren a lo largo (cada uno, un cilindro con su cresta clara y sus juntas
+ * de soldadura oscuras) y que se ensanchan solos hacia la salida, como en las toberas reales, porque son siempre los
+ * mismos. Revenido azul y pajizo cerca de la garganta, con vetas por tubo. En v ≈ 0,55, la brida abulonada donde
+ * empieza la extensión enfriada por radiación: niobio liso y oscuro con marcas del repulsado.
+ */
+function nozzleInnerTextures() {
+  const W = 2048, H = 512, N = 360, JOINT = 0.55;
+  const col = canvas(W, H), bump = canvas(W, H), rough = canvas(W, H);
+  const ci = col.x.createImageData(W, H), bi = bump.x.createImageData(W, H), ri = rough.x.createImageData(W, H);
+  const r = rng(907), jit = Array.from({ length: N }, () => r());
+  const jy = Math.round(H * JOINT);
+  for (let y = 0; y < H; y++) {
+    const v = y / H;
+    for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 4;
+      let cr: number, cg: number, cb: number, h: number, ro: number;
+      if (y < jy) {
+        const ph = (x * N / W) % 1, k = Math.floor(x * N / W) % N;
+        const crest = Math.pow(Math.sin(Math.PI * ph), 0.7);           // el tubo, redondo
+        const seam = Math.exp(-Math.pow((ph < 0.5 ? ph : 1 - ph) / 0.06, 2));   // la soldadura entre tubos
+        const base = 0.42 + 0.3 * crest - 0.22 * seam + (jit[k] - 0.5) * 0.06;
+        // revenido: azul-violáceo junto a la garganta, pajizo-bronce en el medio, metal hacia la junta
+        const tz = Math.min(1, v / JOINT);
+        const blue = Math.exp(-Math.pow(tz / 0.22, 2)), straw = Math.exp(-Math.pow((tz - 0.45) / 0.2, 2));
+        const vj = (jit[(k * 7) % N] - 0.5) * 0.3;
+        cr = base * (0.82 - 0.16 * blue + 0.16 * straw * (1 + vj));
+        cg = base * (0.8 - 0.12 * blue + 0.08 * straw * (1 + vj));
+        cb = base * (0.78 + 0.14 * blue - 0.14 * straw);
+        h = 0.25 + 0.7 * crest - 0.4 * seam; ro = 0.32 + 0.2 * seam;
+      } else {
+        // extensión de niobio: oscura, con marcas circunferenciales del repulsado y un brillo pardo del calor arriba
+        const ext = (y - jy) / (H - jy);
+        const spin = 0.04 * Math.sin(y * 1.7 + Math.sin(x * 0.01) * 2) + 0.02 * Math.sin(y * 7.3);
+        const g0 = 0.3 + spin + 0.05 * (1 - ext);
+        cr = g0 * 1.02 + 0.06 * (1 - ext); cg = g0 * 0.98 + 0.02 * (1 - ext); cb = g0 * 1.05;
+        h = 0.5 + spin * 3; ro = 0.55;
+      }
+      // la brida de la junta: banda oscura con su borde claro
+      const dj = y - jy;
+      if (dj >= -6 && dj < 8) { const e = dj < -3 || dj > 5 ? 0.55 : 0.18; cr = cg = cb = e; h = dj < -3 || dj > 5 ? 0.95 : 0.6; ro = 0.4; }
+      ci.data[i] = Math.min(255, cr * 255); ci.data[i + 1] = Math.min(255, cg * 255); ci.data[i + 2] = Math.min(255, cb * 255); ci.data[i + 3] = 255;
+      bi.data[i] = bi.data[i + 1] = bi.data[i + 2] = h * 255; bi.data[i + 3] = 255;
+      ri.data[i] = ri.data[i + 1] = ri.data[i + 2] = ro * 255; ri.data[i + 3] = 255;
+    }
+  }
+  col.x.putImageData(ci, 0, 0); bump.x.putImageData(bi, 0, 0); rough.x.putImageData(ri, 0, 0);
+  // pernos de la brida
+  for (let k = 0; k < 96; k++) { const x = (k + 0.5) * W / 96; col.x.fillStyle = '#9a9894'; col.x.beginPath(); col.x.arc(x, jy + 1, 2.2, 0, 7); col.x.fill(); }
+  const mk = (c: HTMLCanvasElement, srgb: boolean) => { const t = tex(c, 1, 1, srgb); t.flipY = false; t.anisotropy = 8; t.needsUpdate = true; return t; };
+  return { map: mk(col.c, true), bump: mk(bump.c, false), rough: mk(rough.c, false) };
+}
+
+/**
+ * Cara de salida del núcleo del reactor (vista a través de la garganta): elementos combustibles hexagonales de grafito
+ * con sus canales de hidrógeno (siete por elemento a esta escala), juntas oscuras entre elementos y el reflector liso
+ * alrededor. El mapa emisivo marca los canales: brillan cuando el motor funciona (≈ 2700 K) y quedan rojos un rato con
+ * el calor residual.
+ */
+function coreFaceTextures() {
+  const S = 1024, col = canvas(S, S), em = canvas(S, S), r = rng(311);
+  const c = S / 2, Rcore = S * 0.4, Rrefl = S * 0.49;
+  col.x.fillStyle = '#1b1b1d'; col.x.fillRect(0, 0, S, S);
+  em.x.fillStyle = '#000'; em.x.fillRect(0, 0, S, S);
+  // reflector (berilio) alrededor del núcleo: anillo liso algo más claro
+  col.x.fillStyle = '#3a3a3c'; col.x.beginPath(); col.x.arc(c, c, Rrefl, 0, 7); col.x.fill();
+  col.x.fillStyle = '#161618'; col.x.beginPath(); col.x.arc(c, c, Rcore + 3, 0, 7); col.x.fill();
+  const a = 15;                    // lado del hexágono (px)
+  const hw = Math.sqrt(3) * a;     // ancho entre caras
+  const hexPath = (x: CanvasRenderingContext2D, cx: number, cy: number, s: number) => { x.beginPath(); for (let k = 0; k < 6; k++) { const t = Math.PI / 6 + k * Math.PI / 3; x[k ? 'lineTo' : 'moveTo'](cx + s * Math.cos(t), cy + s * Math.sin(t)); } x.closePath(); };
+  for (let row = -40; row <= 40; row++) for (let q = -40; q <= 40; q++) {
+    const cx = c + hw * (q + (row & 1) * 0.5), cy = c + row * a * 1.5;
+    if (Math.hypot(cx - c, cy - c) > Rcore - a) continue;
+    const sh = 40 + r() * 14;
+    col.x.fillStyle = 'rgb(' + sh + ',' + sh + ',' + (sh + 3) + ')'; hexPath(col.x, cx, cy, a - 1.2); col.x.fill();
+    // brillo residual por elemento (unos más calientes que otros) y sus canales
+    const hot = 0.55 + 0.45 * r();
+    em.x.fillStyle = 'rgba(255,255,255,' + (0.1 * hot) + ')'; hexPath(em.x, cx, cy, a - 1.2); em.x.fill();
+    const holes: [number, number][] = [[0, 0]];
+    for (let k = 0; k < 6; k++) { const t = k * Math.PI / 3; holes.push([Math.cos(t) * a * 0.55, Math.sin(t) * a * 0.55]); }
+    for (const [hx, hy] of holes) {
+      col.x.fillStyle = '#060607'; col.x.beginPath(); col.x.arc(cx + hx, cy + hy, 2.1, 0, 7); col.x.fill();
+      em.x.fillStyle = 'rgba(255,255,255,' + hot + ')'; em.x.beginPath(); em.x.arc(cx + hx, cy + hy, 2.3, 0, 7); em.x.fill();
+    }
+  }
+  const t1 = tex(col.c), t2 = tex(em.c);
+  t1.anisotropy = t2.anisotropy = 8;
+  return { map: t1, emissive: t2 };
+}
+
 /** Rótulo pintado (nombre, matrícula, advertencias) sobre fondo transparente. */
 export function decalTexture(lines: { text: string; size: number; color: string; weight?: number }[], w = 1024, h = 256, emblem = false) {
   const { c, x } = canvas(w, h);
@@ -312,6 +403,19 @@ export function buildShipExterior(): ShipExterior {
       const em = new THREE.CanvasTexture(c); em.flipY = false;   // fila 0 del lienzo = v 0 (garganta)
       return new THREE.MeshStandardMaterial({ map: t.map, bumpMap: t.bump, bumpScale: 1.5, roughness: 0.42, metalness: 0.8, side: THREE.DoubleSide, emissive: 0x000000, emissiveMap: em });
     })(),
+    nozzleIn: (() => {
+      const t = nozzleInnerTextures();
+      const { c, x } = canvas(16, 256);
+      const gr = x.createLinearGradient(0, 0, 0, 256);   // calor: la garganta y los tubos de arriba son lo más caliente
+      gr.addColorStop(0, '#ffffff'); gr.addColorStop(0.3, '#b0b0b0'); gr.addColorStop(0.6, '#404040'); gr.addColorStop(1, '#080808');
+      x.fillStyle = gr; x.fillRect(0, 0, 16, 256);
+      const em = new THREE.CanvasTexture(c); em.flipY = false;
+      // la capa de óxido del revenido refleja casi como un dieléctrico: más difusa que el metal pulido (si no, por
+      // dentro, con la luz que entra por la boca, se vería negra)
+      return new THREE.MeshStandardMaterial({ map: t.map, bumpMap: t.bump, bumpScale: 1.2, roughnessMap: t.rough, roughness: 1, metalness: 0.4, side: THREE.DoubleSide, emissive: 0x000000, emissiveMap: em });
+    })(),
+    throatCu: new THREE.MeshStandardMaterial({ color: 0x8a5a3c, roughness: 0.42, metalness: 0.7, side: THREE.DoubleSide, emissive: 0x000000 }),   // aleación de cobre (GRCop) de la garganta
+    coreFace: (() => { const t = coreFaceTextures(); return new THREE.MeshStandardMaterial({ map: t.map, emissiveMap: t.emissive, emissive: 0x000000, roughness: 0.85, metalness: 0.15, side: THREE.DoubleSide }); })(),
     stripe: (() => { const { c, x } = canvas(256, 32); for (let i = -2; i < 20; i++) { x.fillStyle = i % 2 ? '#1a1a1a' : '#e8b41c'; x.beginPath(); x.moveTo(i * 16, 32); x.lineTo(i * 16 + 16, 32); x.lineTo(i * 16 + 32, 0); x.lineTo(i * 16 + 16, 0); x.fill(); } return new THREE.MeshStandardMaterial({ map: tex(c, 6, 1), roughness: 0.6 }); })(),
   };
 
@@ -641,7 +745,13 @@ export function buildShipExterior(): ShipExterior {
   for (let i = 0; i < 4; i++) { const a = corners[i], b = corners[(i + 1) % 4]; add(strut(V3(tx0, a.y, a.z), V3(tx1, b.y, b.z), 0.035, M.graphite), trussG); }
 
   // ── 5 · reactor NTR, turbobombas y tobera ──
-  const reactor = new THREE.Mesh(new THREE.CylinderGeometry(1.0, 1.05, 1.5, 40), M.darkAlu); reactor.rotation.z = Math.PI / 2; reactor.position.x = -14.45; add(reactor);
+  // el cuerpo del reactor queda abierto atrás alrededor de la garganta: por ella se ve la cámara y la cara del núcleo
+  const reactor = new THREE.Mesh(new THREE.CylinderGeometry(1.0, 1.05, 1.5, 40, 1, true), M.darkAlu); reactor.rotation.z = Math.PI / 2; reactor.position.x = -14.45; add(reactor);
+  // tapas: material liso propio (el microrrelieve cepillado del aluminio oscuro se veía en bloques sobre una cara plana)
+  { const capMat = new THREE.MeshStandardMaterial({ color: 0x4a4f57, roughness: 0.55, metalness: 0.7 });
+    const fc = new THREE.Mesh(new THREE.CircleGeometry(1.05, 40), capMat); fc.rotation.y = Math.PI / 2; fc.position.x = -13.7; add(fc);
+    const ac = new THREE.Mesh(new THREE.RingGeometry(0.41, 1.0, 40, 1), capMat); ac.rotation.y = -Math.PI / 2; ac.position.x = -15.2; add(ac);
+    for (let k = 0; k < 24; k++) { const a = (k / 24) * Math.PI * 2; const bolt = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.03, 8), M.alu); bolt.rotation.z = Math.PI / 2; bolt.position.set(-15.21, Math.cos(a) * 0.93, Math.sin(a) * 0.93); add(bolt); } }
   for (let i = 0; i < 16; i++) { const a = (i / 16) * Math.PI * 2; const b = new THREE.Mesh(new THREE.SphereGeometry(0.05, 12, 8), M.alu); b.position.set(-13.75, Math.cos(a) * 1.0, Math.sin(a) * 1.0); add(b); }
   // turbobombas de LH₂ (2): perfil torneado (entrada, brida, carcasa de bomba, voluta, turbina, escape), lisas a cualquier distancia
   const tpProfile: [number, number][] = [   // [radio, distancia hacia popa desde la brida de entrada]
@@ -670,11 +780,21 @@ export function buildShipExterior(): ShipExterior {
   for (let i = 0; i <= 24; i++) { const t = i / 24; bellPts.push(new THREE.Vector2(0.34 + 1.12 * Math.pow(t, 0.62), -t * 3.0)); }
   const bell = new THREE.Mesh(new THREE.LatheGeometry(bellPts, 64), M.nozzle);
   bell.rotation.z = -Math.PI / 2; bell.position.x = -15.25; add(bell);   // -Y del torno → -X: la campana se abre hacia popa
-  const throat = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.42, 0.5, 32), M.darkAlu); throat.rotation.z = Math.PI / 2; throat.position.x = -15.25; add(throat);
+  // interior de la campana: la pared de tubos y la extensión (una piel apenas adentro de la exterior, con su textura)
+  const bellIn = new THREE.Mesh(new THREE.LatheGeometry(bellPts.map(p => new THREE.Vector2(p.x - 0.012, p.y)), 128), M.nozzleIn);
+  bellIn.rotation.z = -Math.PI / 2; bellIn.position.x = -15.25; add(bellIn);
+  // garganta de cobre (convergente-divergente corta) y cámara convergente hasta la cara del núcleo
+  { const thr: THREE.Vector2[] = []; for (let i = 0; i <= 10; i++) { const t = i / 10, y = 0.07 - t * 0.14; thr.push(new THREE.Vector2(0.33 + 0.018 * Math.pow(Math.abs(y) / 0.07, 2) * 1.5, y)); }
+    const th = new THREE.Mesh(new THREE.LatheGeometry(thr, 96), M.throatCu); th.rotation.z = -Math.PI / 2; th.position.x = -15.25; add(th);
+    const ch: THREE.Vector2[] = [[0.355, 0.065], [0.4, 0.12], [0.5, 0.2], [0.62, 0.29], [0.72, 0.38], [0.77, 0.45], [0.78, 0.5]].map(([r0, y]) => new THREE.Vector2(r0, y));
+    const cham = new THREE.Mesh(new THREE.LatheGeometry(ch, 96), M.nozzleIn); cham.rotation.z = -Math.PI / 2; cham.position.x = -15.25; add(cham);
+    const face = new THREE.Mesh(new THREE.CircleGeometry(0.79, 96), M.coreFace); face.rotation.y = -Math.PI / 2; face.position.x = -14.76; add(face); }
+  // cono exterior alrededor de la garganta (abierto: sus tapas tapaban la garganta)
+  const throat = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.42, 0.5, 32, 1, true), M.darkAlu); throat.rotation.z = Math.PI / 2; throat.position.x = -15.25; add(throat);
   // labio de salida de la campana y dos actuadores del cardán (cilindro + vástago) del reactor a la garganta
   { const lip = new THREE.Mesh(new THREE.TorusGeometry(1.47, 0.045, 10, 64), M.darkAlu); lip.rotation.y = Math.PI / 2; lip.position.x = -18.24; add(lip); }
   for (const a of [Math.PI / 4, Math.PI * 3 / 4]) {
-    const from = V3(-14.6, Math.cos(a) * 0.95, Math.sin(a) * 0.95), to = V3(-15.7, Math.cos(a) * 0.62, Math.sin(a) * 0.62), mid = from.clone().lerp(to, 0.55);
+    const from = V3(-14.6, Math.cos(a) * 0.95, Math.sin(a) * 0.95), to = V3(-15.7, Math.cos(a) * 0.8, Math.sin(a) * 0.8), mid = from.clone().lerp(to, 0.55);   // fuera de la campana (r ≈ 0,69 ahí): antes el vástago la atravesaba
     add(strut(from, mid, 0.07, M.alu, 14)); add(strut(mid, to, 0.035, M.alu, 10));
   }
   // pluma de hidrógeno (casi invisible: resplandor azulado tenue y diamantes de choque)
@@ -1338,7 +1458,7 @@ export function buildShipExterior(): ShipExterior {
 
   // reflejo del entorno por material: los metales pulidos y el vidrio reflejan mucho; la pintura y la tela, poco
   const ENV_K = new Map<THREE.Material, number>([
-    [M.alu, 1.0], [M.darkAlu, 0.9], [M.shield, 1.0], [M.mliSilver, 1.1], [M.mliGold, 1.1], [M.nozzle, 0.6], [rcsBellMat, 1.0], [rcsTileMat, 0.3], [M.glass, 1.6],
+    [M.alu, 1.0], [M.darkAlu, 0.9], [M.shield, 1.0], [M.mliSilver, 1.1], [M.mliGold, 1.1], [M.nozzle, 0.6], [M.nozzleIn, 0.7], [M.throatCu, 1.0], [M.coreFace, 0.15], [rcsBellMat, 1.0], [rcsTileMat, 0.3], [M.glass, 1.6],
     [M.hull, 0.35], [M.beta, 0.12], [M.rad, 0.45], [M.graphite, 0.35], [M.black, 0.25], [M.stripe, 0.3],
   ]);
   const fRcs = new THREE.Vector3(), tRcs = new THREE.Vector3();
@@ -1406,13 +1526,21 @@ export function buildShipExterior(): ShipExterior {
       nozzleHeat += ((thr > 0.001 ? 0.35 + 0.65 * thr : 0) - nozzleHeat) * Math.min(1, dt * (thr > 0.001 ? 0.25 : 0.02));
       // rojo opaco → naranja con la temperatura (radiación de cuerpo negro de la extensión enfriada por radiación)
       M.nozzle.emissive.setRGB(0.55 * nozzleHeat * nozzleHeat, 0.12 * Math.pow(nozzleHeat, 3), 0.015 * Math.pow(nozzleHeat, 4));
+      M.nozzleIn.emissive.setRGB(0.55 * Math.pow(nozzleHeat, 2.4), 0.14 * Math.pow(nozzleHeat, 3.2), 0.025 * Math.pow(nozzleHeat, 4));
+      M.throatCu.emissive.setRGB(0.85 * Math.pow(nozzleHeat, 2.2), 0.28 * Math.pow(nozzleHeat, 2.8), 0.07 * Math.pow(nozzleHeat, 3.5));
+      { const on = thr > 0.001 ? 0.4 + 0.6 * thr : 0, cool = Math.max(0, nozzleHeat - on);
+        M.coreFace.emissive.setRGB(3.2 * on + 0.9 * cool, 2.6 * on + 0.18 * cool * cool, 1.8 * on + 0.02 * cool); }
       plume.visible = plumeCore.visible = thr > 0.001;
       const tv = thr > 0.001 ? 0.35 + 0.65 * thr : 0;          // a empuje mínimo la pluma igual se ve
       plumeMat.uniforms.uT.value = tv; plumeMat.uniforms.uTime.value = now;
       const coreU = (plumeCore.material as THREE.ShaderMaterial).uniforms;
       coreU.uT.value = tv * 3.2; coreU.uTime.value = now;
       plume.scale.set(1, 0.75 + 0.45 * thr, 1); plume.position.x = -18.25 - 12 * (0.75 + 0.45 * thr);
-      (exitGlow.material as THREE.SpriteMaterial).opacity = tv * (0.85 + 0.15 * Math.random());
+      // mirando por el eje desde atrás, el resplandor de la boca no tapa el interior (el hidrógeno es casi transparente)
+      g.updateMatrixWorld(); const cL = g.worldToLocal(camWorld.copy(camPos));
+      const offAxis = Math.hypot(cL.y, cL.z) / Math.max(0.1, Math.hypot(cL.x + 18.6, cL.y, cL.z));
+      const axialK = cL.x < -18.6 ? 0.15 + 0.85 * Math.min(1, offAxis / 0.6) : 1;
+      (exitGlow.material as THREE.SpriteMaterial).opacity = tv * axialK * (0.85 + 0.15 * Math.random());
       (machDisk.material as THREE.SpriteMaterial).opacity = tv * 0.9;
       plumeLight.intensity = tv * 60; plumeLight.visible = tv > 0;   // apagada no cuesta
       // antena de alta ganancia: apunta a casa (Umbral en el sistema de origen; si no, hacia HR 7703)
