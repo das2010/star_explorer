@@ -223,7 +223,7 @@ export function solarBackTex() {
 export interface StencilCell { u0: number; v0: number; u1: number; v1: number; aspect: number }
 /** Atlas de rótulos pequeños (una sola textura y un solo material para todos). Cada celda guarda su rectángulo UV. */
 export function stencilAtlas(extraIds: string[] = []) {
-  const W = 1024, H = 1024, { c, x } = canvas(W, H);
+  const W = 1024, H = 1536, { c, x } = canvas(W, H);
   const cells: Record<string, StencilCell> = {};
   let cx = 0, cy = 0, rowH = 0;
   const cell = (name: string, w: number, h: number, draw: (x: Ctx2D, w: number, h: number) => void) => {
@@ -258,6 +258,71 @@ export function stencilAtlas(extraIds: string[] = []) {
     x.fillStyle = '#20304a'; x.fillRect(0, 0, 192, 128); x.fillStyle = '#e8e6e0'; x.fillRect(0, 42, 192, 44); x.fillStyle = '#c8641e'; x.fillRect(0, 58, 192, 12);
     x.fillStyle = '#20304a'; x.beginPath(); x.moveTo(70, 64); x.lineTo(110, 50); x.lineTo(98, 64); x.lineTo(120, 78); x.closePath(); x.fill();
   });
+  // parches de países (bandera con su ribete, como los de las naves y estaciones reales)
+  for (const [code, draw] of Object.entries(FLAGS)) cell('pais_' + code, 200, 125, (x, w, h) => {
+    x.save(); x.beginPath(); x.roundRect(3, 3, w - 6, h - 6, 6); x.clip(); draw(x, w, h); x.restore();
+    x.strokeStyle = 'rgba(38,40,46,0.9)'; x.lineWidth = 4; x.beginPath(); x.roundRect(3, 3, w - 6, h - 6, 6); x.stroke();
+  });
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 16;
   return { tex: t, cells };
 }
+
+// ───────────────────────────── banderas ─────────────────────────────
+type FlagDraw = (x: Ctx2D, w: number, h: number) => void;
+const hBands = (cols: string[], weights?: number[]): FlagDraw => (x, w, h) => {
+  const ws = weights ?? cols.map(() => 1), tot = ws.reduce((a, b) => a + b, 0); let y = 0;
+  cols.forEach((c, i) => { const bh = (h * ws[i]) / tot; x.fillStyle = c; x.fillRect(0, y, w, bh + 1); y += bh; });
+};
+const vBands = (cols: string[], weights?: number[]): FlagDraw => (x, w, h) => {
+  const ws = weights ?? cols.map(() => 1), tot = ws.reduce((a, b) => a + b, 0); let xx = 0;
+  cols.forEach((c, i) => { const bw = (w * ws[i]) / tot; x.fillStyle = c; x.fillRect(xx, 0, bw + 1, h); xx += bw; });
+};
+/** Sol con rayos (Argentina, Uruguay). */
+const sun = (x: Ctx2D, cx: number, cy: number, r: number, rays: number, fill: string, line: string) => {
+  x.fillStyle = fill; x.strokeStyle = line; x.lineWidth = 1;
+  for (let k = 0; k < rays; k++) {
+    const a = (k / rays) * Math.PI * 2, l = r * (k % 2 ? 1.75 : 2.05), da = Math.PI / rays * 0.55;
+    x.beginPath(); x.moveTo(cx + Math.cos(a - da) * r * 0.9, cy + Math.sin(a - da) * r * 0.9); x.lineTo(cx + Math.cos(a) * l, cy + Math.sin(a) * l); x.lineTo(cx + Math.cos(a + da) * r * 0.9, cy + Math.sin(a + da) * r * 0.9); x.closePath(); x.fill(); x.stroke();
+  }
+  x.beginPath(); x.arc(cx, cy, r, 0, 7); x.fill(); x.stroke();
+};
+const star = (x: Ctx2D, cx: number, cy: number, r: number, fill: string) => {
+  x.fillStyle = fill; x.beginPath();
+  for (let k = 0; k < 10; k++) { const a = -Math.PI / 2 + (k * Math.PI) / 5, rr = k % 2 ? r * 0.4 : r; if (k) x.lineTo(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr); else x.moveTo(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr); }
+  x.closePath(); x.fill();
+};
+/** Banderas dibujadas a mano (simplificadas en los escudos, que a esta escala no se leen). */
+export const FLAGS: Record<string, FlagDraw> = {
+  AR: (x, w, h) => { hBands(['#74acdf', '#ffffff', '#74acdf'])(x, w, h); sun(x, w / 2, h / 2, h * 0.085, 16, '#f6b40e', '#85340a'); },
+  BR: (x, w, h) => {
+    x.fillStyle = '#009c3b'; x.fillRect(0, 0, w, h);
+    x.fillStyle = '#ffdf00'; x.beginPath(); x.moveTo(w * 0.08, h / 2); x.lineTo(w / 2, h * 0.1); x.lineTo(w * 0.92, h / 2); x.lineTo(w / 2, h * 0.9); x.closePath(); x.fill();
+    x.fillStyle = '#002776'; x.beginPath(); x.arc(w / 2, h / 2, h * 0.22, 0, 7); x.fill();
+    x.strokeStyle = '#ffffff'; x.lineWidth = h * 0.035; x.beginPath(); x.arc(w / 2 - h * 0.05, h * 0.95, h * 0.5, -Math.PI * 0.62, -Math.PI * 0.32); x.stroke();
+  },
+  CL: (x, w, h) => { hBands(['#ffffff', '#d52b1e'])(x, w, h); x.fillStyle = '#0039a6'; x.fillRect(0, 0, h / 2, h / 2); star(x, h / 4, h / 4, h * 0.13, '#ffffff'); },
+  UY: (x, w, h) => {
+    for (let k = 0; k < 9; k++) { x.fillStyle = k % 2 ? '#0038a8' : '#ffffff'; x.fillRect(0, (k * h) / 9, w, h / 9 + 1); }
+    x.fillStyle = '#ffffff'; x.fillRect(0, 0, (h * 5) / 9, (h * 5) / 9); sun(x, (h * 5) / 18, (h * 5) / 18, h * 0.08, 16, '#fcd116', '#7b3f00');
+  },
+  MX: (x, w, h) => {
+    vBands(['#006847', '#ffffff', '#ce1126'])(x, w, h);
+    x.strokeStyle = '#3b7a2a'; x.lineWidth = 3; x.beginPath(); x.arc(w / 2, h / 2, h * 0.17, Math.PI * 0.15, Math.PI * 0.85); x.stroke();
+    x.fillStyle = '#7a4a1f'; x.beginPath(); x.ellipse(w / 2, h * 0.47, h * 0.09, h * 0.12, 0, 0, 7); x.fill();
+  },
+  ES: (x, w, h) => { hBands(['#aa151b', '#f1bf00', '#aa151b'], [1, 2, 1])(x, w, h); x.fillStyle = '#aa151b'; x.fillRect(w * 0.24, h * 0.36, w * 0.09, h * 0.28); x.fillStyle = '#c8a03a'; x.fillRect(w * 0.235, h * 0.33, w * 0.1, h * 0.05); },
+  JP: (x, w, h) => { x.fillStyle = '#ffffff'; x.fillRect(0, 0, w, h); x.fillStyle = '#bc002d'; x.beginPath(); x.arc(w / 2, h / 2, h * 0.3, 0, 7); x.fill(); },
+  IN: (x, w, h) => {
+    hBands(['#ff9933', '#ffffff', '#138808'])(x, w, h);
+    x.strokeStyle = '#000080'; x.lineWidth = 1.5; x.beginPath(); x.arc(w / 2, h / 2, h * 0.13, 0, 7); x.stroke();
+    for (let k = 0; k < 24; k++) { const a = (k / 24) * Math.PI * 2; x.beginPath(); x.moveTo(w / 2, h / 2); x.lineTo(w / 2 + Math.cos(a) * h * 0.13, h / 2 + Math.sin(a) * h * 0.13); x.stroke(); }
+  },
+  CA: (x, w, h) => {
+    vBands(['#d52b1e', '#ffffff', '#d52b1e'], [1, 2, 1])(x, w, h);
+    const leaf = [[0, -1], [0.12, -0.72], [0.3, -0.8], [0.25, -0.45], [0.55, -0.6], [0.48, -0.4], [0.75, -0.35], [0.55, -0.15], [0.62, 0], [0.3, 0.05], [0.35, 0.3], [0.05, 0.25], [0.05, 0.62], [-0.05, 0.62], [-0.05, 0.25], [-0.35, 0.3], [-0.3, 0.05], [-0.62, 0], [-0.55, -0.15], [-0.75, -0.35], [-0.48, -0.4], [-0.55, -0.6], [-0.25, -0.45], [-0.3, -0.8], [-0.12, -0.72]];
+    const s = h * 0.36; x.fillStyle = '#d52b1e'; x.beginPath(); leaf.forEach(([a, b], i) => { const px = w / 2 + a * s, py = h * 0.48 + b * s; if (i) x.lineTo(px, py); else x.moveTo(px, py); }); x.closePath(); x.fill();
+  },
+  FR: vBands(['#002654', '#ffffff', '#ce1126']),
+  DE: hBands(['#000000', '#dd0000', '#ffce00']),
+  IT: vBands(['#009246', '#ffffff', '#ce2b37']),
+};

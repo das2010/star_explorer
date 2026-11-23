@@ -61,6 +61,8 @@ export class CockpitScene {
   /** Resolución dinámica: escala adicional (0,5…1) sobre la elegida, regulada por el tiempo real de GPU de cada cuadro
    *  para sostener la meta de cuadros por segundo. */
   dynRes = true; dynScale = 1; targetFps = 60;
+  /** Piso de la resolución dinámica (elegido en Ajustes): nunca baja de esta escala. */
+  dynMin = 0.5;
   /** Aviso a quien depende del tamaño del búfer (la cabina usa su alto para el grosor de las líneas del HUD). */
   onResize: () => void = () => {};
   private basePR = 1;
@@ -164,10 +166,12 @@ export class CockpitScene {
     this.scene.add(this.exterior.jets);
   }
 
-  /** Activa o apaga la resolución dinámica y fija la meta (el límite de cuadros elegido, o 60). */
-  setDynamic(on: boolean, targetFps: number) {
+  /** Activa o apaga la resolución dinámica, fija la meta (el límite de cuadros elegido, o 60) y el piso de la escala. */
+  setDynamic(on: boolean, targetFps: number, minScale = 0.5) {
     this.dynRes = on; this.targetFps = Math.max(20, targetFps);
+    this.dynMin = Math.min(1, Math.max(0.5, minScale));
     if (!on && this.dynScale !== 1) this.applyScale(1);
+    else if (on && this.dynScale < this.dynMin) { this.applyScale(this.dynMin); this.dynCeil = 2; }   // subir el piso sube la imagen ya
   }
   /** Cambia la escala; el lienzo se redimensiona al principio del cuadro siguiente, antes de dibujar. Redimensionar un
    *  lienzo lo borra: hacerlo después de dibujar dejaba ese cuadro en negro (un parpadeo cada vez que cambiaba). */
@@ -682,7 +686,7 @@ export class CockpitScene {
       const up = Math.min(1, Math.round(s * 1.05 * 20) / 20);
       if (up < this.dynCeil || now > this.dynCeilUntil) { s = up; this.dynHold = now + 1.5; this.dynLastUp = now; }
     }
-    s = Math.min(1, Math.max(0.5, Math.round(s * 20) / 20));
+    s = Math.min(1, Math.max(this.dynMin, Math.round(s * 20) / 20));
     if (s < this.dynScale) {
       this.dynHold = now + 8; this.dynProbe = { prev: this.dynScale, dtBefore: dt };
       // bajó poco después de subir: esa escala no se sostiene; no se reintenta por 30 s, y el doble cada vez (hasta 4 min)

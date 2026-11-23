@@ -75,6 +75,11 @@ export class SettingsMenu {
         <section><h3>Juego</h3>
           <div class="set-row"><span class="lbl">Nivel de ayuda</span>${this.seg('mode', s.settings.assisted ? 'a' : 'e', [['a', 'Asistido'], ['e', 'Experto']])}</div>
           <p class="note">${s.settings.assisted ? 'Guía paso a paso, explicaciones y sugerencias en las consolas.' : 'Datos crudos, sin sugerencias.'} Ambos niveles usan exactamente la misma física.</p>
+          <div class="set-row"><span class="lbl">Pliegue en los viajes de la IA</span>${this.seg('aiwarp', s.settings.aiWarpConfirm !== false ? 'c' : 'a', [['c', 'Con confirmación'], ['a', 'Automático']])}</div>
+          <p class="note">${s.settings.aiWarpConfirm !== false ? 'En un viaje desde la CARTA, el piloto IA prepara cada salto y espera tu confirmación antes de formar el campo.' : 'En un viaje desde la CARTA, el piloto IA forma cada campo sin preguntar; podés desconectarlo o abortar el tránsito en cualquier momento.'}</p>
+          <div class="set-row"><span class="lbl">Desacople automático (IA)</span>${this.sw('aiundock', !!s.settings.aiUndock)}</div>
+          <div class="set-row"><span class="lbl">Inserción en órbita (IA)</span>${this.sw('aiorbit', s.settings.aiOrbitInsert !== false)}</div>
+          <p class="note">Desacople automático: al recibir una orden estando acoplada, el piloto IA despliega los radiadores y desacopla solo (no enciende el motor a menos de 500 m de la estación). Inserción en órbita: «Ir al objetivo» a un planeta o una luna hace la transferencia y la captura; apagada, sólo se orienta hacia él.</p>
         </section>
         <section><h3>Sonido</h3>
           <div class="set-row"><span class="lbl">Sonido</span>${this.sw('sound', p.sound)}</div>
@@ -102,10 +107,11 @@ export class SettingsMenu {
           <div class="set-row"><span class="lbl">Brillo</span><input type="range" data-set="exposure" min="0.6" max="1.6" step="0.05" value="${p.exposure}" aria-label="Brillo"><span class="val" data-val="exposure">${pct(p.exposure)}</span></div>
           <div class="set-row"><span class="lbl">Campo visual</span><input type="range" data-set="fovScale" min="0.8" max="1.25" step="0.01" value="${p.fovScale}" aria-label="Campo visual"><span class="val" data-val="fovScale">${this.fovTxt()}</span></div>
           <div class="set-row"><span class="lbl">Resolución dinámica</span>${this.sw('dynRes', p.dynRes ?? true, 'Activa', 'Fija')}</div>
+          <div class="set-row"><span class="lbl">Resolución mínima<small>piso de la dinámica</small></span><input type="range" data-set="dynMin" min="0.5" max="1" step="0.05" value="${p.dynMin ?? 0.5}" aria-label="Resolución mínima"${(p.dynRes ?? true) ? '' : ' disabled'}><span class="val" data-val="dynMin">${pct(p.dynMin ?? 0.5)}</span></div>
           <div class="set-row"><span class="lbl">Límite de cuadros</span>${this.seg('fpsCap', String(p.fpsCap), [['0', 'Sin límite'], ['60', '60 FPS'], ['30', '30 FPS']])}</div>
           <div class="set-row"><span class="lbl">Suavizado de bordes</span>${this.sw('msaa', p.msaa, 'MSAA', 'Apagado')}${p.msaa !== this.d.gfxInfo().msaaActive ? '<span class="val warnc">se aplica al recargar</span>' : ''}</div>
           <div class="set-row"><span class="lbl">Mostrar rendimiento</span>${this.sw('showFps', p.showFps, 'Visible', 'Oculto')}</div>
-          <p class="note">La resolución dinámica baja la resolución sola (hasta la mitad) cuando la placa de video no llega a 60 cuadros por segundo, o al límite elegido, y la recupera cuando sobra. Si el juego igual va lento, bajá la resolución y las sombras. Por encima de 100 % la imagen se sobremuestrea: más nítida, pero exige mucho más a la placa de video.</p>
+          <p class="note">La resolución dinámica baja la resolución sola cuando la placa de video no llega a 60 cuadros por segundo, o al límite elegido, y la recupera cuando sobra; nunca baja de la «Resolución mínima» (50 % = hasta la mitad; 100 % = no baja nunca). Para una imagen más nítida a costa de cuadros, subí la mínima, poné el límite en 30 FPS o dejá la resolución fija. Si el juego igual va lento, bajá la resolución y las sombras. Por encima de 100 % la imagen se sobremuestrea: más nítida, pero exige mucho más a la placa de video.</p>
         </section>
         <section><h3>Expedición</h3>
           <div class="set-row"><button data-set="save">Guardar expedición</button><button data-set="load">Cargar la guardada</button><span class="val" data-val="msg"></span></div>
@@ -149,6 +155,9 @@ export class SettingsMenu {
     switch (act) {
       case 'close': this.close(); return;
       case 'mode': { const want = b!.dataset.v === 'a'; if (P.sim.settings.assisted !== want) P.runAction('mode'); break; }
+      case 'aiwarp': P.sim.settings.aiWarpConfirm = b!.dataset.v === 'c'; break;
+      case 'aiundock': P.sim.settings.aiUndock = !P.sim.settings.aiUndock; break;
+      case 'aiorbit': P.sim.settings.aiOrbitInsert = P.sim.settings.aiOrbitInsert === false; break;
       case 'sound': this.d.audio.start(); p.sound = !p.sound; this.d.applyPrefs(); break;
       case 'sonify': P.runAction('sonify'); break;
       case 'effects': p.effects = b!.dataset.v === 'hi' ? 1 : b!.dataset.v === 'mid' ? 0.6 : 0; this.d.applyPrefs(); break;
@@ -180,6 +189,7 @@ export class SettingsMenu {
     else if (key === 'sensitivity') p.sensitivity = +t.value;
     else if (key === 'exposure') p.exposure = +t.value;
     else if (key === 'fovScale') p.fovScale = +t.value;
+    else if (key === 'dynMin') p.dynMin = +t.value;
     else if (key === 'renderScale') {
       const was = p.gfxPreset;
       this.gfx('renderScale', +t.value);

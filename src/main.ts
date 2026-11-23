@@ -66,7 +66,7 @@ const applyPrefs = () => {
   audio.enabled = panels.prefs.sound; audio.volume = panels.prefs.volume;
   const P = panels.prefs;
   scene.setGraphics({ renderScale: P.renderScale, shadows: P.shadows, exposure: P.exposure, glow: P.glow, fovScale: P.fovScale, particles: P.particles });
-  scene.setDynamic(P.dynRes ?? true, P.fpsCap > 0 ? P.fpsCap : 60);
+  scene.setDynamic(P.dynRes ?? true, P.fpsCap > 0 ? P.fpsCap : 60, P.dynMin ?? 0.5);
   cockpit.night = !!P.night; cockpit.dimLevel = P.screenDim ?? 5;
   cockpit.glassFx = P.glassFx; cockpit.reflections = P.reflections ?? 2; cockpit.particles = P.particles;
   cockpit.pxH = scene.bufferSize().h;
@@ -186,7 +186,7 @@ function readPilot(dt: number) {
   if (keys.has('ShiftLeft') || keys.has('ShiftRight')) p.throttle = Math.min(1, p.throttle + dt * 0.5);
   if (keys.has('ControlLeft') || keys.has('ControlRight')) p.throttle = Math.max(0, p.throttle - dt * 0.5);
   // empuje a mano durante un encuentro del piloto IA: el piloto toma el mando
-  if (p.throttle > 0 && sim.ai.active && sim.ai.goal === 'goto') sim.manualOverride('empuje manual.');
+  if (p.throttle > 0 && sim.ai.active && sim.ai.goal !== 'orient') sim.manualOverride('empuje manual.');
 }
 
 // ── ratón: mirar (botón derecho / vista libre), operar controles (izquierdo) ──

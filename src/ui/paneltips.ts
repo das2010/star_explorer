@@ -139,6 +139,9 @@ const MAPS: Record<string, Entry> = {
 
 /** Ajustes del juego (data-set). */
 const SETS: Record<string, Entry> = {
+  aiundock: E('Desacople automático (IA)', 'Al recibir una orden estando acoplada (un viaje o «Ir al objetivo»), el piloto IA despliega los radiadores y desacopla solo. No enciende el motor principal a menos de 500 m de la estación.'),
+  aiorbit: E('Inserción en órbita (IA)', '«Ir al objetivo» a un planeta o una luna: sale de la esfera del cuerpo actual si hace falta, hace la transferencia apuntando a la altura buscada, corrige al llegar y frena en el periastro hasta quedar en órbita circular. Apagada, el piloto IA sólo se orienta hacia el cuerpo.'),
+  aiwarp: E('Pliegue en los viajes de la IA', 'Con confirmación: en un viaje elegido en la CARTA, el piloto IA deja todo listo y espera que confirmes antes de formar cada campo (punto de no retorno, 4 GJ). Automático: lo forma solo.'),
   mode: E('Nivel de ayuda', 'Asistido: guía paso a paso, explicaciones y sugerencias. Experto: datos crudos, sin sugerencias. La física es la misma.'),
   sound: E('Sonido', 'Activa o apaga todo el audio.'),
   volume: E('Volumen', 'Volumen general.', undefined, 'El sonido está apagado.'),
@@ -156,7 +159,8 @@ const SETS: Record<string, Entry> = {
   glow: E('Resplandor del sol', 'Halo y destellos de lente alrededor de la estrella.'),
   exposure: E('Brillo', 'Exposición general de la imagen.'),
   fovScale: E('Campo visual', 'Ángulo de visión de la cabina. Más amplio muestra más tablero y más cielo, con más distorsión en los bordes.'),
-  dynRes: E('Resolución dinámica', 'Baja la resolución sola, hasta la mitad, cuando la placa de video no llega a la meta de cuadros, y la recupera cuando sobra.'),
+  dynRes: E('Resolución dinámica', 'Baja la resolución sola, hasta la «Resolución mínima», cuando la placa de video no llega a la meta de cuadros, y la recupera cuando sobra.'),
+  dynMin: E('Resolución mínima', 'Lo más que puede bajar la resolución dinámica. Subila para una imagen más nítida aunque haya menos cuadros por segundo; en 100 % la resolución no baja nunca.'),
   fpsCap: E('Límite de cuadros', 'Tope de cuadros por segundo: ahorra energía y temperatura. La resolución dinámica lo usa como meta.'),
   msaa: E('Suavizado de bordes', 'Suavizado por multimuestreo. Cambiarlo exige recargar la página.'),
   showFps: E('Mostrar rendimiento', 'Contador de cuadros por segundo, milisegundos por cuadro y tamaño del búfer.'),

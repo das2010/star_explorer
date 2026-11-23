@@ -48,7 +48,9 @@ export interface DroneTask { kind: 'reparar' | 'capturar'; target: string; tEnd:
 
 export const WARP_LEVELS = [1, 2, 5, 10, 50, 100, 1_000, 10_000, 100_000];
 
-export interface SimSettings { assisted: boolean }
+/** Opciones del piloto IA · aiWarpConfirm: en un viaje espera la confirmación antes de formar cada campo · aiUndock:
+ *  desacopla solo (despliega los radiadores) · aiOrbitInsert: «Ir al objetivo» a un planeta o una luna entra en órbita. */
+export interface SimSettings { assisted: boolean; aiWarpConfirm?: boolean; aiUndock?: boolean; aiOrbitInsert?: boolean }
 
 /** Captura: nariz a menos de esto del plano del puerto (contacto de los anillos, guiado por los pétalos). */
 export const DOCK_CONTACT = 0.4;
@@ -78,7 +80,7 @@ export class Simulation {
   /** Piloto IA (orden de alto nivel sobre el objetivo). */
   ai: AiPilotState = newAiPilot();
   refId: string | null = null;          // referencia elegida para velocidades (null = automática)
-  settings: SimSettings = { assisted: true };
+  settings: SimSettings = { assisted: true, aiWarpConfirm: true, aiUndock: false, aiOrbitInsert: true };
   flags: Record<string, boolean | number | string> = {};
   petrelRecovered = false;
   lastAct: Actuation | null = null;
@@ -890,12 +892,13 @@ export class Simulation {
   }
 
   /** Asistente de encuentro: dos encendidos (transferencia de Lambert sobre el modelo) hacia el objetivo. */
-  planRendezvous(): boolean {
+  planRendezvous(maxDv = Infinity): boolean {
     const s = this.ship;
     if (!this.targetId || s.systemId === 'transito' || s.docked) { this.say('aviso', 'Encuentro: elegí un objetivo en este sistema.'); return false; }
     const est = this.shipEst();
     const p = planRendezvous(this.kb, s.systemId, this.targetId, est.r, est.v, this.t);
     if (!p.ok) { this.say('aviso', `Encuentro: ${p.reason}`); return false; }
+    if (p.dvTotal > maxDv) { this.say('aviso', `Encuentro con ${this.kb.tracks.get(this.targetId)?.name ?? this.targetId}: pide ≈ ${(p.dvTotal / 1000).toFixed(1)} km/s y el LH₂ a bordo da ≈ ${(maxDv / 1000).toFixed(1)} km/s (con 10 % de reserva). No lo intento.`); return false; }
     const sh1 = this.shipStateAt(p.refId, p.t1)!;
     this.maneuvers = [];
     this.ap.burn = null;
@@ -1195,7 +1198,7 @@ export class Simulation {
   save(): string {
     const kbTracks = [...this.kb.tracks.values()].map(tr => ({ ...tr, x: tr.x ? Array.from(tr.x) : null, P: tr.P ? { n: 6, m: 6, d: Array.from(tr.P.d) } : null }));
     return JSON.stringify({
-      v: 1, t: this.t, warpIdx: this.warpIdx, ship: this.ship, warp: this.warp,
+      v: 1, t: this.t, warpIdx: this.warpIdx, ship: this.ship, warp: this.warp, generated: this.u.generated,
       kb: { tracks: kbTracks, starMass: [...this.kb.starMass], ship: this.kb.ship, log: this.kb.log, planeNormal: [...this.kb.planeNormal] },
       ap: this.ap, ai: this.ai, rng: this.rng.save(), science: this.science, mission: this.mission, maneuvers: this.maneuvers, maneuverId: this.maneuverId,
       obs: this.obs, probes: this.probes, drone: this.drone, log: this.log, targetId: this.targetId, refId: this.refId, settings: this.settings,
@@ -1207,6 +1210,8 @@ export class Simulation {
     const d = JSON.parse(json, (_k, v) => (v === 'Infinity' ? Infinity : v === '-Infinity' ? -Infinity : v));
     const sim = new Simulation(catalog);
     sim.log = [];
+    // sistemas generados en la partida: se regeneran igual (semilla fija por estrella) antes de restaurar el conocimiento
+    for (const id of (d.generated ?? []) as string[]) sim.u.ensureCatalogSystem(id);
     sim.t = d.t; sim.warpIdx = d.warpIdx; sim.ship = d.ship; sim.warp = d.warp; sim.ap = d.ap; sim.ai = d.ai ?? newAiPilot();
     sim.rng.load(d.rng); sim.science = d.science; sim.mission = d.mission; sim.maneuvers = d.maneuvers; sim.maneuverId = d.maneuverId;
     sim.obs = d.obs; sim.probes = d.probes; sim.drone = d.drone; sim.log = d.log; sim.targetId = d.targetId; sim.refId = d.refId; sim.settings = d.settings;

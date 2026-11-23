@@ -295,6 +295,11 @@ void main(){
     diff = mu0 * (2.0 * Lk / (mu0 + mu) + (1.0 - Lk)) * 0.75;   // ≈ mismo brillo medio del disco que el Lambert anterior
     diff *= 1.0 + (uKind == 1 ? 0.2 : 0.35) * exp(-g / 0.07);
     if (uKind == 1) extra = uSunCol * pow(max(0.0, dot(normalize(mix(ng, n, 0.35)), normalize(L + V))), 60.0) * 0.12 * step(0.0, ndl);
+    // autosombra del globo: pasado el terminador el terreno queda detrás del horizonte aunque la pendiente local mire al
+    // sol. Sólo lo alto (bordes de cráteres grandes, picos) alcanza a tomar luz, tanto más allá cuanto más se eleva
+    // (≈ √(2h) rad). Antes cada microcráter del lado nocturno brillaba: una franja de puntos sueltos junto a la sombra.
+    float horizon = smoothstep(-0.035, 0.03, dot(ng, L) + max(h, 0.0) * 8.0);
+    diff *= horizon; extra *= horizon;
   }
   vec3 light = uSunCol * diff;
   if (uAtmoK > 0.0) {

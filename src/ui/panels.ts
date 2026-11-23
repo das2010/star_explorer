@@ -3,7 +3,7 @@ import type { Simulation } from '../sim/simulation.ts';
 import { fmtKm } from '../sim/simulation.ts';
 import type { Vec3 } from '../core/vec3.ts';
 import { v3, sub, add, scale, len, norm, cross, dot, anyPerp } from '../core/vec3.ts';
-import { fmt, fmtSpeed, fmtDuration, fmtEnergy, fmtPower, fmtMass, fmtDate, AU, G, LY, C, M_SUN, DAY, HOUR } from '../core/units.ts';
+import { fmt, fmtSpeed, fmtDuration, fmtEnergy, fmtPower, fmtMass, fmtDate, AU, G, LY, C, M_SUN, DAY, HOUR, YEAR } from '../core/units.ts';
 import { solveWarp, localDir, modelBodies, modelPhi, shipOrbit, predictTrajectory, modelSoi } from '../nav/planner.ts';
 import type { WarpSolution } from '../nav/planner.ts';
 import { elementsFromState, propagate, stateAt, orbitSummary } from '../physics/kepler.ts';
@@ -15,6 +15,11 @@ import { STEPS } from '../mission/mission.ts';
 import { transitProgress, holdPower } from '../ship/warp.ts';
 import { burnDuration } from '../ship/autopilot.ts';
 import { engageAi, disengageAi, gotoBlocker, PHASE_LABEL } from '../sim/aipilot.ts';
+import { engageVoyage, confirmVoyageWarp, voyageRoute } from '../sim/voyage.ts';
+import { displayName, starIdForSys, sysIdForStar } from '../universe/procedural.ts';
+import { HOP_MAX_LY } from '../nav/route.ts';
+import type { Route } from '../nav/route.ts';
+import type { CatalogStar } from '../universe/universe.ts';
 import type { PointMode } from '../ship/autopilot.ts';
 import { stellarFromSpectral, blackbodyRGB } from '../universe/stellar.ts';
 
@@ -44,6 +49,8 @@ export interface Prefs {
   exposure: number; fovScale: number; fpsCap: number; showFps: boolean; msaa: boolean;
   /** Resolución dinámica: baja la resolución sola cuando la placa de video no llega a la meta de cuadros. */
   dynRes: boolean;
+  /** Piso de la resolución dinámica (0,5…1): cuánto puede bajar como máximo. Más alto = más nítido, menos cuadros. */
+  dynMin: number;
 }
 /** Niveles de calidad: fijan resolución, sombras, partículas y efectos del cristal. */
 export const GFX_PRESETS: Record<Exclude<GfxPreset, 'custom'>, Pick<Prefs, 'renderScale' | 'shadows' | 'particles' | 'glassFx' | 'glow' | 'reflections'>> = {
@@ -58,13 +65,13 @@ export class Panels {
   hosts: ConsoleHost[] = [];
   prefs: Prefs = {
     effects: 0.6, technical: false, sensitivity: 1, sound: true, volume: 1, invertDrag: true, night: false, screenDim: 5,
-    gfxPreset: 'alta', ...GFX_PRESETS.alta, exposure: 1, fovScale: 1, fpsCap: 0, showFps: false, msaa: true, dynRes: true,
+    gfxPreset: 'alta', ...GFX_PRESETS.alta, exposure: 1, fovScale: 1, fpsCap: 0, showFps: false, msaa: true, dynRes: true, dynMin: 0.5,
   };
   // estado de formularios
   nav = { zoom: 0, center: 'ref' as 'ref' | 'ship', when: 'apo' as 'now' | 'apo' | 'peri' | 'min', minutes: 10, dv: v3(0, 0, 0), traj: null as ReturnType<typeof predictTrajectory> | null, trajT: -1e9 };
   wp = { dest: 'gj784', center: 'gj784', az: 180, el: 0, vEff: 400, reserve: true, alt: true, zoom: 0, sol: null as WarpSolution | null, alts: null as WarpSolution | null, solT: -1e9, key: '' };
   sci = { inst: 'cam' as InstrumentId, dur: 60, mode: 'medir' as 'medir' | 'barrido' | 'seguir' };
-  gal = { yaw: 0.6, pitch: 0.5, radius: 24 };
+  gal = { yaw: 0.6, pitch: 0.5, radius: 24, q: '', sel: null as string | null, pts: [] as { id: string; x: number; y: number }[], routeKey: '', route: null as Route | null, routeWhy: '' as string | null, final: '' };
   onSave: () => void = () => {};
   onLoad: () => void = () => {};
   audioToggle: () => void = () => {};
@@ -80,8 +87,20 @@ export class Panels {
     for (const h of hosts) this.addHost(h);
     let drag: { x: number; y: number } | null = null;
     window.addEventListener('pointermove', e => { if (drag) { this.gal.yaw += (e.clientX - drag.x) * 0.01; this.gal.pitch = Math.max(-1.5, Math.min(1.5, this.gal.pitch + (e.clientY - drag.y) * 0.01)); drag = { x: e.clientX, y: e.clientY }; this.drawGalaxy(); } });
-    window.addEventListener('pointerup', () => { drag = null; });
-    document.addEventListener('pointerdown', e => { if ((e.target as HTMLElement).id === 'galmap') drag = { x: e.clientX, y: e.clientY }; });
+    let down: { x: number; y: number } | null = null;
+    window.addEventListener('pointerup', e => {
+      drag = null;
+      const cv = e.target as HTMLCanvasElement;
+      if (down && cv.id === 'galmap' && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 4) {
+        // offsetX/Y están en el espacio propio del lienzo (también dentro de la consola proyectada en 3D)
+        const k = cv.width / Math.max(1, cv.clientWidth), px = e.offsetX * k, py = e.offsetY * k;
+        let best: string | null = null, bd = 10;
+        for (const p of this.gal.pts) { const d = Math.hypot(p.x - px, p.y - py); if (d < bd) { bd = d; best = p.id; } }
+        if (best) { this.pickStar(best); this.render(true); }
+      }
+      down = null;
+    });
+    document.addEventListener('pointerdown', e => { if ((e.target as HTMLElement).id === 'galmap') { drag = { x: e.clientX, y: e.clientY }; down = { x: e.clientX, y: e.clientY }; } });
   }
 
   private addHost(h: { id: string; title: string; key: string; tabs: Tab[]; root: HTMLElement }) {
@@ -123,6 +142,8 @@ export class Panels {
     h.lastRender = now;
     for (const b of h.tabsEl.querySelectorAll('button')) b.classList.toggle('on', (b as HTMLElement).dataset.tab === h.tab);
     const scrollTop = h.body.scrollTop;
+    const ae = document.activeElement as HTMLInputElement | null;
+    const keep = ae && h.body.contains(ae) && ae.dataset.bind && ae.type !== 'range' ? { bind: ae.dataset.bind, a: ae.selectionStart, b: ae.selectionEnd } : null;
     let html = '';
     switch (h.tab) {
       case 'nav': html = this.navHtml(); break;
@@ -134,6 +155,10 @@ export class Panels {
     }
     h.body.innerHTML = html;
     h.body.scrollTop = scrollTop;
+    if (keep) {
+      const el = h.body.querySelector(`[data-bind="${keep.bind}"]`) as HTMLInputElement | null;
+      if (el) { el.focus({ preventScroll: true }); try { if (keep.a !== null) el.setSelectionRange(keep.a, keep.b); } catch { /* tipo sin selección */ } }
+    }
     if (h.tab === 'nav') this.drawNav();
     if (h.tab === 'warp') this.drawWarpMap();
     if (h.tab === 'gal') this.drawGalaxy();
@@ -198,8 +223,8 @@ export class Panels {
       <div class="tlist">${rows || '<p class="note">Sin contactos en este sistema.</p>'}</div>
       <div class="row"><button data-act="pointtarget" ${s.targetId ? '' : 'disabled'}>Apuntar</button><button data-act="tgt" data-v="" ${s.targetId ? '' : 'disabled'}>Liberar</button></div>
       <h3>Piloto IA <span class="note">· tecla Y</span></h3>
-      <div class="row"><button data-act="ai" data-v="orient" class="${on('orient')}" ${s.targetId ? '' : 'disabled'}>Orientar al objetivo</button><button data-act="ai" data-v="goto" class="big ${on('goto')}" ${block ? `disabled data-why="${esc(block)}"` : ''}>Ir al objetivo</button><button data-act="ai" data-v="off" ${ai.active ? '' : 'disabled'}>Desconectar</button></div>
-      ${ai.active ? `<div class="box"><b class="cy">PILOTO IA · ${PHASE_LABEL[ai.phase]}</b> <span class="dim">— ${ai.goal === 'goto' ? 'ir a' : 'orientar a'} ${esc(name)}</span><br><span class="note">${esc(ai.note || '…')}</span></div>` : ''}
+      <div class="row"><button data-act="ai" data-v="orient" class="${on('orient')}" ${s.targetId ? '' : 'disabled'}>Orientar al objetivo</button><button data-act="ai" data-v="goto" class="big ${on('goto')} ${on('orbit')}" ${block ? `disabled data-why="${esc(block)}"` : ''}>Ir al objetivo</button><button data-act="ai" data-v="off" ${ai.active ? '' : 'disabled'}>Desconectar</button></div>
+      ${ai.active ? `<div class="box"><b class="cy">PILOTO IA · ${PHASE_LABEL[ai.phase]}</b> <span class="dim">— ${ai.goal === 'voyage' ? `viaje a ${esc(ai.voyage?.names.at(-1) ?? '')}` : ai.goal === 'orbit' ? 'órbita de ' + esc(name) : ai.goal === 'goto' ? 'ir a ' + esc(name) : 'orientar a ' + esc(name)}</span><br><span class="note">${esc(ai.note || '…')}</span>${ai.voyage?.awaitConfirm ? '<div class="row"><button data-act="voyconfirm" class="warn big">Confirmar pliegue</button></div>' : ''}</div>` : ''}
       <p class="note">${block && s.targetId && !ai.active ? esc(block) : 'Decide con el modelo de navegación y usa los mismos asistentes que vos: planifica, orienta, enciende, corrige y aproxima. Un mando manual de actitud o de empuje lo desconecta.'}</p>`;
   }
 
@@ -608,11 +633,84 @@ export class Panels {
   }
 
   // ── GALAXIA ────────────────────────────────────────────────────────────────
+  /** Nombre en la carta: los dos sistemas del escenario con su nombre de misión. */
+  private starLabel(st: CatalogStar) { return st.id === 'hd-191408' ? 'HR 7703 · Umbral' : st.id === 'hd-191849' ? 'GJ 784' : st.id === 'sol' ? 'Sol' : displayName(st.name); }
+  private hereStar(): CatalogStar | null {
+    const s = this.sim, sid = s.ship.systemId === 'transito' ? s.warp.transit!.fromSystem : s.ship.systemId;
+    const id = starIdForSys(sid);
+    return s.u.catalog?.stars.find(x => x.id === id) ?? null;
+  }
+  private pickStar(id: string) {
+    const st = this.sim.u.catalog?.stars.find(x => x.id === id), here = this.hereStar();
+    if (!st) return;
+    if (this.gal.sel !== id) this.gal.final = '';
+    this.gal.sel = id;
+    if (here) { const d = Math.hypot(st.p[0] - here.p[0], st.p[1] - here.p[1], st.p[2] - here.p[2]); if (d > this.gal.radius * 0.95) this.gal.radius = Math.min(120, d * 1.15); }
+  }
+  /** Ruta al destino elegido (se recalcula si cambia el sistema actual o el destino). */
+  private selRoute() {
+    const s = this.sim, here = this.hereStar();
+    const key = `${here?.id}|${this.gal.sel}`;
+    if (key !== this.gal.routeKey && this.gal.sel) {
+      this.gal.routeKey = key;
+      const r = voyageRoute(s, this.gal.sel);
+      this.gal.route = r.route; this.gal.routeWhy = r.why;
+    }
+    return this.gal.route;
+  }
+
   private galHtml(): string {
-    const cat = this.sim.u.catalog;
-    return `<h3>Espacio profundo (modelo galáctico de Imperial)</h3>
+    const s = this.sim, cat = s.u.catalog, here = this.hereStar();
+    const ai = s.ai;
+    const nrm = (x: string) => x.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const dHere = (st: CatalogStar) => here ? Math.hypot(st.p[0] - here.p[0], st.p[1] - here.p[1], st.p[2] - here.p[2]) : st.d;
+    // búsqueda: por nombre o designación, sin tildes ni espacios; primero las que empiezan así, después las más cercanas
+    let results = '';
+    const q = nrm(this.gal.q);
+    if (cat && q.length >= 2) {
+      const hits = cat.stars
+        .map(st => { const n = nrm(this.starLabel(st)), n2 = nrm(st.name), n3 = nrm(st.id); const i = Math.min(...[n, n2, n3].map(x => { const k = x.indexOf(q); return k < 0 ? 99 : k; })); return { st, i }; })
+        .filter(h => h.i < 99)
+        .sort((a, b) => (a.i === 0 ? 0 : 1) - (b.i === 0 ? 0 : 1) || dHere(a.st) - dHere(b.st))
+        .slice(0, 8);
+      results = hits.length
+        ? `<div class="tlist">${hits.map(({ st }) => { const d = dHere(st); return `<button class="trow ${this.gal.sel === st.id ? 'on' : ''}" data-act="galpick" data-v="${st.id}"><span>${this.gal.sel === st.id ? '◆' : '◇'} ${esc(this.starLabel(st))}</span><span class="dim">${esc(st.spec || '?')}${st.exo ? ' · planetas' : ''}${here?.id === st.id ? ' · aquí' : d <= HOP_MAX_LY ? ' · 1 salto' : ' · con escalas'}</span><span class="num">${fmt(d, 1)} ly</span></button>`; }).join('')}</div>`
+        : '<p class="note">Sin coincidencias en el catálogo.</p>';
+    }
+    // destino elegido: ruta, tiempos y orden al piloto IA
+    let dest = '';
+    const sel = this.gal.sel ? cat?.stars.find(x => x.id === this.gal.sel) : null;
+    if (sel) {
+      const route = this.selRoute(), sp = stellarFromSpectral(sel.spec), d = dHere(sel);
+      const voyaging = ai.active && ai.goal === 'voyage';
+      const legs = route?.legs ?? [];
+      const tTr = route ? route.totalLy / 400 * YEAR : 0;
+      dest = `<div class="box"><b class="cy">${esc(this.starLabel(sel))}</b> <span class="dim">${esc(sel.spec || '?')} · ${esc(sp.label)}</span>
+        <div class="kv"><span class="k">Distancia</span><span>${fmt(d, 2)} ly · su luz es de hace ${fmt(d, 1)} años</span>
+        <span class="k">Planetas</span><span>${sel.pl?.length ? `${sel.pl.length} catalogados` : 'ninguno registrado'}${sel.id !== 'hd-191408' && sel.id !== 'hd-191849' && sel.id !== 'sol' ? ' · se generan al llegar (ficticios)' : ''}</span>
+        ${route ? `<span class="k">Ruta</span><span>${legs.length === 1 ? 'salto directo' : `${legs.length} saltos (≤ ${fmt(HOP_MAX_LY, 1)} ly cada uno)`}: ${legs.map(l => `${esc(displayName(l.name))} <span class="dim">${fmt(l.dLy, 1)} ly</span>`).join(' → ')}</span>
+        <span class="k">Tránsito</span><span>≈ ${fmtDuration(tTr)} a 400 c + preparación de ${legs.length === 1 ? 'el salto' : `cada uno de los ${legs.length} saltos`} (salir de la marea, cargar ${fmt(2 * WARP.formationEnergy / 1e9, 0)} GJ, enfriar el anillo)</span>` : `<span class="k">Ruta</span><span class="bad">${esc(this.gal.routeWhy ?? 'sin ruta')}</span>`}</div>
+        ${(() => {
+          // destino compuesto (opcional): un objetivo conocido del sistema de llegada
+          const dsid = sysIdForStar(sel.id);
+          const KIND: Record<string, string> = { station: 'encuentro y acople', probe: 'quedarse junto a ella', planet: s.settings.aiOrbitInsert !== false ? 'entrar en órbita' : 'orientarse', moon: s.settings.aiOrbitInsert !== false ? 'entrar en órbita' : 'orientarse' };
+          const opts = [...s.kb.tracks.values()].filter(t => t.systemId === dsid && t.kind !== 'star' && KIND[t.kind]);
+          return `<div class="row"><span class="lbl">Al llegar</span><select data-bind="galfinal"><option value="">nada: devolver el mando</option>${opts.map(t => `<option value="${t.id}" ${this.gal.final === t.id ? 'selected' : ''}>${esc(t.name)} — ${KIND[t.kind]}</option>`).join('')}</select></div>${opts.length ? '' : `<p class="note">Los cuerpos de ${esc(this.starLabel(sel))} se descubren al llegar: todavía no hay objetivos para elegir.</p>`}`;
+        })()}
+        <div class="row"><button data-act="voyage" class="big ${voyaging ? 'on' : ''}" ${route && legs.length && !voyaging ? '' : 'disabled'}>Navegar con la IA</button><button data-act="galclear">Quitar destino</button></div>
+        <p class="note">La IA sale de la zona de marea, carga el acumulador, arma cada salto con el modelo y ${s.settings.aiWarpConfirm !== false ? 'te pide confirmación antes de formar cada campo' : 'forma los campos sola'} (Ajustes → Juego).</p></div>`;
+    }
+    const status = ai.active && ai.goal === 'voyage'
+      ? `<div class="box"><b class="cy">PILOTO IA · ${PHASE_LABEL[ai.phase]}</b> <span class="dim">— viaje a ${esc(ai.voyage?.names.at(-1) ?? '')}</span><br><span class="note">${esc(ai.note || '…')}</span>
+        <div class="row">${ai.voyage?.awaitConfirm ? '<button data-act="voyconfirm" class="warn big">Confirmar pliegue</button>' : ''}<button data-act="ai" data-v="off">Desconectar</button></div></div>`
+      : '';
+    return `<h3>Navegación</h3>
+      ${status}
+      <div class="row"><input type="search" data-bind="galq" placeholder="Buscar estrella: nombre o designación (Próxima, Tau Ceti, GJ 784…)" value="${esc(this.gal.q)}" style="flex:1"></div>
+      ${results}${dest}
+      <h3>Espacio profundo (modelo galáctico de Imperial)</h3>
       <canvas id="galmap" class="map" width="416" height="400"></canvas>
-      <p class="note">Estrellas reales a ${fmt(this.gal.radius, 0)} ly de tu posición. Cada una se ve como era cuando partió su luz: la etiqueta indica su antigüedad. Línea cian: corredor de exploración.</p>
+      <p class="note">Estrellas reales a ${fmt(this.gal.radius, 0)} ly de tu posición. Cada una se ve como era cuando partió su luz: la etiqueta indica su antigüedad. Clic sobre una estrella para elegirla; arrastrar para girar; rueda para la escala. Línea cian: corredor de exploración; ámbar: ruta del viaje.</p>
       <div class="note">${cat ? esc(cat.provenance.source) + '<br>' + esc(cat.provenance.method) : 'Catálogo no cargado.'}</div>`;
   }
 
@@ -641,7 +739,9 @@ export class Panels {
     ctx.fillStyle = 'rgba(255,200,120,.6)'; ctx.font = '10px ui-monospace, monospace'; ctx.fillText('→ centro galáctico', gc.x - 40, gc.y - 6);
     const cat = s.u.catalog!;
     const stars = cat.stars.map(st => ({ st, q: proj(st.p) })).filter(o => o.q.d <= R).sort((a, b) => b.q.depth - a.q.depth);
+    this.gal.pts = [];
     for (const { st, q } of stars) {
+      this.gal.pts.push({ id: st.id, x: q.x, y: q.y });
       const sp2 = stellarFromSpectral(st.spec);
       const [r, g, b] = blackbodyRGB(sp2.teff);
       const special = st.id === 'hd-191408' || st.id === 'hd-191849' || st.id === 'sol';
@@ -659,6 +759,24 @@ export class Panels {
       const qa = proj(a.p), qb = proj(b.p);
       ctx.strokeStyle = s.mission.done.return !== undefined ? '#59d8ff' : 'rgba(89,216,255,.4)'; ctx.setLineDash(s.mission.done.return !== undefined ? [] : [5, 5]);
       ctx.beginPath(); ctx.moveTo(qa.x, qa.y); ctx.lineTo(qb.x, qb.y); ctx.stroke(); ctx.setLineDash([]);
+    }
+    // ruta del viaje (elegida o en curso) y destino resaltado
+    const voy = s.ai.active && s.ai.goal === 'voyage' ? s.ai.voyage : null;
+    const routeIds = voy ? voy.route.slice(voy.leg) : (this.gal.sel ? this.selRoute()?.legs.map(l => l.starId) ?? [] : []);
+    const hereSt = cat.stars.find(x => x.id === starIdForSys(sid));
+    if (routeIds.length && hereSt) {
+      ctx.strokeStyle = '#ffbf4d'; ctx.lineWidth = 1.6; ctx.setLineDash([]);
+      ctx.beginPath(); let q0 = proj(hereSt.p); ctx.moveTo(q0.x, q0.y);
+      for (const id of routeIds) { const st = cat.stars.find(x => x.id === id); if (!st) continue; const q1 = proj(st.p); ctx.lineTo(q1.x, q1.y); q0 = q1; }
+      ctx.stroke(); ctx.lineWidth = 1;
+      for (const id of routeIds.slice(0, -1)) { const st = cat.stars.find(x => x.id === id); if (!st) continue; const q1 = proj(st.p); ctx.strokeStyle = '#ffbf4d'; ctx.beginPath(); ctx.arc(q1.x, q1.y, 4, 0, 7); ctx.stroke(); }
+    }
+    const selId = voy ? voy.route[voy.route.length - 1] : this.gal.sel;
+    const selSt = selId ? cat.stars.find(x => x.id === selId) : null;
+    if (selSt) {
+      const q1 = proj(selSt.p);
+      ctx.strokeStyle = '#ffbf4d'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(q1.x, q1.y, 7, 0, 7); ctx.stroke(); ctx.lineWidth = 1;
+      ctx.fillStyle = '#ffd88a'; ctx.fillText(`${this.starLabel(selSt)} · ${fmt(q1.d, 1)} ly`, q1.x + 9, q1.y + 12);
     }
     // recuadro: ubicación en la Vía Láctea (brazos esquemáticos)
     const ix = W - 96, iy = 72, ir = 60;
@@ -735,6 +853,8 @@ export class Panels {
       case 'smode': this.sci.mode = v as 'medir' | 'barrido' | 'seguir'; if (v === 'seguir' && this.sci.dur < 3600) this.sci.dur = 6 * 3600; break;
       case 'reactor': s.ship.reactorSet = +v; break;
       case 'accset': s.ship.accChargeSet = +v; break;
+      case 'galq': this.gal.q = v as string; this.render(true); return;
+      case 'galfinal': this.gal.final = v as string; break;
     }
     const lbl = el.closest('.row')?.querySelector('.lbl');
     if (lbl && el.type === 'range') {
@@ -773,6 +893,10 @@ export class Panels {
       case 'tug': s.requestTug(); break;
       case 'fix': s.navFix(); if (s.ship.systemId === 'hr7703') s.flags.homeFix = true; break;
       case 'navzoom': this.nav.zoom += +v * 0.5; break;
+      case 'galpick': this.pickStar(v); break;
+      case 'galclear': this.gal.sel = null; this.gal.route = null; this.gal.routeKey = ''; break;
+      case 'voyage': if (this.gal.sel) engageVoyage(s, this.gal.sel, this.gal.final || null); break;
+      case 'voyconfirm': confirmVoyageWarp(s); break;
       case 'navcenter': this.nav.center = this.nav.center === 'ref' ? 'ship' : 'ref'; break;
       case 'suggest': this.suggestTidalEscape(); break;
       case 'rendezvous': s.manualOverride('encuentro planificado a mano.'); s.planRendezvous(); break;

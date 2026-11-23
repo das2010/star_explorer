@@ -1,0 +1,79 @@
+// Delegación completa en el piloto IA (opcional, Ajustes → Juego): desacople automático, inserción en órbita de
+// planetas y lunas, y destino compuesto (estrella del catálogo + objetivo dentro de su sistema).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { Simulation } from '../src/sim/simulation.ts';
+import { engageAi } from '../src/sim/aipilot.ts';
+import { engageVoyage } from '../src/sim/voyage.ts';
+import { orbitSummary } from '../src/physics/kepler.ts';
+import { sub } from '../src/core/vec3.ts';
+import { DAY } from '../src/core/units.ts';
+import type { Catalog } from '../src/universe/universe.ts';
+
+const catalog = JSON.parse(readFileSync(new URL('../src/data/catalog.json', import.meta.url), 'utf8')) as Catalog;
+const G = 6.674e-11;
+
+/** Órbita real (no la del modelo) de la nave alrededor de un cuerpo del sistema actual. */
+function trueOrbit(sim: Simulation, id: string) {
+  const sys = sim.u.sys(sim.ship.systemId), b = sys.stateOf(id, sim.t), def = sys.byId.get(id)!;
+  return { ...orbitSummary({ r: sub(sim.ship.r, b.r), v: sub(sim.ship.v, b.v) }, G * def.mass), R: def.radius };
+}
+
+function run(sim: Simulation, maxT: number) {
+  const t0 = sim.t, phases = new Set<string>();
+  while (sim.ai.active && sim.t - t0 < maxT) {
+    sim.warpIdx = 8; sim.advance(0.1);
+    phases.add(`${sim.ai.goal}:${sim.ai.phase}`);
+    assert.ok(!sim.flags.crashed, 'la nave se estrelló');
+  }
+  return phases;
+}
+
+test('Ajustes por defecto: sin desacople automático la IA no parte acoplada; sin inserción en órbita no toma un planeta', () => {
+  const sim = new Simulation(catalog, 31);
+  assert.ok(sim.ship.docked, 'el escenario empieza acoplado');
+  assert.equal(sim.settings.aiUndock, false);
+  sim.setTarget('ceniza'); engageAi(sim, 'goto');
+  assert.equal(sim.ai.active, false);
+  assert.ok(sim.ship.docked, 'sigue acoplada');
+  sim.settings.aiUndock = true; sim.settings.aiOrbitInsert = false;
+  engageAi(sim, 'goto');
+  assert.equal(sim.ai.active, false, 'inserción desactivada: no hay piloto IA hacia un planeta');
+});
+
+test('Desacople automático e inserción en órbita de Ceniza desde la estación', () => {
+  const sim = new Simulation(catalog, 32);
+  sim.settings.aiUndock = true;
+  const lh0 = sim.ship.lh2;
+  sim.setTarget('ceniza'); engageAi(sim, 'goto');
+  assert.equal(sim.ai.active, true);
+  assert.equal(sim.ai.goal, 'orbit');
+  assert.equal(sim.ship.docked, null, 'desacopló sola');
+  const phases = run(sim, 4 * DAY);
+  assert.equal(sim.ai.active, false, `sigue activa: ${sim.ai.note}; fases ${[...phases].join(', ')}`);
+  assert.ok(sim.log.some(l => l.text.includes('en órbita de Ceniza')), 'anuncia la órbita');
+  const o = trueOrbit(sim, 'ceniza');
+  assert.ok(o.bound && o.rp > 1.02 * o.R, `periastro real ${(o.rp / 1e3).toFixed(0)} km`);
+  assert.ok(o.ra < 4 * (1.6 * o.R + 200e3), `apoastro real ${(o.ra / 1e3).toFixed(0)} km`);
+  assert.ok(lh0 - sim.ship.lh2 < 12000,   // Hohmann de 20 000 a 5 640 km: ≈ 1,2 km/s
+    `LH₂ gastado ${((lh0 - sim.ship.lh2) / 1e3).toFixed(1)} t`);
+});
+
+test('Destino compuesto: GJ 784 y la órbita de Cierzo, todo con la IA (salto, observación, salto corto y captura)', () => {
+  const sim = new Simulation(catalog, 22);
+  sim.settings.aiUndock = true; sim.settings.aiWarpConfirm = false;
+  const lh0 = sim.ship.lh2;
+  engageVoyage(sim, 'hd-191849', 'cierzo');
+  assert.equal(sim.ai.goal, 'voyage');
+  const phases = run(sim, 30 * DAY);
+  assert.equal(sim.ship.systemId, 'gj784');
+  assert.equal(sim.ai.active, false, `sigue activa: ${sim.ai.note}`);
+  assert.ok(phases.has('orbit:observar'), `observa Cierzo antes de planificar: ${[...phases].join(', ')}`);
+  assert.ok(sim.log.some(l => l.text.includes('en órbita de Cierzo')), 'anuncia la órbita');
+  const o = trueOrbit(sim, 'cierzo');
+  assert.ok(o.bound && o.rp > 1.05 * o.R, `periastro real ${(o.rp / 1e3).toFixed(0)} km`);
+  // buscado ≈ 3 R; si bajarlo cuesta más que capturar donde quedó, la IA acepta un periastro algo más alto
+  assert.ok(o.rp < 8 * o.R, `periastro real ${(o.rp / 1e3).toFixed(0)} km (${(o.rp / o.R).toFixed(1)} R)`);
+  assert.ok(lh0 - sim.ship.lh2 < 10000, `LH₂ gastado ${((lh0 - sim.ship.lh2) / 1e3).toFixed(1)} t`);
+});

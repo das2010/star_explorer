@@ -350,6 +350,8 @@ export function buildStationModel(): StationModel {
   const tintRnd = rng(612);
   const ageTint = () => { const b = 0.86 + tintRnd() * 0.14, w = tintRnd() * 0.07; return new THREE.Color(b, b * (1 - w * 0.35), b * (1 - w)); };
   // rótulos de la estación (números de módulo, bandera): un atlas, un material, proyectados sobre el casco
+  // socios de la estación: un módulo del anillo por país
+  const SOCIOS = ['AR', 'BR', 'CL', 'MX', 'UY', 'ES', 'JP', 'IN', 'CA', 'FR', 'DE', 'IT'];
   const stAtlas = stencilAtlas(Array.from({ length: 12 }, (_, i) => `A-${String(i + 1).padStart(2, '0')}`));
   const stMat = new THREE.MeshStandardMaterial({ map: stAtlas.tex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, roughness: 0.62, metalness: 0 });
   const stencilOn = (P: Parts, target: THREE.Mesh, name: string, p: V, n: V, up: V, height: number) => {
@@ -610,6 +612,32 @@ export function buildStationModel(): StationModel {
       S.add(tubeGeo(L(-0.5, 0.06, 0.15), L(-0.62, -0.34, 0.6), 0.02, 6), M.black);
     }
   }
+  // uniones entre módulos (y con el cubo y el nodo): mecanismo de atraque como los reales, no dos domos que se tocan.
+  // Anillo de atraque forrado con tela beta entre las caras planas de los extremos, dos bridas con sus pernos, cuatro
+  // pestillos y, por afuera, mangueras puente que continúan el haz de líneas de servicio de un módulo al otro pegadas a
+  // los domos. [z del extremo de abajo, z del de arriba, radio del módulo de abajo, del de arriba]; radio 0 = sin manguera
+  {
+    const joints: [number, number, number, number][] = [[22.2, 22.2, 0, 2.1], [31.2, 31.4, 2.1, 2.25], [40.4, 40.6, 2.25, 2.25], [49.4, 49.4, 2.25, 0]];
+    for (const [za, zb, ra, rb] of joints) {
+      const rc = 1.26, z0 = za - 0.14, z1 = zb + 0.14, zm = (za + zb) / 2;
+      S.add(cylZ(rc, rc, z0, z1, 48), M.beta);                                                        // cuerpo con su manta
+      // bridas en el borde de la cara plana de cada extremo (radio 0,6 r), con sus pernos hacia afuera
+      const fl: [number, number][] = [[za - 0.02, (ra || 2.1) * 0.6], [zb + 0.02, (rb || 2.25) * 0.6]];
+      for (const [z, rf] of fl) S.add(new THREE.TorusGeometry(rf + 0.01, 0.035, 8, 64).translate(0, 0, z), M.dark);
+      for (let k = 0; k < 24; k++) { const a = (k / 24) * Math.PI * 2, nO = V3(Math.cos(a), Math.sin(a), 0);
+        for (const [z, rf] of fl) S.add(hexBolt(nO.clone().multiplyScalar(rf + 0.035).setZ(z), nO, 0.016, 0.03), M.alu); }
+      for (let k = 0; k < 4; k++) { const a = (k / 4) * Math.PI * 2 + Math.PI / 4, nO = V3(Math.cos(a), Math.sin(a), 0), tU = V3(-Math.sin(a), Math.cos(a), 0);
+        S.add(rbox(0.16, 0.1, Math.max(0.26, z1 - z0 + 0.04), nO.clone().multiplyScalar(rc + 0.06).setZ(zm), new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(tU, nO, Z))), M.dark); }   // pestillos
+      if (!ra || !rb) continue;
+      for (const [da, rh, mat] of [[0, 0.03, M.black], [0.11, 0.022, M.alu]] as [number, number, THREE.Material][]) {
+        const a = 3.49 + da, nO = V3(Math.cos(a), Math.sin(a), 0), P = (r: number, z: number) => nO.clone().multiplyScalar(r).setZ(z);
+        const pts = [P(ra + 0.06, za - 1.1), P(ra + 0.06, za - 0.8), P(ra * 0.93 + 0.07, za - 0.35), P(rc + 0.12, za - 0.04), P(rc + 0.12, zb + 0.04), P(rb * 0.93 + 0.07, zb + 0.35), P(rb + 0.06, zb + 0.8), P(rb + 0.06, zb + 1.1)];
+        for (let i = 0; i < pts.length - 1; i++) S.add(tubeGeo(pts[i], pts[i + 1], rh, 10), mat);
+        for (let i = 1; i < pts.length - 1; i++) S.add(new THREE.SphereGeometry(rh, 10, 6).translate(pts[i].x, pts[i].y, pts[i].z), mat);
+        for (const [pp, r0] of [[pts[0], ra], [pts[pts.length - 1], rb]] as [V, number][]) S.add(tubeGeo(pp, P(r0 - 0.02, pp.z), 0.02, 8), M.dark);   // patas al casco
+      }
+    }
+  }
 
   // ── 4 · cubo no giratorio y cojinete del anillo ──
   S.add(latheZ([[0, 8.0], [3.0, 8.0], [4.6, 9.2], [5.6, 10.6], [5.8, 12.0], [5.8, 18.0], [5.6, 19.4], [4.6, 20.8], [3.0, 21.6], [2.1, 22.25], [0, 22.25]], 64), mmodHub);
@@ -746,7 +774,9 @@ export function buildStationModel(): StationModel {
     mod.applyMatrix4(M4(a.clone().addScaledVector(d, 0.5), q)); R.tint.copy(ageTint()); R.add(mod, mmodRing); R.tint.setRGB(1, 1, 1);
     { const modMesh = new THREE.Mesh(mod), dn = d.clone().normalize(), mid = a.clone().addScaledVector(d, 0.5), nB = V3(0, 0, -1), nT = V3(0, 0, 1);
       stencilOn(R, modMesh, `id_A-${String(i + 1).padStart(2, '0')}`, mid.clone().addScaledVector(nB, 3.2), nB, nB.clone().cross(dn), 0.42);
-      if (i % 3 === 0) stencilOn(R, modMesh, 'flag', mid.clone().addScaledVector(nT, 3.2), nT, nT.clone().cross(dn), 0.55); }
+      if (i % 3 === 0) stencilOn(R, modMesh, 'flag', mid.clone().addScaledVector(nT, 3.2), nT, nT.clone().cross(dn), 0.55);
+      // parche del país socio que aportó el módulo, junto a su número (entre las ventanas de la cara hacia Ceniza)
+      stencilOn(R, modMesh, 'pais_' + SOCIOS[i], mid.clone().addScaledVector(dn, 3.9).addScaledVector(nB, 3.2), nB, nB.clone().cross(dn), 0.5); }
     // ventanas de los camarotes a lo largo de los dos costados del módulo (caras ±Z del anillo: hacia el puerto y hacia
     // Ceniza): cuatro por lado, de 50 cm, algunas con la tapa cerrada; el rótulo UMBRAL deja libre el centro de dos módulos
     { const dn = d.clone().normalize(), mid = a.clone().addScaledVector(d, 0.5);
@@ -834,6 +864,11 @@ export function buildStationModel(): StationModel {
   const alpha = new THREE.Group(); group.add(alpha);
   const A = new Parts();
   trussLine(-46, -15, 1.6, A);
+  // brida de la celosía exterior sobre la base del cojinete: recibe las cuatro esquinas (radio 2,26), que antes
+  // sobresalían de la base (radio 1,3) y terminaban en el aire
+  A.add(cylZ(2.45, 2.45, -15.12, -14.98, 48), M.dark);
+  for (let k = 0; k < 24; k++) { const a = (k / 24) * Math.PI * 2, nO = V3(Math.cos(a), Math.sin(a), 0); A.add(hexBolt(nO.clone().multiplyScalar(2.32).setZ(-15.12), V3(0, 0, -1), 0.025, 0.035), M.alu); }
+  for (const [cx, cy] of [[1, 1], [-1, 1], [-1, -1], [1, -1]]) A.add(rbox(0.3, 0.3, 0.2, V3(cx * 1.6, cy * 1.6, -15.2)), M.dark);
   A.add(cylZ(1.0, 1.0, -48, -46, 24), M.mmod);
   // antena de alta ganancia en el extremo
   // antena de alta ganancia: plato parabólico (1,6 m) con su vértice en la punta del mástil, mirando hacia afuera (antes
@@ -855,6 +890,9 @@ export function buildStationModel(): StationModel {
     const P = new Parts();
     // cardán beta + mástil telescópico + dos mantas de celdas a los lados del mástil
     P.add(cylZ(0.6, 0.6, -0.5, 0.5, 24).applyMatrix4(M4(V3(sgn * 0.5, 0, 0), qFrom(Z, V3(1, 0, 0)))), M.dark);
+    // eje del cardán beta hasta la cara de la celosía (x = ±1,6), con su brida (antes el cardán flotaba a 0,6 m de ella)
+    P.add(cylZ(0.32, 0.32, -0.62, 0.0, 24).applyMatrix4(M4(V3(0, 0, 0), qFrom(Z, V3(sgn, 0, 0)))), M.alu);
+    P.add(cylZ(0.75, 0.75, -0.66, -0.58, 32).applyMatrix4(M4(V3(0, 0, 0), qFrom(Z, V3(sgn, 0, 0)))), M.dark);
     P.add(tubeGeo(V3(sgn * 1.0, 0, 0), V3(sgn * (wingL + 1.5), 0, 0), 0.14, 10), M.truss);
     for (const sz of [1, -1]) {
       const blanket = new THREE.PlaneGeometry(wingL, wingW / 2 - 0.3);

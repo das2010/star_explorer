@@ -47,6 +47,9 @@ export class PilotView {
   /** Inclinarse hacia una pantalla para consultarla: la cámara la encara a una distancia que la vuelve legible. */
   focusOn(id: string, f: FocusTarget, fill = 0.78) {
     this.focus = id;
+    // la consulta reemplaza al acercamiento con la rueda: si se sumaran, la cámara atravesaba el panel (quedaba a la
+    // distancia de lectura y además avanzaba hasta 32 cm más hacia él) y mostraba el exterior de la nave
+    this.tUserLean = 0;
     const half = THREE.MathUtils.degToRad(this.fovDeg) / 2;
     // encuadre con la relación de aspecto real de la ventana (alto y ancho deben entrar)
     const tv = Math.tan(half) * fill;
@@ -99,7 +102,8 @@ export class PilotView {
     const rot = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), this.yaw)
       .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -(this.pitch - DEFAULT_PITCH)));
     const pivot = eyeArm.clone().applyQuaternion(rot).sub(eyeArm).multiplyScalar(this.pivotW);
-    return this.lean.clone().add(pivot).add(this.lookDir().multiplyScalar(this.userLean)).add(this.push).add(this.shake);
+    // el acercamiento de la rueda se desvanece mientras se consulta una consola (pivotW → 0), por si quedara algo en curso
+    return this.lean.clone().add(pivot).add(this.lookDir().multiplyScalar(this.userLean * this.pivotW)).add(this.push).add(this.shake);
   }
 
   /** Orientación de la cámara en el marco de la nave. */

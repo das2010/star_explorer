@@ -4,6 +4,7 @@ import { v3, sub, len, scale } from '../core/vec3.ts';
 import { StarSystem, gravPotential, gravAccel, tidalNorm } from './system.ts';
 import type { SystemDef } from './system.ts';
 import { LY, G_GALACTIC } from '../core/units.ts';
+import { systemFromCatalog, sysIdForStar, starIdForSys } from './procedural.ts';
 
 export interface CatalogStar {
   id: string; name: string; spec: string; d: number;
@@ -15,10 +16,28 @@ export interface Catalog { provenance: Record<string, string>; stars: CatalogSta
 export class Universe {
   systems = new Map<string, StarSystem>();
   catalog: Catalog | null = null;
+  /** Estrellas del catálogo cuyo sistema se generó en esta partida (se regeneran igual al cargar: semilla fija). */
+  generated: string[] = [];
 
   constructor(defs: SystemDef[], catalog: Catalog | null = null) {
     for (const d of defs) this.systems.set(d.id, new StarSystem(d));
     this.catalog = catalog;
+  }
+
+  /** Sistema de una estrella del catálogo: el del escenario si lo tiene; si no, se genera (una vez) y queda registrado. */
+  ensureCatalogSystem(starId: string): string | null {
+    const sid = sysIdForStar(starId);
+    if (this.systems.has(sid)) return sid;
+    const st = this.catalog?.stars.find(s => s.id === starId);
+    if (!st) return null;
+    this.systems.set(sid, new StarSystem(systemFromCatalog(st)));
+    this.generated.push(starId);
+    return sid;
+  }
+  /** Estrella del catálogo que corresponde a un sistema (o null si no está en el catálogo). */
+  catalogStarOf(sysId: string): CatalogStar | null {
+    const id = starIdForSys(sysId);
+    return this.catalog?.stars.find(s => s.id === id) ?? null;
   }
 
   sys(id: string): StarSystem {

@@ -269,7 +269,9 @@ export function inertialToOrbital(dv: Vec3, rRel: Vec3, vRel: Vec3): Vec3 {
  * alrededor del cuerpo padre del objetivo). Barre el instante del primer encendido y el tiempo de vuelo
  * y elige el menor Δv total con periastro de transferencia seguro. Devuelve Δv inerciales.
  */
-export function planRendezvous(kb: KnowledgeBase, sid: string, targetId: string, shipR: Vec3, shipV: Vec3, t: number): RendezvousPlan {
+/** opts.horizon: ventana del primer encendido (s; por omisión, un período del objetivo, entre 6 h y 3 días) ·
+ *  opts.timeCost: penalización por duración (m/s por s; por omisión 1e-4, pensada para encuentros cercanos). */
+export function planRendezvous(kb: KnowledgeBase, sid: string, targetId: string, shipR: Vec3, shipV: Vec3, t: number, opts: { horizon?: number; timeCost?: number } = {}): RendezvousPlan {
   const fail = (reason: string): RendezvousPlan => ({ ok: false, reason, refId: '', refName: '', t1: t, dv1: v3(), t2: t, dv2: v3(), dvTotal: 0, rpTransfer: 0 });
   const tgt = kb.tracks.get(targetId);
   if (!tgt || tgt.systemId !== sid || !tgt.parent) return fail('El objetivo no tiene órbita conocida en este sistema.');
@@ -304,10 +306,10 @@ export function planRendezvous(kb: KnowledgeBase, sid: string, targetId: string,
     const dv1 = sub(sol.v1, s1.v), dv2 = sub(tg.v, sol.v2);
     // penalización por duración (≈0,36 m/s por hora): irrelevante en transferencias grandes; de cerca prefiere
     // tramos cortos, donde las perturbaciones que el modelo kepleriano ignora tienen menos tiempo de actuar
-    const cost = len(dv1) + len(dv2) + 1e-4 * (t1 + tof - t);
+    const cost = len(dv1) + len(dv2) + (opts.timeCost ?? 1e-4) * (t1 + tof - t);
     if (!best || cost < best.dvTotal) best = { ok: true, refId: ref.id, refName: ref.name, t1, dv1, t2: t1 + tof, dv2, dvTotal: cost, rpTransfer: sum.rp };
   };
-  const horizon = Math.min(Math.max(PT, 6 * 3600), 3 * 86400);
+  const horizon = opts.horizon ?? Math.min(Math.max(PT, 6 * 3600), 3 * 86400);
   for (let i = 0; i <= 48; i++) for (let j = 0; j <= 40; j++) tryOne(t + 600 + horizon * (i / 48), PH * (0.03 + 1.2 * (j / 40)));
   if (!best) return fail('No se encontró una transferencia segura.');
   // refinamiento local

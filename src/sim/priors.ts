@@ -121,3 +121,29 @@ export function buildPriors(u: Universe, rng: Rng): KnowledgeBase {
   void elementsFromState; void propagate; void sub; void len; void scale; void LY; void C;
   return kb;
 }
+
+/**
+ * Conocimiento de una estrella del catálogo a la que todavía no fue nadie: sólo lo que da el catálogo (posición y tipo
+ * espectral) y la luz que llega de ella, de hace tantos años como años luz la separan. Masa y radio por la relación de
+ * secuencia principal, con su incertidumbre; el plano de sus planetas y los planetas mismos se desconocen (se
+ * descubren al llegar). Se agrega al elegirla como escala o destino de un viaje.
+ */
+export function addCatalogPriors(kb: KnowledgeBase, u: Universe, sid: string, t: number, fromSid: string) {
+  if (kb.starMass.has(sid)) return;
+  const sys = u.sys(sid), st = u.catalogStarOf(sid);
+  const sp = stellarFromSpectral(st?.spec ?? sys.star.spectral ?? '');
+  const from = u.systems.get(fromSid)?.def.galPos ?? sys.def.galPos;
+  const g = sys.def.galPos, dLy = Math.hypot(g.x - from.x, g.y - from.y, g.z - from.z);
+  const tr = kb.addTrack({ id: sid, name: sys.def.name, kind: 'star', parent: null, systemId: sid, provenance: `Catálogo (SIMBAD vía Imperial): ${st?.name ?? sys.def.name}, ${st?.spec ?? '?'}` });
+  tr.status = 'observado';
+  tr.lastRecv = t; tr.lastEmit = t - dLy * YEAR;
+  tr.radius = { v: sp.radius, s: sp.radius * 0.15 };
+  kb.starMass.set(sid, { v: sp.mass, s: sp.mass * sp.massSigmaFrac });
+  kb.planeNormal.set(sid, v3(0, 0, 1));   // desconocido: se supone el plano galáctico hasta observar planetas
+  tr.facts.push(
+    { key: 'tipo', label: 'Tipo espectral', value: `${st?.spec ?? '?'} (${sp.label})`, source: 'catalogo', tEmit: tr.lastEmit, tRecv: t },
+    { key: 'masa', label: 'Masa (por tipo espectral)', value: `${(sp.mass / 1.98847e30).toFixed(2)} ± ${(sp.mass * sp.massSigmaFrac / 1.98847e30).toFixed(2)} M☉`, source: 'inferido', tEmit: tr.lastEmit, tRecv: t, note: 'Relación masa–espectro; se mide al salir del pliegue.' },
+    { key: 'dist', label: 'Distancia', value: `${dLy.toFixed(2)} ly (luz de hace ${dLy.toFixed(1)} años)`, source: 'catalogo', tEmit: tr.lastEmit, tRecv: t },
+    { key: 'planetas', label: 'Planetas', value: st?.pl?.length ? `${st.pl.length} catalogados (órbitas desconocidas)` : 'ninguno registrado', source: 'catalogo', tEmit: tr.lastEmit, tRecv: t },
+  );
+}

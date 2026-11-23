@@ -8,11 +8,17 @@ import { fmtDuration, fmtSpeed } from '../core/units.ts';
 import { planIntercept, planHopCW, inertialToOrbital, modelReference } from '../nav/planner.ts';
 import { burnDuration } from '../ship/autopilot.ts';
 import type { Simulation } from './simulation.ts';
+import { tickVoyage } from './voyage.ts';
+import { tickOrbit, startOrbit, dvAvailable } from './orbiter.ts';
+import type { OrbitState } from './orbiter.ts';
+import type { VoyageState } from './voyage.ts';
 import { fmtKm } from './simulation.ts';
 
-/** orient: mantener la proa sobre el objetivo · goto: ir hasta él (encuentro, aproximación y acople o estación). */
-export type AiGoal = 'orient' | 'goto';
-export type AiPhase = 'orientar' | 'plan' | 'transferencia' | 'igualar' | 'acercamiento' | 'aproximacion' | 'estacion';
+/** orient: mantener la proa sobre el objetivo · goto: ir hasta él (encuentro, aproximación y acople o estación) ·
+ *  voyage: viajar a otra estrella encadenando saltos de pliegue (ver voyage.ts). */
+export type AiGoal = 'orient' | 'goto' | 'voyage' | 'orbit';
+export type AiPhase = 'orientar' | 'plan' | 'transferencia' | 'igualar' | 'acercamiento' | 'aproximacion' | 'estacion'
+  | 'ruta' | 'escape' | 'carga' | 'armado' | 'confirmar' | 'formacion' | 'transito' | 'salida' | 'llegada' | 'captura' | 'observar';
 
 export interface AiPilotState {
   active: boolean;
@@ -26,6 +32,8 @@ export interface AiPilotState {
   tcm: number;             // correcciones de trayectoria hechas en este arco
   hops: number;            // saltos cortos de acercamiento
   note: string;            // qué está haciendo y por qué (una línea: HUD, pantallas, consola)
+  voyage?: VoyageState | null;   // viaje entre sistemas en curso
+  orbit?: OrbitState | null;     // inserción en órbita en curso
 }
 
 export const newAiPilot = (): AiPilotState => ({ active: false, goal: 'orient', targetId: null, phase: 'orientar', tPhase: 0, tTick: -1e9, tArrive: 0, tof: 0, tcm: 0, hops: 0, note: '' });
@@ -33,6 +41,8 @@ export const newAiPilot = (): AiPilotState => ({ active: false, goal: 'orient', 
 export const PHASE_LABEL: Record<AiPhase, string> = {
   orientar: 'ORIENTAR', plan: 'PLANIFICAR', transferencia: 'TRANSFERENCIA', igualar: 'IGUALAR VELOCIDAD',
   acercamiento: 'ACERCAMIENTO', aproximacion: 'APROXIMACIÓN FINAL', estacion: 'EN ESTACIÓN',
+  ruta: 'VIAJE', escape: 'SALIR DE LA MAREA', carga: 'CARGA Y ENFRIADO', armado: 'ARMAR EL SALTO', confirmar: 'CONFIRMAR PLIEGUE', formacion: 'FORMACIÓN', transito: 'TRÁNSITO',
+  salida: 'SALIR DE LA ESFERA', llegada: 'AJUSTE DE LLEGADA', captura: 'CAPTURA EN ÓRBITA', observar: 'OBSERVAR',
 };
 
 const NEAR = 25e3;          // m: por debajo, fase terminal (sin transferencia orbital)
@@ -48,8 +58,13 @@ export function gotoBlocker(sim: Simulation, id: string | null): string | null {
   const tr = sim.kb.tracks.get(id);
   if (!tr || tr.systemId !== s.systemId) return 'El objetivo no está en este sistema.';
   if (s.docked === id) return `Ya estás acoplada a ${tr.name}.`;
-  if (s.docked) return 'Desacoplá primero (pedestal: DESACOPLE).';
-  if (tr.kind !== 'station' && tr.kind !== 'probe') return `${tr.name} es un cuerpo masivo: el piloto puede orientarse hacia él, pero la inserción en órbita se planifica en NAV.`;
+  if (s.docked && !sim.settings.aiUndock) return 'Desacoplá primero (pedestal: DESACOPLE), o activá el desacople automático en Ajustes → Juego.';
+  if (tr.kind === 'star') return `${tr.name} es la estrella: el piloto puede orientarse hacia ella, no orbitarla de cerca.`;
+  if (tr.kind !== 'station' && tr.kind !== 'probe') {
+    if (sim.settings.aiOrbitInsert === false) return `${tr.name} es un cuerpo masivo: el piloto puede orientarse hacia él, pero la inserción en órbita se planifica en NAV (o activala para la IA en Ajustes → Juego).`;
+    if (!tr.parent || !sim.kb.predict(id, sim.t)) return `${tr.name} todavía no tiene órbita en el modelo: observalo primero.`;
+    return null;
+  }
   if (!tr.parent || !tr.x) return `${tr.name} todavía no tiene órbita determinada: observalo primero.`;
   return null;
 }
@@ -67,9 +82,30 @@ export function engageAi(sim: Simulation, goal: AiGoal) {
       goal = 'orient';
     }
   }
+  if (goal === 'goto' && sim.ship.docked && sim.settings.aiUndock) autoUndock(sim);
+  if (goal === 'goto' && sim.ship.docked) return;
+  const tk = sim.kb.tracks.get(id);
+  const massive = !!tk && tk.kind !== 'station' && tk.kind !== 'probe';
+  if (goal === 'goto' && massive) goal = 'orbit';
+  // una sonda o estación que orbita un planeta lejano: el encuentro se planifica dentro de la esfera del planeta, así que
+  // primero la órbita del planeta (si la inserción está habilitada) y después el encuentro
+  if (goal === 'goto' && !massive && tk?.parent && sim.settings.aiOrbitInsert !== false) {
+    const par = sim.kb.tracks.get(tk.parent), est = sim.shipEst();
+    const ref = modelReference(sim.kb, sim.ship.systemId, est.r, sim.t);
+    if (par && par.kind !== 'star' && ref.id !== par.id && sim.kb.predict(par.id, sim.t)) {
+      sim.say('asistente', `Piloto IA: ${name} orbita ${par.name} y estamos fuera de su esfera: primero entro en órbita de ${par.name}, después el encuentro.`);
+      sim.setTarget(par.id);
+      engageAi(sim, 'goto');
+      if (sim.ai.orbit) sim.ai.orbit.then = id;
+      return;
+    }
+  }
   Object.assign(ai, newAiPilot(), { active: true, goal, targetId: id, tPhase: sim.t });
   sim.ap.holdQ = null;
-  if (goal === 'orient') {
+  if (goal === 'orbit') {
+    startOrbit(sim);
+    sim.say('asistente', `Piloto IA: rumbo a la órbita de ${name}. Planifico con el modelo de navegación.`);
+  } else if (goal === 'orient') {
     ai.phase = 'orientar';
     sim.say('asistente', `Piloto IA: orientando la proa hacia ${name} y siguiéndolo.`);
   } else {
@@ -85,11 +121,12 @@ export function disengageAi(sim: Simulation, why: string, keepAttitude = false) 
   if (!ai.active) return;
   ai.active = false;
   ai.note = '';
-  if (ai.goal === 'goto') {
+  if (ai.goal === 'goto' || ai.goal === 'voyage' || ai.goal === 'orbit') {
     sim.ap.trans = 'off';
     sim.ap.burn = null;
     sim.maneuvers = [];
   }
+  ai.voyage = null; ai.orbit = null;
   if (!keepAttitude) { sim.ap.point = 'hold'; sim.ap.holdQ = null; }
   sim.say('asistente', `Piloto IA desconectado: ${why}`);
 }
@@ -106,9 +143,12 @@ function setPhase(sim: Simulation, p: AiPhase) {
 export function tickAi(sim: Simulation, force = false) {
   const ai = sim.ai;
   if (!ai.active) return;
+  if (ai.goal === 'voyage') { tickVoyage(sim, force); return; }
   if (!force && sim.t - ai.tTick < 1) return;
   ai.tTick = sim.t;
   const s = sim.ship;
+  // la órbita puede incluir su propio pliegue dentro del sistema: no se desconecta al entrar en la burbuja
+  if (ai.goal === 'orbit') { if (sim.targetId !== ai.targetId && !sim.obs) { disengageAi(sim, sim.targetId ? 'objetivo cambiado.' : 'sin objetivo.'); return; } tickOrbit(sim); return; }
   if (s.systemId === 'transito') { disengageAi(sim, 'la nave entró en el pliegue.'); return; }
   if (sim.targetId !== ai.targetId) {
     if (!sim.targetId) { disengageAi(sim, 'sin objetivo.'); return; }
@@ -202,7 +242,7 @@ export function tickAi(sim: Simulation, force = false) {
   switch (ai.phase) {
     case 'plan': {
       if (d < FAR) { setPhase(sim, 'igualar'); break; }
-      if (!sim.planRendezvous()) { disengageAi(sim, 'no encontré una transferencia (ver el motivo en la bitácora).'); return; }
+      if (!sim.planRendezvous(dvAvailable(sim))) { disengageAi(sim, 'no hay una transferencia posible (ver el motivo en la bitácora).'); return; }
       const m2 = sim.maneuvers.find(m => m.auto && m.matchTarget);
       ai.tArrive = m2?.t ?? sim.t; ai.tof = ai.tArrive - sim.t; ai.tcm = 0;
       setPhase(sim, 'transferencia');
@@ -286,4 +326,24 @@ export function tickAi(sim: Simulation, force = false) {
       break;
     }
   }
+}
+
+/** Desacople automático (opcional, Ajustes → Juego): despliega los radiadores, que la nave exige, y desacopla. */
+export function autoUndock(sim: Simulation) {
+  if (!sim.ship.docked) return;
+  if (!sim.ship.radDeployed) { sim.ship.radDeployed = true; sim.say('asistente', 'Piloto IA: despliego los radiadores para desacoplar.'); }
+  sim.undock();
+  if (!sim.ship.docked) sim.say('asistente', 'Piloto IA: desacople automático.');
+}
+
+/** Estación a menos de `minD` (modelo): el motor principal no enciende tan cerca (el chorro la golpearía). */
+export function stationTooClose(sim: Simulation, minD = 500): { name: string; d: number } | null {
+  if (sim.ship.systemId === 'transito') return null;
+  const est = sim.shipEst();
+  for (const tr of sim.kb.tracks.values()) {
+    if (tr.systemId !== sim.ship.systemId || tr.kind !== 'station') continue;
+    const p = sim.kb.predict(tr.id, sim.t);
+    if (p) { const d = len(sub(p.r, est.r)); if (d < minD) return { name: tr.name, d }; }
+  }
+  return null;
 }

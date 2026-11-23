@@ -55,8 +55,9 @@ test('Piloto IA · orientar: gira la proa al objetivo sin RCS', () => {
   assert.ok(n0 - sim.ship.n2h4 < 5, `hidracina ${(n0 - sim.ship.n2h4).toFixed(1)} kg`);
 });
 
-test('Piloto IA · ir a un cuerpo masivo: cae a orientar y lo explica', () => {
+test('Piloto IA · ir a un cuerpo masivo con la inserción en órbita desactivada: cae a orientar y lo explica', () => {
   const sim = nearUmbral(7, 60_000, 0, 0);
+  sim.settings.aiOrbitInsert = false;
   sim.setTarget('ceniza');
   engageAi(sim, 'goto');
   assert.equal(sim.ai.goal, 'orient');
