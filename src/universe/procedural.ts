@@ -26,6 +26,41 @@ export function displayName(raw: string): string {
 const el = (a: number, e: number, i: number, raan: number, argp: number, M0: number, Mparent: number, m: number) =>
   ({ a, e, i: i * DEG, raan: raan * DEG, argp: argp * DEG, M0: M0 * DEG, epoch: 0, mu: G * (Mparent + m) });
 
+/** Planetas del Sol: aspecto, rotación (h) e inclinación del eje (°; > 90 = rotación retrógrada). */
+const SOL_LOOK: [string, number, number][] = [
+  ['mercury', 1407.6, 0.03], ['venus', 5832.5, 177.4], ['earth', 23.93, 23.44], ['mars', 24.62, 25.19],
+  ['jupiter', 9.93, 3.13], ['saturn', 10.66, 26.73], ['uranus', 17.24, 97.77], ['neptune', 16.11, 28.32],
+];
+
+/** Temperatura de equilibrio (K) de un planeta a `aAU` de una estrella de `lumSun` luminosidades solares. */
+export function equilibriumTemp(lumSun: number, aAU: number, albedo: number): number {
+  return 278.6 * Math.pow(Math.max(1e-6, lumSun), 0.25) / Math.sqrt(aAU) * Math.pow(1 - albedo, 0.25);
+}
+
+/**
+ * Clase visual de un planeta generado según su tipo, su temperatura de equilibrio y su masa (con una semilla propia del
+ * sistema): mundos de lava, nubes como Venus, desiertos, oceánicos con nubes, fríos y helados; gigantes calientes,
+ * templados con nubes de agua o fríos con bandas de amoníaco; subneptunos calientes con bruma o gigantes de hielo.
+ * Algunos gigantes fríos tienen anillos.
+ */
+function lookFor(kind: 'rock' | 'ice' | 'gas' | 'neptune', teq: number, mE: number, rl: () => number): { type: string; rings?: 'bright' | 'dark' } {
+  const u = rl();
+  if (kind === 'rock') {
+    if (teq > 1000) return { type: 'lava' };
+    if (teq > 600) return { type: u < 0.45 ? 'cloudy' : 'scorched' };
+    if (teq > 330) return { type: u < 0.35 ? 'cloudy' : 'desert' };
+    if (teq >= 200) return { type: mE >= 0.3 ? (u < 0.5 ? 'oceanic' : u < 0.75 ? 'rusty' : 'barren') : (u < 0.5 ? 'rusty' : 'barren') };
+    return { type: u < 0.5 ? 'frozen' : 'barren' };
+  }
+  if (kind === 'ice') return { type: 'ice' };
+  if (kind === 'gas') {
+    const type = teq > 900 ? 'hotjupiter' : teq > 350 ? 'warmgiant' : 'coldgiant';
+    return teq < 300 && rl() < 0.4 ? { type, rings: rl() < 0.6 ? 'bright' : 'dark' } : { type };
+  }
+  const type = teq > 500 ? 'hotneptune' : 'icegiant';
+  return rl() < 0.25 ? { type, rings: 'dark' } : { type };
+}
+
 /** Planetas reales del Sol: [nombre, a (UA), masa (M⊕), radio (R⊕), albedo, composición]. */
 const SOL_PLANETS: [string, number, number, number, number, string[]][] = [
   ['Mercurio', 0.387, 0.055, 0.383, 0.09, ['regolito', 'silicatos']], ['Venus', 0.723, 0.815, 0.949, 0.76, ['basalto']],
@@ -36,6 +71,8 @@ const SOL_PLANETS: [string, number, number, number, number, string[]][] = [
 
 export function systemFromCatalog(st: CatalogStar): SystemDef {
   const r = mulberry(hashSeed(st.id));
+  // el aspecto usa su propia secuencia (semilla del sistema): no altera órbitas ni masas de los sistemas ya generados
+  const rl = mulberry(hashSeed(st.id + ':aspecto'));
   const g = (s = 1) => { let u = 0; for (let k = 0; k < 6; k++) u += r(); return (u - 3) * s / Math.sqrt(0.5); };   // ≈ normal
   const sp = stellarFromSpectral(st.spec);
   const sid = st.id;
@@ -52,6 +89,11 @@ export function systemFromCatalog(st: CatalogStar): SystemDef {
       const mass = m * M_EARTH;
       bodies.push({ id: `${sid}-${'bcdefghi'[k]}`, name: pn, kind: 'planet', parent: sid, mass, radius: rad * R_EARTH, provenance: 'catalogo',
         elements: el(a * AU, 0.02, r() * 3, r() * 360, r() * 360, r() * 360, mStar, mass), surface: { albedo: alb, emissivity: 0.9, composition: comp, rotationPeriod: (10 + r() * 30) * 3600 } });
+      const bd = bodies[bodies.length - 1], [look, rotH, obl] = SOL_LOOK[k];
+      bd.surface.rotationPeriod = rotH * 3600; bd.surface.obliquity = obl * DEG;
+      bd.look = { type: look, teq: equilibriumTemp(1, a, alb), seed: hashSeed(bd.id) % 100000 };
+      if (look === 'saturn') bd.surface.rings = { inner: 1.239 * bd.radius, outer: 2.27 * bd.radius, opticalDepth: 1, style: 'saturn' };
+      if (look === 'uranus') bd.surface.rings = { inner: 1.64 * bd.radius, outer: 2.01 * bd.radius, opticalDepth: 0.4, style: 'uranus' };
     });
   } else {
     const named = st.pl ?? [];
@@ -73,6 +115,13 @@ export function systemFromCatalog(st: CatalogStar): SystemDef {
         elements: el(a, 0.08 * r() * r(), 3 * r(), r() * 360, r() * 360, r() * 360, mStar, mass),
         surface: { albedo: kind === 'gas' || kind === 'neptune' ? 0.3 + 0.2 * r() : kind === 'ice' ? 0.5 + 0.3 * r() : 0.1 + 0.2 * r(), emissivity: 0.9, composition: comp, tidallyLocked: close, rotationPeriod: close ? undefined : (9 + 40 * r()) * 3600 },
       });
+      const bd = bodies[bodies.length - 1];
+      const teq = equilibriumTemp(lumSun, a / AU, bd.surface.albedo);
+      const lk = lookFor(kind, teq, mass / M_EARTH, rl);
+      bd.look = { type: lk.type, teq, seed: Math.floor(rl() * 100000) };
+      bd.surface.obliquity = (rl() < 0.85 ? rl() * 35 : rl() * 180) * DEG;
+      if (lk.rings === 'bright') bd.surface.rings = { inner: (1.2 + 0.3 * rl()) * radius, outer: (1.9 + 0.7 * rl()) * radius, opticalDepth: 0.5 + 0.5 * rl(), style: 'bright' };
+      else if (lk.rings === 'dark') bd.surface.rings = { inner: (1.6 + 0.3 * rl()) * radius, outer: (2.0 + 0.4 * rl()) * radius, opticalDepth: 0.15 + 0.2 * rl(), style: 'dark' };
       a *= 1.5 + 0.9 * r();
     }
   }

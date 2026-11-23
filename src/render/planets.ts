@@ -19,14 +19,41 @@ interface Look {
   atmo: [number, number, number] | null;   // color de la atmósfera
   atmoK: number;                       // intensidad / espesor de la atmósfera
   seed: number;
+  ocean: number;                       // fracción de la superficie cubierta por agua (0 = sin océanos)
+  oceanCol: RGB;
+  clouds: number;                      // cobertura de nubes (sólidos)
+  cloudCol: RGB;
+  glow: number;                        // emisión térmica propia (lava, gigantes muy calientes)
+  grs?: boolean;                       // la Gran Mancha Roja (Júpiter)
+  rings: { inner: number; outer: number; k: number; style: number; a: RGB; b: RGB } | null;   // en radios del planeta
 }
+type RGB = [number, number, number];
 
-const hex = (h: number): [number, number, number] => { const c = new THREE.Color(h); return [c.r, c.g, c.b]; };
+const hex = (h: number): RGB => { const c = new THREE.Color(h); return [c.r, c.g, c.b]; };
+const lerpHex = (a: number, b: number, t: number): RGB => { const c = new THREE.Color().lerpColors(new THREE.Color(a), new THREE.Color(b), t); return [c.r, c.g, c.b]; };
+/** Generador pseudoaleatorio chico (con la semilla del cuerpo): el mismo planeta se ve siempre igual. */
+function prng(seed: number) { let x = (Math.imul(seed + 1, 2654435761) >>> 0) || 1; return () => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x / 4294967296; }; }
+/** Color con tono, saturación y luminosidad desplazados al azar (en sRGB, como se elige un color a ojo). */
+function jit(h: number, r: () => number, dh = 0.03, ds = 0.12, dl = 0.1): RGB {
+  const c = new THREE.Color(h), hsl = { h: 0, s: 0, l: 0 };
+  c.getHSL(hsl, THREE.SRGBColorSpace);
+  c.setHSL((hsl.h + (r() - 0.5) * 2 * dh + 1) % 1, Math.min(1, Math.max(0, hsl.s * (1 + (r() - 0.5) * 2 * ds))), Math.min(0.95, Math.max(0.02, hsl.l * (1 + (r() - 0.5) * 2 * dl))), THREE.SRGBColorSpace);
+  return [c.r, c.g, c.b];
+}
+const RING_STYLE = { saturn: 0, uranus: 1, bright: 2, dark: 3 } as const;
 
 /** Aspecto de cada mundo según el escenario (composición, albedo, atmósfera). */
 function lookFor(b: BodyDef): Look {
   const seed = [...b.id].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) % 997, 7) / 97;
-  const base: Look = { kind: 0, c: [hex(0x6b625a), hex(0x8a7f74), hex(0x4a443f), hex(0xb8ada0)], craters: 1, caps: 2, bands: 0, contrast: 0, storms: 0, lineae: 0, south: 0, bump: 1, atmo: null, atmoK: 0, seed };
+  const base: Look = { kind: 0, c: [hex(0x6b625a), hex(0x8a7f74), hex(0x4a443f), hex(0xb8ada0)], craters: 1, caps: 2, bands: 0, contrast: 0, storms: 0, lineae: 0, south: 0, bump: 1, atmo: null, atmoK: 0, seed,
+    ocean: 0, oceanCol: [0, 0, 0], clouds: 0, cloudCol: [1, 1, 1], glow: 0, rings: null };
+  const rg = b.surface.rings;
+  if (rg) {
+    const st = RING_STYLE[rg.style ?? 'bright'];
+    const cols: [number, number][] = [[0x9c8668, 0xdcc8a4], [0x303036, 0x64646c], [0xb0a088, 0xe2d8c2], [0x4a443e, 0x7a7068]];
+    base.rings = { inner: rg.inner / b.radius, outer: rg.outer / b.radius, k: Math.min(1, rg.opticalDepth), style: st, a: hex(cols[st][0]), b: hex(cols[st][1]) };
+  }
+  if (b.look) return designedLook(b.look, base);
   switch (b.id) {
     case 'ascua':   // basalto muy oscuro con mares de lava antigua y cráteres de rayos claros
       return { ...base, c: [hex(0x2a2725), hex(0x403a35), hex(0x1a1817), hex(0x7a7068)], craters: 1.1, bump: 1.2 };
@@ -44,9 +71,89 @@ function lookFor(b: BodyDef): Look {
       return { ...base, kind: 2, c: [hex(0x9fc9d6), hex(0x7fb0c4), hex(0xcfe6ec), hex(0x5f8fa8)], bands: 11, contrast: 0.35, storms: 2, bump: 0, atmo: hex(0xa8e0f0), atmoK: 0.6 };
   }
   const gas = b.mass > 5e25, icy = b.surface.composition.some(s => s.includes('hielo'));
+  if (b.surface.composition.includes('CH₄')) return designedLook({ type: 'icegiant', seed: Math.round(seed * 1000) }, base);
   if (gas) return { ...base, kind: 2, c: [hex(0xd0bfa0), hex(0xa88a64), hex(0xe8dcc4), hex(0x8a6a4a)], bands: 13, contrast: 0.5, storms: 2, bump: 0, atmo: hex(0xeedcc0), atmoK: 0.9 };
   if (icy) return { ...base, kind: 1, c: [hex(0xdfe6ea), hex(0xc7d0d6), hex(0x9a8a7a), hex(0xffffff)], craters: 0.6, lineae: 0.6 };
   return base;
+}
+
+/**
+ * Aspecto por clase visual. Los planetas del Sol, según las imágenes conocidas de cada uno; los generados, por su clase
+ * (de la temperatura de equilibrio, la masa y el tipo), con colores y rasgos variados por la semilla del cuerpo.
+ */
+function designedLook(lk: { type: string; teq?: number; seed: number }, base: Look): Look {
+  const r = prng(lk.seed), seed = (lk.seed % 997) / 97;
+  const L: Look = { ...base, seed };
+  const teq = lk.teq ?? 250;
+  const pick = <T>(a: T[]): T => a[Math.floor(r() * a.length) % a.length];
+  switch (lk.type) {
+    // ── Sistema solar ──
+    case 'mercury':   // gris pardo, muy craterizado, rayos claros (MESSENGER)
+      return { ...L, c: [hex(0x7f786e), hex(0x9a9286), hex(0x575149), hex(0xcbc2b4)], craters: 1.25, bump: 1.15 };
+    case 'venus':     // capa de nubes de ácido sulfúrico: crema amarillenta casi sin rasgos, bandas tenues
+      return { ...L, kind: 2, c: [hex(0xe9dcb5), hex(0xd8c391), hex(0xf4ecd2), hex(0xc7ad7a)], bands: 5, contrast: 0.16, storms: 0, bump: 0, atmo: hex(0xf6e7c0), atmoK: 0.9 };
+    case 'earth':     // océanos azul profundo, continentes verdes y desiertos, nubes en remolinos y casquetes
+      return { ...L, c: [hex(0x3f5a2c), hex(0xb39566), hex(0x2c3b24), hex(0xeeeeee)], craters: 0, bump: 0.8, caps: 0.92, ocean: 0.71, oceanCol: hex(0x0b2547), clouds: 0.52, cloudCol: hex(0xf4f6f8), atmo: hex(0x6fa2ff), atmoK: 0.65 };
+    case 'oceanic': { // oceánico templado: vegetación verde, ocre o rojiza; casquetes según la temperatura
+        const veg = pick([0x3f5a2c, 0x4a5e2a, 0x5a4a2a, 0x2f4a3a, 0x5a3a3a]);
+        return { ...L, c: [jit(veg, r, 0.04, 0.2, 0.2), jit(0xb39566, r), jit(0x2c3b24, r), hex(0xeeeeee)], craters: 0, bump: 0.8,
+          caps: Math.min(1.5, Math.max(0.6, 0.92 + (teq - 255) / 120)), ocean: 0.35 + 0.55 * r(), oceanCol: jit(pick([0x0b2547, 0x0d3a4a, 0x10304e]), r),
+          clouds: 0.3 + 0.45 * r(), cloudCol: hex(0xf2f4f6), atmo: jit(0x6fa2ff, r, 0.04, 0.1, 0.1), atmoK: 0.55 + 0.25 * r() };
+    }
+    case 'mars':      // óxido: llanuras ocres, regiones oscuras, casquetes chicos y polvo en el aire
+      return { ...L, c: [hex(0xb0613a), hex(0xc9895a), hex(0x5c3424), hex(0xe0b48a)], craters: 0.55, caps: 0.92, bump: 1.05, atmo: hex(0xe0a07a), atmoK: 0.18 };
+    case 'rusty':     // desierto frío y oxidado, con casquetes y aire tenue
+      return { ...L, c: [jit(0xb0613a, r, 0.04), jit(0xc9895a, r), jit(0x5c3424, r), jit(0xe0b48a, r)], craters: 0.5 + 0.4 * r(), caps: 0.85 + 0.1 * r(), bump: 1.05, atmo: hex(0xe0a07a), atmoK: 0.1 + 0.15 * r() };
+    case 'cloudy': {  // nubes espesas como Venus: crema, ocre, gris, anaranjadas o verdosas (azufre)
+      const pal = pick([[0xe9dcb5, 0xd8c391], [0xd8c49a, 0xb89a62], [0xcac6be, 0xa8a29a], [0xe6c294, 0xc4905a], [0xd4d8b8, 0xaab088]]);
+      return { ...L, kind: 2, c: [jit(pal[0], r, 0.03, 0.2), jit(pal[1], r, 0.03), jit(pal[0], r, 0.02, 0.1, 0.06), jit(pal[1], r)], bands: 3 + Math.floor(5 * r()), contrast: 0.15 + 0.3 * r(), storms: 0, bump: 0, atmo: jit(pal[0], r), atmoK: 0.9 };
+    }
+    case 'jupiter':   // zonas crema, cinturones pardo anaranjados, festones azulados y la Gran Mancha Roja
+      return { ...L, kind: 2, c: [hex(0xd6c4a2), hex(0x94603e), hex(0xece2cc), hex(0xb04a2a)], bands: 22, contrast: 0.85, storms: 4, grs: true, bump: 0, atmo: hex(0xf2e2c4), atmoK: 0.5 };
+    case 'saturn':    // oro pálido con bandas finas de poco contraste; anillos A, B y C con la división de Cassini
+      return { ...L, kind: 2, c: [hex(0xd8c08a), hex(0xb89458), hex(0xe8d6a8), hex(0xa07a48)], bands: 26, contrast: 0.36, storms: 1, bump: 0, atmo: hex(0xf2e4bc), atmoK: 0.55 };
+    case 'uranus':    // cian pálido casi sin rasgos (metano), anillos angostos y oscuros
+      return { ...L, kind: 2, c: [hex(0x8cc4cc), hex(0x7db8c2), hex(0xa8dce2), hex(0x74aab6)], bands: 6, contrast: 0.07, storms: 0, bump: 0, atmo: hex(0xbdeef2), atmoK: 0.85 };
+    case 'neptune':   // azul intenso, bandas suaves, una mancha oscura y nubes altas blancas
+      return { ...L, kind: 2, c: [hex(0x3b62c8), hex(0x2d4ead), hex(0xb2c9f2), hex(0x182a6a)], bands: 9, contrast: 0.38, storms: 3, bump: 0, atmo: hex(0x6d8fff), atmoK: 0.7 };
+    // ── Generados ──
+    case 'lava':      // roca fundida: corteza negra con grietas incandescentes que brillan también de noche
+      return { ...L, c: [jit(0x2a2522, r), jit(0x3c322d, r), hex(0x141110), jit(0x6a5a50, r)], craters: 0.25, bump: 1.25, glow: Math.min(1.5, (teq - 900) / 600 + 0.5), atmo: r() < 0.4 ? hex(0xff9a5a) : null, atmoK: 0.25 };
+    case 'scorched':  // roca quemada sin aire: gris oscuro, a veces con tinte de azufre o hierro
+      return { ...L, c: [jit(pick([0x4f4842, 0x5a4a36, 0x4a3a34]), r), jit(0x6e645a, r), hex(0x2c2724), jit(0xa0968a, r)], craters: 0.9 + 0.4 * r(), bump: 1.2 };
+    case 'desert': {  // desierto: arenas ocres, rojizas o grises; con aire tenue la mitad de las veces
+      const sand = pick([0xc49a62, 0xb0704a, 0xa89882, 0xc8a878]);
+      const dark = jit(sand, r, 0.02, 0.1, 0.1).map(v => v * 0.55) as RGB;   // la misma arena, más oscura (sin manchas pardas)
+      return { ...L, c: [jit(sand, r), jit(sand, r, 0.02, 0.2, 0.2), dark, jit(0xe6cfa8, r)], craters: 0.3 + 0.5 * r(), bump: 1.1, atmo: r() < 0.5 ? jit(0xe8c49a, r) : null, atmoK: 0.25 };
+    }
+    case 'barren':    // roca sin aire, craterizada: gris, parda o rojiza
+      return { ...L, c: [jit(pick([0x6b625a, 0x7a6a58, 0x6a5a52, 0x5e5e60]), r), jit(0x8a7f74, r), jit(0x4a443f, r), jit(0xb8ada0, r)], craters: 0.8 + 0.5 * r(), bump: 1 + 0.3 * r() };
+    case 'frozen':    // roca helada: escarcha y hielo sucio, con fracturas
+      return { ...L, kind: 1, c: [jit(0xdcdde0, r, 0.05, 0.3), jit(0xb8b4b0, r), jit(pick([0x8a7a6a, 0x7a6a7a, 0x6a7a8a]), r), hex(0xffffff)], craters: 0.5 + 0.3 * r(), lineae: 0.3 * r(), bump: 0.8 };
+    case 'ice': {     // mundo helado: blanco, beige, azulado o rojizo (tolinas)
+      const tint = pick([0xdfe6ea, 0xe2d6c4, 0xcfe0ee, 0xd6b8a6]);
+      return { ...L, kind: 1, c: [jit(tint, r), jit(tint, r, 0.02, 0.2, 0.15), jit(pick([0x9a8a7a, 0x8a6a5a, 0x6a7a8a]), r), hex(0xffffff)], craters: 0.4 + 0.5 * r(), lineae: 0.2 + 0.7 * r(), bump: 0.8 };
+    }
+    case 'hotjupiter': // gigante caliente: nubes oscuras, muy poca luz reflejada, brillo térmico rojizo
+      return { ...L, kind: 2, c: [jit(0x3a2a2e, r), jit(0x5a3530, r), jit(0x7a4a3a, r), jit(0x221820, r)], bands: 6 + Math.floor(6 * r()), contrast: 0.3 + 0.2 * r(), storms: Math.floor(2 * r()), bump: 0,
+        atmo: jit(0x9a4a6a, r), atmoK: 0.6, glow: Math.min(1, (teq - 900) / 1200 + 0.3) };
+    case 'warmgiant': { // gigante templado: nubes de agua blanquecinas, bandas suaves gris azuladas
+      const w = pick([0xe6e6e0, 0xdadfe6, 0xe8e0d0]);
+      return { ...L, kind: 2, c: [jit(w, r), jit(0xb8b8b0, r, 0.06), jit(0xf8f8f4, r), jit(0x9a9a92, r)], bands: 8 + Math.floor(8 * r()), contrast: 0.15 + 0.2 * r(), storms: Math.floor(3 * r()), bump: 0, atmo: jit(0xe8eef6, r), atmoK: 0.6 };
+    }
+    case 'coldgiant': { // gigante frío: bandas de amoníaco con su paleta propia (crema y pardo, ocre, gris, rojizo, verdoso)
+      const pal = pick([[0xe8dbc0, 0xae7a4c, 0xf6efe2, 0xc05a3a], [0xe2cd9c, 0xc6a366, 0xefe1ba, 0xb08a52], [0xd8d2c8, 0x8a8278, 0xeeeae2, 0x7a5a4a], [0xe6c8a8, 0xb06a48, 0xf2e2cc, 0x8a3a2a], [0xd0d8c8, 0x9aa088, 0xe8ecdc, 0x6a7a5a]]);
+      return { ...L, kind: 2, c: [jit(pal[0], r), jit(pal[1], r), jit(pal[2], r), jit(pal[3], r)], bands: 10 + Math.floor(10 * r()), contrast: 0.35 + 0.45 * r(), storms: 1 + Math.floor(3.5 * r()), bump: 0, atmo: jit(pal[2], r), atmoK: 0.5 };
+    }
+    case 'hotneptune': // subneptuno caliente: bruma espesa y pálida, casi sin bandas
+      return { ...L, kind: 2, c: [jit(pick([0xc8c0b0, 0xb8c4cc, 0xd0c0a8]), r), jit(0xa8a498, r), jit(0xe2ded4, r), jit(0x8a8478, r)], bands: 4 + Math.floor(4 * r()), contrast: 0.08 + 0.1 * r(), storms: 0, bump: 0, atmo: jit(0xe0d8c8, r), atmoK: 0.9 };
+    case 'icegiant': { // gigante de hielo: metano, del cian pálido (como Urano) al azul intenso (como Neptuno)
+      const deep = r();
+      return { ...L, kind: 2, c: [lerpHex(0xa9dbe1, 0x3b62c8, deep), lerpHex(0x97cfd7, 0x2d4ead, deep), hex(0xd2e4f6), lerpHex(0x8cc2cc, 0x182a6a, deep)],
+        bands: 5 + Math.floor(6 * r()), contrast: 0.06 + 0.35 * deep * r(), storms: Math.floor(3 * deep * r() + 0.3), bump: 0, atmo: lerpHex(0xbdeef2, 0x6d8fff, deep), atmoK: 0.75 };
+    }
+  }
+  return L;
 }
 
 const NOISE = /* glsl */`
@@ -127,6 +234,32 @@ vec3 craters(vec3 p, float freq, float density, float rayK){
 }
 `;
 
+const RING_GLSL = /* glsl */`
+uniform float uRingIn, uRingOut, uRingK, uRingStyle;
+// opacidad del anillo a la distancia r (radios del planeta) del centro
+float ringDensity(float r){
+  if (r < uRingIn || r > uRingOut || uRingK <= 0.0) return 0.0;
+  float x = (r - uRingIn) / (uRingOut - uRingIn), d;
+  if (uRingStyle < 0.5) {
+    // Saturno: anillo C tenue (1,24–1,53), B denso (1,53–1,95), división de Cassini, A (2,03–2,27) con la división de Encke
+    if (r < 1.525) d = 0.1 + 0.06 * sin(r * 310.0) + 0.04 * sin(r * 97.0);
+    else if (r < 1.95) d = 0.78 + 0.12 * sin(r * 170.0) + 0.06 * sin(r * 53.0) + 0.1 * smoothstep(1.6, 1.75, r);
+    else if (r < 2.025) d = 0.04 + 0.03 * smoothstep(1.99, 2.02, r);
+    else d = (abs(r - 2.214) < 0.0035 ? 0.04 : 0.5 + 0.07 * sin(r * 230.0)) * smoothstep(2.27, 2.25, r);
+  } else if (uRingStyle < 1.5) {
+    // Urano: anillos angostos y oscuros; el ε, el exterior, más ancho y denso
+    float k = abs(fract(x * 8.0 + 0.25) - 0.5);
+    d = (1.0 - smoothstep(0.03, 0.06, k)) * 0.55 * step(x, 0.86) + (1.0 - smoothstep(0.02, 0.035, abs(x - 0.93))) * 0.95;
+  } else {
+    // generados: bandas y huecos según la semilla, bordes suaves
+    d = 0.55 + 0.25 * sin(x * 37.0 + uSeed * 5.0) + 0.35 * snoise(vec3(x * 14.0, uSeed, 0.5)) + 0.15 * snoise(vec3(x * 60.0, uSeed, 2.5));
+    d *= smoothstep(0.0, 0.07, x) * smoothstep(1.0, 0.92, x);
+    if (uRingStyle > 2.5) d *= 0.45;
+  }
+  return clamp(d, 0.0, 1.0) * uRingK;
+}
+`;
+
 const VERT = /* glsl */`
 #include <common>
 #include <logdepthbuf_pars_vertex>
@@ -153,11 +286,13 @@ void main(){
 const FRAG = /* glsl */`
 #include <common>
 uniform int uKind; uniform vec3 uC0, uC1, uC2, uC3;
-uniform float uCraters, uCaps, uBands, uContrast, uStorms, uLineae, uSouth, uBump, uSeed, uTime;
+uniform float uCraters, uCaps, uBands, uContrast, uStorms, uLineae, uSouth, uBump, uSeed, uTime, uGrs;
 uniform vec3 uSun; uniform vec3 uSunCol; uniform vec3 uFillDir; uniform vec3 uFillCol;
 uniform vec3 uAtmo; uniform float uAtmoK;
+uniform float uOcean, uClouds, uGlow; uniform vec3 uOceanCol, uCloudCol, uSunObj;
 varying vec3 vObj; varying vec3 vNw; varying vec3 vPw; varying float vScale;
 ${NOISE}
+${RING_GLSL}
 // normal perturbada por la derivada en pantalla de la altura (relieve sin mapa de normales)
 vec3 bumpNormal(vec3 n, float h, float k){
   vec3 dpx = dFdx(vPw), dpy = dFdy(vPw);
@@ -172,7 +307,7 @@ void main(){
   vec3 sp = p + vec3(uSeed, uSeed * 1.7, uSeed * 0.3);
   // rendimiento: el lado nocturno sin luz de relleno se ve negro; no hace falta calcular su superficie (más allá de
   // la franja de crepúsculo, que termina en −0,14). Es la mitad del disco en fase 90° y el shader es el más caro.
-  if (dot(normalize(vNw), normalize(uSun)) < -0.2 && uFillCol.r + uFillCol.g + uFillCol.b < 1e-4) {
+  if (dot(normalize(vNw), normalize(uSun)) < -0.2 && uFillCol.r + uFillCol.g + uFillCol.b < 1e-4 && uGlow <= 0.0) {
     gl_FragColor = vec4(uC0 * 0.006, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -180,13 +315,16 @@ void main(){
   }
   float lat = asin(clamp(p.y, -1.0, 1.0));
   vec3 col; float h = 0.0; float zone = 0.5;
+  float water = 0.0, cloud = 0.0; vec3 emit = vec3(0.0);
   if (uKind == 2) {
     // gaseoso: bandas zonales deformadas por turbulencia; los vientos arrastran cada latitud a distinta velocidad
     float lon = atan(p.z, p.x) + uTime * (0.6 * sin(lat * 6.0) + 0.25 * sin(lat * 13.0));
     vec3 q = vec3(cos(lat) * cos(lon), sin(lat), cos(lat) * sin(lon));
     float w = fbm(q * vec3(1.8, 9.0, 1.8) + uSeed, 5);
     float bl = lat + w * 0.035;                                        // la turbulencia ondula los bordes de las bandas
-    float band = 0.6 * sin(bl * uBands + uSeed) + 0.4 * snoise(vec3(bl * uBands * 0.55, uSeed, 0.0));
+    // bandas de ancho irregular (no una sinusoide pareja) y la zona ecuatorial clara
+    float band = 0.45 * sin(bl * uBands + uSeed) + 0.65 * snoise(vec3(bl * uBands * 0.42, uSeed, 0.0)) + 0.25 * snoise(vec3(bl * uBands * 1.3, uSeed, 3.0));
+    band += 0.5 * exp(-bl * bl / 0.012) - 0.15;
     float fine = fbm(q * vec3(5.0, 34.0, 5.0) + vec3(w * 0.8, 0.0, w * 0.8), 5);   // vetas estiradas en longitud
     float t = 0.5 + 0.5 * band; zone = t;
     col = mix(uC0, uC1, smoothstep(0.25, 0.75, t) * uContrast + (1.0 - uContrast) * 0.5);
@@ -196,9 +334,10 @@ void main(){
     for (int k = 0; k < 4; k++) {
       if (float(k) >= uStorms) break;
       float sl = (hash3(vec3(float(k), uSeed, 2.0)).x - 0.5) * 1.6, slon = hash3(vec3(float(k), uSeed, 5.0)).y * 6.2832;
+      if (k == 0 && uGrs > 0.0) { sl = -0.39; slon = 0.6; }   // la Gran Mancha Roja: 22° S
       vec2 d = vec2(atan(sin(lon - slon), cos(lon - slon)) * cos(lat) * 0.55, lat - sl);
       float r = length(d * vec2(1.0, 1.7));
-      float sz = 0.06 + 0.06 * hash3(vec3(float(k), uSeed, 9.0)).z;
+      float sz = k == 0 && uGrs > 0.0 ? 0.13 : 0.06 + 0.06 * hash3(vec3(float(k), uSeed, 9.0)).z;
       if (r > sz + 0.02) continue;   // rendimiento: lejos del óvalo el remolino no cambia nada (|remolino| × 0,015 < 0,014)
       float swirl = fbm(vec3(d * 30.0, float(k)) + vec3(atan(d.y, d.x) * 2.0 + r * 40.0, 0.0, 0.0), 3);
       float m = smoothstep(sz, sz * 0.5, r + swirl * 0.015);
@@ -214,6 +353,7 @@ void main(){
     // polos más oscuros y con una capucha de neblina gris azulada
     col *= mix(1.0, 0.72, smoothstep(0.75, 1.0, abs(p.y)));
     col = mix(col, mix(uC1, vec3(0.55, 0.62, 0.72), 0.5), smoothstep(0.8, 0.97, abs(p.y)) * 0.35);
+    if (uGlow > 0.0) emit = uGlow * vec3(0.55, 0.13, 0.04) * (0.35 + 0.65 * (1.0 - zone)) * 0.5;
   } else {
     // sólidos: regiones claras y oscuras de gran escala, relieve fractal y cráteres en tres escalas (altura en radios)
     float big = fbm(sp * 1.6, 4);
@@ -269,11 +409,48 @@ void main(){
     col *= mix(vec3(1.0), vec3(0.95, 0.985, 1.05), smoothstep(0.15, 0.7, snoise(sp * 3.0 + 5.0) * 0.5) * 0.8);
     col = mix(col, uC3 * 1.08, clamp(rays, 0.0, 1.0) * 0.45);
     col *= 1.0 + fineCol;
+    if (uOcean > 0.0) {
+      // continentes del ruido de gran escala; el nivel del mar deja cubierta la fracción pedida
+      float elev = big * 0.9 + rel * 0.6 + fbm(sp * 9.0, 3) * 0.12;
+      float lvl = (uOcean - 0.5) * 0.75;
+      water = 1.0 - smoothstep(lvl - 0.006, lvl + 0.012, elev);
+      float alt = clamp((elev - lvl) / 0.55, 0.0, 1.0);
+      // cinturones desérticos subtropicales (≈ 25°) y algo de azar
+      float arid = smoothstep(0.32, 0.05, abs(abs(lat) - 0.45)) * smoothstep(-0.15, 0.3, fbm(sp * 3.0 + 9.0, 4));
+      vec3 land = mix(uC0, uC1, clamp(arid + alt * 0.25, 0.0, 1.0));
+      land = mix(land, uC2, smoothstep(0.35, 0.7, alt) * 0.55);
+      land = mix(land, uC3, smoothstep(0.78, 0.95, alt) * 0.8);
+      land *= 0.88 + 0.24 * fbm(sp * 28.0, 3);
+      // plataforma continental más clara, fondo más oscuro
+      vec3 sea = uOceanCol * (0.7 + 0.7 * smoothstep(lvl - 0.1, lvl, elev));
+      col = mix(land, sea, water);
+      h *= 1.0 - water;
+    }
+    if (uGlow > 0.0) {
+      // lava: una red de grietas incandescentes y lagos en las regiones bajas (emiten también de noche)
+      float crack = ridged(sp * 5.0, 5);
+      float hot = smoothstep(0.62, 0.86, crack) * 0.9 + (1.0 - smoothstep(-0.45, -0.15, big)) * 0.8;
+      emit = uGlow * vec3(1.0, 0.33, 0.07) * clamp(hot, 0.0, 1.0) * (0.75 + 0.25 * fbm(sp * 40.0, 2));
+      col *= 1.0 - 0.6 * clamp(hot, 0.0, 1.0);
+    }
     // casquetes polares (sólo en los mundos que los tienen: el ruido del borde no se calcula en los demás)
     if (uCaps < 1.5) {
       float capEdge = uCaps + 0.04 * fbm(sp * 9.0, 4);
       float cap = smoothstep(capEdge, capEdge + 0.03, abs(p.y));
       col = mix(col, vec3(0.86, 0.87, 0.88), cap * 0.8);
+      water *= 1.0 - cap;
+    }
+    if (uClouds > 0.0) {
+      // nubes: remolinos deformados por el viento, más en el ecuador y en las latitudes medias (frentes), menos en
+      // los subtrópicos; tapan el relieve y el brillo del mar
+      vec3 cp = vec3(p.x, p.y * 1.7, p.z) * 2.6 + vec3(uSeed * 2.0, 0.0, uTime * 0.3);
+      vec3 wv = vec3(fbm(cp * 0.8, 3), fbm(cp * 0.8 + 5.2, 3), fbm(cp * 0.8 + 9.7, 3));
+      float cn = fbm(cp + wv * 1.6, 6) + 0.18 * cos(lat * 6.0) - 0.08 * smoothstep(0.2, 0.0, abs(abs(lat) - 0.45));
+      // bordes deshilachados y espesor variable: velos finos además de las masas densas
+      float wisp = fbm(cp * 4.0 + wv * 3.0, 4);
+      cloud = smoothstep(0.36 - uClouds * 0.5, 0.75 - uClouds * 0.5, cn + wisp * 0.25) * (0.55 + 0.45 * smoothstep(-0.2, 0.4, wisp));
+      col = mix(col, uCloudCol, cloud * 0.9);
+      h *= 1.0 - cloud;
     }
   }
   vec3 ng = normalize(vNw), n = ng;
@@ -300,6 +477,13 @@ void main(){
     // (≈ √(2h) rad). Antes cada microcráter del lado nocturno brillaba: una franja de puntos sueltos junto a la sombra.
     float horizon = smoothstep(-0.035, 0.03, dot(ng, L) + max(h, 0.0) * 8.0);
     diff *= horizon; extra *= horizon;
+    if (water > 0.0) {
+      // el mar: reflejo especular del sol (un punto nítido y un halo por el oleaje), tapado por las nubes
+      vec3 H = normalize(L + V);
+      float sp1 = pow(max(0.0, dot(ng, H)), 220.0) * 2.5 + pow(max(0.0, dot(ng, H)), 24.0) * 0.12;
+      extra += uSunCol * sp1 * water * (1.0 - cloud) * step(0.0, dot(ng, L));
+      diff = mix(diff, max(0.0, dot(ng, L)) * 0.75, water);   // el agua es lambertiana, sin la oleada de oposición
+    }
   }
   vec3 light = uSunCol * diff;
   if (uAtmoK > 0.0) {
@@ -308,8 +492,13 @@ void main(){
     light *= mix(vec3(1.0), vec3(1.0, 0.72, 0.5), (1.0 - smoothstep(0.0, 0.25, s)) * min(1.0, uAtmoK) * 0.6);
     light += uSunCol * uAtmo * smoothstep(-0.14, 0.0, s) * (1.0 - smoothstep(0.0, 0.2, s)) * uAtmoK * 0.035;
   }
+  if (uRingK > 0.0) {
+    // sombra de los anillos: el rayo hacia el sol cruza el plano del anillo (y = 0 del cuerpo)
+    vec3 Lo = normalize(uSunObj);
+    if (abs(Lo.y) > 1e-4) { float tt = -p.y / Lo.y; if (tt > 0.0) { vec3 q = p + tt * Lo; light *= 1.0 - ringDensity(length(q.xz)) * 0.9; extra *= 1.0 - ringDensity(length(q.xz)); } }
+  }
   light += uFillCol * max(0.0, dot(ng, normalize(uFillDir))) + vec3(0.006);
-  gl_FragColor = vec4(col * light + extra, 1.0);
+  gl_FragColor = vec4(col * light + extra + emit, 1.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`;
@@ -333,6 +522,43 @@ void main(){
   vec3 c = mix(uColor, uColor * vec3(1.15, 0.62, 0.38), (1.0 - smoothstep(-0.1, 0.35, s)) * lit);
   a = clamp(a * (lit + fwd), 0.0, 1.0);
   gl_FragColor = vec4(c * a, a);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`;
+
+const RING_VERT = /* glsl */`
+#include <common>
+#include <logdepthbuf_pars_vertex>
+varying vec3 vPos;
+void main(){
+  vPos = position;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  #include <logdepthbuf_vertex>
+}`;
+const RING_FRAG = /* glsl */`
+#include <common>
+#include <logdepthbuf_pars_fragment>
+uniform vec3 uSunObj, uCamObj, uSunCol, uColA, uColB; uniform float uSeed;
+varying vec3 vPos;
+${NOISE}
+${RING_GLSL}
+void main(){
+  #include <logdepthbuf_fragment>
+  float r = length(vPos.xz);
+  float dens = ringDensity(r);
+  if (dens < 0.004) discard;
+  vec3 Lo = normalize(uSunObj), Vo = normalize(uCamObj - vPos);
+  // sombra del planeta sobre el anillo (cilindro de radio 1 detrás del planeta, con penumbra)
+  float along = dot(vPos, Lo), sh = 1.0;
+  if (along < 0.0) sh = smoothstep(0.97, 1.03, length(vPos - along * Lo));
+  // cara iluminada: la luz rasante la oscurece; vista desde el otro lado, sólo la luz que atraviesa las partículas
+  bool lit = (Lo.y > 0.0) == (Vo.y > 0.0);
+  float mu0 = abs(Lo.y);
+  float lum = lit ? 0.25 + 0.75 * sqrt(mu0) : 0.9 * (1.0 - dens) * dens * 2.0 + 0.05;
+  vec3 col = mix(uColA, uColB, smoothstep(0.2, 0.85, dens)) * (0.92 + 0.16 * snoise(vec3(r * 80.0, uSeed, 1.0)));
+  // dispersión hacia adelante a contraluz (los anillos tenues se encienden)
+  lum += pow(max(0.0, dot(-Vo, Lo)), 6.0) * (1.0 - dens) * 0.8;
+  gl_FragColor = vec4(col * uSunCol * lum * sh, dens);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`;
@@ -365,6 +591,9 @@ export function buildPlanet(b: BodyDef): PlanetVisual {
     uLineae: { value: L.lineae }, uSouth: { value: L.south }, uBump: { value: L.bump }, uSeed: { value: L.seed }, uTime: { value: 0 },
     uSun: { value: new THREE.Vector3(1, 0, 0) }, uSunCol: { value: new THREE.Color(1, 1, 1) }, uFillDir: { value: new THREE.Vector3(0, 1, 0) }, uFillCol: { value: new THREE.Color(0, 0, 0) },
     uAtmo: { value: new THREE.Vector3(...(L.atmo ?? [0, 0, 0])) }, uAtmoK: { value: L.atmo ? L.atmoK : 0 },
+    uOcean: { value: L.ocean }, uOceanCol: { value: new THREE.Vector3(...L.oceanCol) }, uClouds: { value: L.clouds }, uCloudCol: { value: new THREE.Vector3(...L.cloudCol) },
+    uGrs: { value: L.grs ? 1 : 0 }, uGlow: { value: L.glow }, uSunObj: { value: new THREE.Vector3(1, 0, 0) },
+    uRingIn: { value: L.rings?.inner ?? 0 }, uRingOut: { value: L.rings?.outer ?? 0 }, uRingK: { value: L.rings?.k ?? 0 }, uRingStyle: { value: L.rings?.style ?? 0 },
   };
   const mat = new THREE.ShaderMaterial({ uniforms, vertexShader: VERT, fragmentShader: FRAG });
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(1, 160, 80), mat);
@@ -375,14 +604,33 @@ export function buildPlanet(b: BodyDef): PlanetVisual {
     const atmo = new THREE.Mesh(new THREE.SphereGeometry(L.kind === 2 ? 1.025 : 1.012, 96, 48), am);
     mesh.add(atmo);
   }
+  let ringU: Record<string, { value: unknown }> | null = null;
+  if (L.rings) {
+    const R = L.rings;
+    ringU = {
+      uSunObj: uniforms.uSunObj, uCamObj: { value: new THREE.Vector3(0, 5, 0) }, uSunCol: uniforms.uSunCol, uSeed: uniforms.uSeed,
+      uColA: { value: new THREE.Vector3(...R.a) }, uColB: { value: new THREE.Vector3(...R.b) },
+      uRingIn: uniforms.uRingIn, uRingOut: uniforms.uRingOut, uRingK: uniforms.uRingK, uRingStyle: uniforms.uRingStyle,
+    };
+    const g = new THREE.RingGeometry(R.inner, R.outer, 256, 4);
+    g.rotateX(-Math.PI / 2);   // en el plano ecuatorial (y = 0 del cuerpo)
+    const rm = new THREE.Mesh(g, new THREE.ShaderMaterial({ uniforms: ringU, vertexShader: RING_VERT, fragmentShader: RING_FRAG, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
+    rm.renderOrder = 2;
+    const cam = ringU.uCamObj.value as THREE.Vector3;
+    rm.onBeforeRender = (_r, _s, camera) => { cam.copy(camera.position); rm.worldToLocal(cam); };
+    mesh.add(rm);
+  }
   const rotP = b.surface.rotationPeriod;
+  const qInv = new THREE.Quaternion();
   return {
     mesh,
     update(sunDir, sunCol, t, fillDir, fillCol) {
       uniforms.uSun.value.copy(sunDir);
       uniforms.uSunCol.value.copy(sunCol);
+      // el sol en el marco del cuerpo (sombras de los anillos); la orientación ya está puesta en este cuadro
+      uniforms.uSunObj.value.copy(sunDir).applyQuaternion(qInv.copy(mesh.quaternion).invert());
       // los gaseosos: los vientos zonales deforman las bandas despacio (tiempo de simulación comprimido)
-      uniforms.uTime.value = L.kind === 2 && rotP ? ((t / rotP) % 1000) * 0.02 : 0;
+      uniforms.uTime.value = (L.kind === 2 || L.clouds > 0) && rotP ? ((t / rotP) % 1000) * 0.02 : 0;
       if (fillDir && fillCol) { uniforms.uFillDir.value.copy(fillDir); uniforms.uFillCol.value.copy(fillCol); }
       if (atmoU) atmoU.uSun.value.copy(sunDir);
     },

@@ -409,7 +409,55 @@ La superficie se calcula por píxel en la GPU con ruido 3D sobre la esfera: tien
 * **Luz y orientación:**
   * cada cuerpo se ilumina desde *su* dirección a la estrella, con la irradiancia a su distancia;
   * las lunas reciben además la luz reflejada por su planeta;
-  * el polo es perpendicular al plano orbital; los que rotan giran con su período y los acoplados por marea muestran siempre la misma cara a su padre.
+  * el polo es perpendicular al plano orbital, inclinado por la oblicuidad de cada cuerpo (Ceniza 18°, la Tierra 23,4°, Urano 98°: rueda de costado); los que rotan giran con su período y los acoplados por marea muestran siempre la misma cara a su padre.
+
+**Sistema solar.** Cada planeta del Sol tiene su aspecto según las imágenes conocidas, con su período de rotación y su oblicuidad reales:
+
+| Planeta | Aspecto |
+|---|---|
+| Mercurio | gris pardo, muy craterizado, con rayos claros |
+| Venus | capa de nubes crema amarillenta casi sin rasgos; rota al revés (177°) |
+| Tierra | océanos con reflejo especular del sol, continentes verdes con desiertos subtropicales y nieve en las alturas, nubes en remolinos, casquetes y atmósfera azul |
+| Marte | óxido, regiones oscuras, casquetes chicos y polvo en el aire |
+| Júpiter | zonas crema y cinturones pardos de ancho irregular, festones y la Gran Mancha Roja a 22° S |
+| Saturno | oro pálido con bandas finas; anillos C, B y A con la división de Cassini y la de Encke |
+| Urano | cian pálido casi sin rasgos; anillos angostos y oscuros (el ε, el más denso) |
+| Neptuno | azul intenso, una mancha oscura y nubes altas blancas |
+
+**Anillos.** Son una malla aparte en el plano ecuatorial, con su perfil de opacidad. Llevan la sombra del planeta, que tapa el anillo detrás de él, y proyectan la suya sobre el planeta. Vistos desde el lado no iluminado, sólo pasa la luz que atraviesa las partículas, y a contraluz brillan por dispersión hacia adelante.
+
+**Planetas de los demás sistemas: aspecto por semilla.** Al generar un sistema (`universe/procedural.ts`), cada planeta recibe:
+* una **clase visual**, que se decide por su tipo, su temperatura de equilibrio T = 278,6 K·L^¼·a^−½·(1−A)^¼ y su masa;
+* una **semilla propia**;
+* una **oblicuidad**: la mayoría hasta 35°, algunos hasta de costado.
+
+La secuencia aleatoria es aparte de la de órbitas y masas, para que los sistemas ya generados (y las partidas guardadas) no cambien. El mismo sistema se ve siempre igual, y dos sistemas no se ven iguales: la semilla mueve la paleta en tono, saturación y luminosidad, el contraste, la cantidad de bandas y tormentas, la fracción de océano y la de nubes.
+
+| Tipo | T | Clases |
+|---|---|---|
+| Rocoso | > 1000 K | **lava**: corteza negra con grietas y lagos incandescentes que brillan también de noche |
+| Rocoso | 600–1000 K | **nublado** (como Venus: crema, ocre, gris, anaranjado o verdoso) o **quemado** |
+| Rocoso | 330–600 K | nublado o **desierto** (arenas ocres, rojizas o grises, con aire tenue a veces) |
+| Rocoso | 200–330 K | **oceánico** (vegetación verde, ocre o rojiza; casquetes según la temperatura; nubes), **oxidado** como Marte o **árido** craterizado |
+| Rocoso | < 200 K | **congelado** (escarcha y hielo sucio con fracturas) o árido |
+| Helado | — | blanco, beige, azulado o rojizo (tolinas), con fracturas |
+| Gigante | > 900 K | **caliente**: nubes oscuras y brillo térmico rojizo |
+| Gigante | 350–900 K | **templado**: nubes de agua blanquecinas |
+| Gigante | < 350 K | **frío**: bandas de amoníaco con una de cinco paletas; bajo 300 K, 40 % con anillos (claros u oscuros) |
+| Subneptuno | > 500 K | bruma pálida |
+| Subneptuno | ≤ 500 K | **gigante de hielo**, del cian de Urano al azul de Neptuno; 25 % con anillos oscuros |
+
+### 10.2e Estrellas (`stars.ts`)
+
+La superficie de cada estrella se calcula por píxel según su tipo espectral, con la semilla de la estrella (nivel de actividad, patrón de manchas, período de rotación):
+* **Color:** el de cuerpo negro de su temperatura, con la saturación de las fotografías con filtro. El Sol es amarillo, las enanas K y M van del anaranjado al naranja intenso, y las A, B y O, del blanco al azulado.
+* **Oscurecimiento del limbo:** más fuerte en las frías y en el azul (el borde se ve más rojo), débil en las calientes, casi nulo en las enanas blancas.
+* **Granulación:** células de convección claras con canales oscuros, sólo en las de envoltura convectiva (más frías que ≈ 7000 K). Aparece cuando cada célula ocupa varios píxeles, de cerca. Las gigantes tienen pocas células enormes.
+* **Manchas:** umbra y penumbra en grupos, en los cinturones de actividad de los dos hemisferios, con fáculas claras hacia el limbo y rotación diferencial (25 d en el ecuador del Sol). Pocas en el Sol, más en las K, y muchas y grandes en las enanas rojas, también cerca de los polos. Ninguna en las calientes.
+* **Enanas marrones:** bandas de nubes y brillo rojo oscuro.
+* **Halo:** de lejos la estrella es un punto con resplandor. Cuando el disco se ve grande, el resplandor aditivo se atenúa para no tapar el detalle.
+
+**Verificación visual:** `dev/looks.html`, con `npm run dev`, muestra lado a lado el sistema solar, los planetas generados de las estrellas más cercanas, estrellas de cada tipo y los sistemas cercanos completos. Es una herramienta de desarrollo, no forma parte del juego.
 
 ### 10.2c Rendimiento del render
 

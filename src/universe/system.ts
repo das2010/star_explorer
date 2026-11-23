@@ -20,7 +20,7 @@ export interface Surface {
   atmosphere?: { pressure: number; species: string[]; scaleHeight: number };
   plume?: { species: string[]; columnDensity: number; height: number; rate: number }; // kg/s
   magnetic?: { dipole: number; induced?: number }; // T·m³ ; respuesta inducida (océano) 0–1
-  rings?: { inner: number; outer: number; opticalDepth: number };
+  rings?: { inner: number; outer: number; opticalDepth: number; style?: 'saturn' | 'uranus' | 'bright' | 'dark' };   // radios en m
   rotationPeriod?: number;
   obliquity?: number;
   tidallyLocked?: boolean;
@@ -50,6 +50,9 @@ export interface BodyDef {
   lum?: number;             // estrellas (W)
   spectral?: string;
   flare?: { rate: number; meanEnergy: number; seedOffset: number }; // fulguraciones/día
+  /** Aspecto para el render: clase visual (p. ej. 'earth', 'lava', 'coldgiant'), temperatura de equilibrio (K) y semilla
+   *  propia del cuerpo. Sin él, el render usa el aspecto del escenario o uno genérico por composición. */
+  look?: { type: string; teq?: number; seed: number };
 }
 
 export interface SystemDef {

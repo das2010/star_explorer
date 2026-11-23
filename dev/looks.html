@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Aspectos de planetas y estrellas</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #000; color: #cfd8e3; font: 12px/1.3 system-ui, sans-serif; overflow: hidden; }
+    canvas { display: block; }
+    #bar { position: fixed; top: 6px; left: 8px; right: 8px; display: flex; gap: 8px; align-items: center; z-index: 2; }
+    #bar a { color: #8fc3ff; text-decoration: none; }
+    .lbl { position: fixed; transform: translate(-50%, 0); text-align: center; pointer-events: none; text-shadow: 0 0 3px #000; white-space: nowrap; }
+    .lbl small { color: #8a98a8; }
+  </style>
+</head>
+<body>
+  <div id="bar">Herramienta de desarrollo · <a href="?set=sol">Sistema solar</a> · <a href="?set=gen">Planetas generados</a> · <a href="?set=stars">Estrellas por tipo</a> · <a href="?set=near">Sistemas cercanos</a> · arrastrá para girar la luz</div>
+  <script type="module" src="./looks.ts"></script>
+</body>
+</html>

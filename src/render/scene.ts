@@ -17,6 +17,8 @@ import { ShipEffects } from './effects.ts';
 import { buildShipExterior, GLASS_LAYER } from './exterior.ts';
 import { buildStationModel } from './station.ts';
 import { buildPlanet, shineColor } from './planets.ts';
+import { buildStar } from './stars.ts';
+import type { StarVisual } from './stars.ts';
 import type { PlanetVisual } from './planets.ts';
 import type { StationModel } from './station.ts';
 import type { ShipExterior } from './exterior.ts';
@@ -48,6 +50,7 @@ export class CockpitScene {
   private sunLight = new THREE.DirectionalLight(0xffffff, 2.2);
   private ambient = new THREE.AmbientLight(0x223040, 0.18);
   private starGlow: THREE.Sprite;
+  private starVis = new Map<string, StarVisual>();
   private plume: THREE.Mesh | null = null;
   private sky: THREE.Mesh;
   private fx = new ShipEffects();
@@ -318,7 +321,9 @@ export class CockpitScene {
     if (b.kind === 'station') { this.station = buildStationModel(); o = this.station.group; o.up.set(0, 0, 1); if (this.envRT) this.station.setEnv(this.envRT.texture, 1); }
     else if (b.kind === 'probe') o = buildProbe();
     else if (b.kind === 'star') {
-      o = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 32), new THREE.MeshBasicMaterial({ color: new THREE.Color(...blackbodyRGB(b.teff ?? 5000)) }));
+      const sv = buildStar(b);
+      this.starVis.set(b.id, sv);
+      o = sv.mesh;
     } else {
       const pv = buildPlanet(b);
       this.planetVis.set(b.id, pv);
@@ -466,8 +471,11 @@ export class CockpitScene {
         // orientación: polo (+Y) perpendicular al plano orbital, meridiano 0 (+X) hacia el padre en los acoplados por
         // marea; los que rotan giran con su período (las bandas de los gaseosos se ven pasar)
         const pp = sys.posOf(b.parent, ret.tEmit); const dirP = norm(sub(pp, ret.r));
+        // polo: perpendicular al plano orbital, inclinado por la oblicuidad (fija en el espacio: las estaciones)
         const Y = new THREE.Vector3(0, 0, 1);
-        const X = new THREE.Vector3(dirP.x, dirP.y, 0); if (X.lengthSq() < 1e-8) X.set(1, 0, 0); X.normalize();
+        const obl = b.surface.obliquity ?? 0;
+        if (obl) Y.applyAxisAngle(new THREE.Vector3(1, 0, 0), obl);
+        const X = new THREE.Vector3(dirP.x, dirP.y, dirP.z); X.addScaledVector(Y, -X.dot(Y)); if (X.lengthSq() < 1e-8) X.set(1, 0, 0).addScaledVector(Y, -Y.x); X.normalize();
         const rp = b.surface.rotationPeriod;
         if (rp && !b.surface.tidallyLocked) X.applyAxisAngle(Y, ((t / rp) % 1) * Math.PI * 2);
         const Zb = new THREE.Vector3().crossVectors(X, Y);
@@ -504,6 +512,11 @@ export class CockpitScene {
         (this.plume.material as THREE.MeshBasicMaterial).opacity = Math.max(0, (Math.cos(Math.PI - phase) - 0.3)) * 0.5;
       }
       if (b.kind === 'star') {
+        this.starVis.get(b.id)?.update(t);
+        // de cerca el disco tiene detalle (limbo, granulación, manchas): el resplandor aditivo se atenúa para no taparlo
+        const glowK = Math.max(0.12, Math.min(1, 14 / Math.max(1, angPx)));
+        (this.starGlow.material as THREE.SpriteMaterial).opacity = glowK;
+        (this.sunHalo.material as THREE.SpriteMaterial).opacity = 0.25 * Math.max(0.3, glowK);
         this.starGlow.visible = true;
         this.starGlow.position.copy(o.position);
         const gl = o.scale.x * 9 + (d * k) * 0.02;

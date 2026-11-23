@@ -81,3 +81,16 @@ test('Viaje automático a una estrella generada: sale de la marea, carga, salta 
   assert.ok(phases.has('escape') && phases.has('transito'), `fases: ${[...phases].join(', ')}`);
   assert.ok(sim.log.some(l => l.text.includes('llegamos a')), 'anuncia la llegada');
 });
+
+test('Aspecto: cada planeta generado tiene clase visual, temperatura y semilla deterministas; los del Sol, su aspecto y sus anillos', () => {
+  const a = systemFromCatalog(nearGenerated), b = systemFromCatalog(nearGenerated);
+  for (const [x, y] of a.bodies.slice(1).map((p, i) => [p, b.bodies[i + 1]] as const)) {
+    assert.ok(x.look && x.look.teq! > 0, `${x.id} sin aspecto`);
+    assert.deepEqual(x.look, y.look);
+  }
+  const sol = systemFromCatalog(catalog.stars.find(s => s.id === 'sol')!);
+  assert.deepEqual(sol.bodies.slice(1).map(p => p.look!.type), ['mercury', 'venus', 'earth', 'mars', 'jupiter', 'saturn', 'uranus', 'neptune']);
+  assert.ok(sol.bodies.find(p => p.name === 'Saturno')!.surface.rings && sol.bodies.find(p => p.name === 'Urano')!.surface.rings);
+  const earth = sol.bodies.find(p => p.name === 'Tierra')!;
+  assert.ok(Math.abs(earth.look!.teq! - 255) < 3, `Tierra: ${earth.look!.teq} K`);
+});
