@@ -421,6 +421,26 @@ La estación se construye en su propio marco: +Z es el eje del puerto, hacia el 
 
 La superficie se calcula por píxel en la GPU con ruido 3D sobre la esfera: tiene detalle a cualquier distancia (también con el telescopio) y no usa texturas ni CPU.
 
+**La Tierra es la excepción: usa mapas reales** (`public/textures/`, de dominio público de la NASA, tomados del paquete `three-globe@2.31.0`):
+* **Superficie:** Blue Marble Next Generation, 4096 × 2048, sin nubes.
+* **Luces nocturnas:** `earth-lights.jpg`, en escala de grises. Se derivó del mapa nocturno Black Marble restando la base azulada (rojo − 0,55 × azul).
+* **Máscara de agua:** gobierna el reflejo del sol en el mar.
+* **Nubes:** `earth-clouds.jpg`, en escala de grises. Se derivó del canal alfa del mapa de nubes del mismo paquete; se recorta abajo, porque trae un velo tenue en casi todo el globo.
+* **Elevación:** `earth-topology.png`, de 0 a ≈ 8,8 km en tierra.
+
+Cómo se usan:
+* El mapa se proyecta en equirectangular sobre el marco del cuerpo: +Y es el polo, +X el meridiano 0, y el este va hacia −Z, el sentido en que gira.
+* Las derivadas de la longitud se toman de la coordenada que no salta en ±180°, para que la costura no deje una línea.
+* **Nubes reales**, con una deriva lenta hacia el este; tapan en parte las luces. Proyectan **sombra** sobre el suelo: la capa está a ≈ 10 km, y el mapa se lee donde el rayo al sol la cruza, más desplazado cuanto más rasante es la luz.
+* **Relieve** desde la elevación real (exagerado ×1,5), con rugosidad fina de cerca, mayor donde hay montañas. Cerca del terminador, las cordilleras se sombrean.
+* **De cerca**, cuando un píxel de pantalla es más chico que uno del mapa: B-spline cúbico (4 lecturas bilineales) para el color, las nubes y la elevación, más detalle fino sobre la tierra y las nubes. Con el filtro bilineal se veían los píxeles del mapa, y su derivada dejaba facetas en diagonal en el relieve.
+* **Atmósfera con dispersión** (Rayleigh y Mie, una dispersión). Cubre una capa de 100 km y marcha el rayo visual en 16 muestras; desde cada una, el rayo al sol en 4 más, con la sombra del planeta. Usa alturas de escala de 8 km y 1,2 km, y los coeficientes de la Tierra. El resultado:
+  * se mezcla como luz propia más extinción de lo de atrás;
+  * da el limbo azul, el velo que lava los colores hacia el borde del disco, el terminador y el brillo a contraluz;
+  * la intensidad del sol se ajustó a ojo contra el brillo de la superficie.
+* Las luces se ven sólo del lado nocturno, después del crepúsculo. De cerca, donde un píxel del mapa (≈ 10 km) se vería como una mancha, se desgranan en núcleos y puntos sueltos con ruido fino.
+* El lado nocturno de la Tierra se calcula aunque no tenga luz de relleno, porque tiene las luces.
+
 * **Rocosos (Ascua, Ceniza, Tizón):**
   * regiones claras y oscuras de gran escala y relieve fractal;
   * cráteres en tres escalas con distribución realista (pocos grandes, muchos chicos), erosionados según su edad y con eyecta clara sólo en los jóvenes;
