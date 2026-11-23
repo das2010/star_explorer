@@ -272,6 +272,17 @@ export function buildStationModel(): StationModel {
       if (lift > 0.02) P.add(boxGeo(0.05, lift, 0.05, c.clone().addScaledVector(n, lift / 2), qB), M.dark);     // pata
     }
   };
+  /** Asidero de a a b con patas cada 'every' metros hasta la superficie: foot(p) devuelve el punto de apoyo bajo p. */
+  const handrail = (P: Parts, a0: V, b0: V, foot: (p: V) => V, every = 0.75, r = 0.022) => {
+    P.add(tubeGeo(a0, b0, r, 8), M.gold);
+    const L = a0.distanceTo(b0), n = Math.max(1, Math.round(L / every));
+    for (let k = 0; k <= n; k++) { const p = a0.clone().lerp(b0, k / n); P.add(tubeGeo(p, foot(p), r * 0.8, 6), M.gold); }
+  };
+  /** Apoyo sobre un cilindro de eje (o, dir) y radio rad, un poco adentro de la superficie (la pata entra en el casco). */
+  const onCylinder = (o: V, dir: V, rad: number) => (p: V) => {
+    const d = dir.clone().normalize(), rel = p.clone().sub(o), ax = d.clone().multiplyScalar(rel.dot(d)), radial = rel.sub(ax).normalize();
+    return o.clone().add(ax).addScaledVector(radial, rad - 0.02);
+  };
   /** Fijación de agarre (para el brazo robótico): base cuadrada, poste con aletas guía y conector. */
   const grapple = (P: Parts, c: V, n: V) => {
     const q = qFrom(V3(0, 1, 0), n);
@@ -477,7 +488,8 @@ export function buildStationModel(): StationModel {
     S.add(cylZ(1.1, 1.1, 0, 3.2, 40).applyMatrix4(M4(V3(-3.4, 0, 52.8), qFrom(Z, V3(-1, 0, 0)))), M.mmod);
     const F = new THREE.Matrix4().makeBasis(V3(0, -1, 0), V3(0, 0, 1), V3(-1, 0, 0)).setPosition(-6.6, 0, 52.8);   // base directa (una base espejada invierte las caras)
     evaHatch((g, m) => S.add(g, m, F));
-    for (const z of [52.2, 53.4]) S.add(tubeGeo(V3(-3.8, 1.15, z), V3(-6.2, 1.15, z), 0.025), M.gold);
+    { const foot = onCylinder(V3(0, 0, 52.8), V3(1, 0, 0), 1.1);
+      for (const z of [52.4, 53.2]) { const y = Math.sqrt(1.24 * 1.24 - (z - 52.8) ** 2); handrail(S, V3(-3.8, y, z), V3(-6.2, y, z), foot, 0.8, 0.025); } }   // a 14 cm del casco
   }
 
   // ── 3 · módulos presurizados (blindaje MMOD, anillos de unión, palés de experimentos, asideros) ──
@@ -556,8 +568,13 @@ export function buildStationModel(): StationModel {
     }
   };
   trussLine(-12, 8, 1.8, S);
-  pipeRun(S, V3(1.1, -1.25, -11.6), V3(1.1, -1.25, 7.6), V3(0, 1, 0), V3(1, 0, 0), [0.06, 0.06, 0.035, 0.035, 0.025], 0.14, 0, 1.8);
-  pipeRun(S, V3(-1.25, 0.9, -11.6), V3(-1.25, 0.9, 7.6), V3(1, 0, 0), V3(0, 1, 0), [0.05, 0.03, 0.03], 0.12, 0, 1.8);
+  // líneas de amoníaco por dentro de la celosía, sobre travesaños que van de larguero a larguero (cada 1,8 m)
+  pipeRun(S, V3(1.1, -1.8, -11.6), V3(1.1, -1.8, 7.6), V3(0, 1, 0), V3(1, 0, 0), [0.06, 0.06, 0.035, 0.035, 0.025], 0.14, 0.55, 1.8);
+  pipeRun(S, V3(-1.8, 0.9, -11.6), V3(-1.8, 0.9, 7.6), V3(1, 0, 0), V3(0, 1, 0), [0.05, 0.03, 0.03], 0.12, 0.55, 1.8);
+  for (let z = -11.6 + 0.9; z < 7.6; z += 1.8) {
+    S.add(tubeGeo(V3(-1.8, -1.8, z), V3(1.8, -1.8, z), 0.04, 6), M.truss);
+    S.add(tubeGeo(V3(-1.8, -1.8, z), V3(-1.8, 1.8, z), 0.04, 6), M.truss);
+  }
   // radiadores: dos alas blancas de lado al sol (±Y), con colector y tubos de calor
   for (const sgn of [1, -1]) {
     for (let k = 0; k < 3; k++) {
@@ -628,12 +645,17 @@ export function buildStationModel(): StationModel {
     for (let z = -10.5; z < 7; z += 2.4) for (const [x, y] of [[2.0, 0], [-2.0, 0], [0, 2.0], [0, -2.0]] as [number, number][]) {
       if (r() < 0.45) continue;
       const big = r() < 0.4;
-      const sx = x ? 0.5 : (big ? 1.4 : 0.9), sy = y ? 0.5 : (big ? 1.4 : 0.9), sz = big ? 1.8 : 1.1, c = V3(x * 1.13, y * 1.13, z);
+      const sx = x ? 0.5 : (big ? 1.4 : 0.9), sy = y ? 0.5 : (big ? 1.4 : 0.9), sz = big ? 1.8 : 1.1;
+      const out = V3(Math.sign(x), Math.sign(y), 0), across = V3(Math.abs(y) > 0 ? 1 : 0, Math.abs(x) > 0 ? 1 : 0, 0);
+      const th = (x ? sx : sy) / 2, c = out.clone().multiplyScalar(1.8 + 0.06 + th).setZ(z);
+      // dos travesaños de montaje de larguero a larguero, sobre la cara de la celosía, y la caja apoyada en ellos
+      for (const dz of [-(sz / 2 - 0.2), sz / 2 - 0.2]) { const b = out.clone().multiplyScalar(1.83).setZ(z + dz); S.add(tubeGeo(b.clone().addScaledVector(across, -1.8), b.clone().addScaledVector(across, 1.8), 0.035, 6), M.truss); }
       const kind = r();
       S.add(new RoundedBoxGeometry(sx, sy, sz, 3, 0.05).translate(c.x, c.y, c.z), kind < 0.3 ? M.mliGold : kind < 0.6 ? M.mli : M.dark);
-      // manija de extracción en la cara exterior (las unidades se cambian en EVA o con el brazo)
-      const out = V3(Math.sign(x), Math.sign(y), 0), hc = c.clone().addScaledVector(out, (x ? sx : sy) / 2 + 0.06);
+      // manija de extracción en la cara exterior (las unidades se cambian en EVA o con el brazo), con sus dos patas
+      const hc = c.clone().addScaledVector(out, th + 0.06);
       S.add(tubeGeo(hc.clone().add(V3(0, 0, -0.25)), hc.clone().add(V3(0, 0, 0.25)), 0.02, 6), M.gold);
+      for (const dz of [-0.25, 0.25]) S.add(tubeGeo(hc.clone().add(V3(0, 0, dz)), hc.clone().add(V3(0, 0, dz)).addScaledVector(out, -0.07), 0.016, 6), M.gold);
     }
     S.add(new RoundedBoxGeometry(0.25, 0.12, 19.5, 2, 0.03).translate(1.95, 1.4, -2), M.mliGold);   // bandeja de cables con manta
   }
@@ -674,7 +696,8 @@ export function buildStationModel(): StationModel {
       R.add(cylZ(0.92, 0.92, 0.42, 0.47, 40).applyMatrix4(M4(pc, qFrom(Z, out))), coverMat);
       for (let k = 0; k < 16; k++) { const ang = (k / 16) * Math.PI * 2; const off = tN.clone().multiplyScalar(Math.cos(ang) * 0.99).addScaledVector(Z, Math.sin(ang) * 0.99);
         R.add(boxGeo(0.06, 0.06, 0.08, pc.clone().add(off).addScaledVector(out, 0.44)), M.dark); }
-      for (const sg of [1, -1]) R.add(tubeGeo(pc.clone().addScaledVector(Z, sg * 1.25).addScaledVector(tN, -0.7).addScaledVector(out, 0.0), pc.clone().addScaledVector(Z, sg * 1.25).addScaledVector(tN, 0.7), 0.022, 6), M.gold);
+      { const foot = onCylinder(a, tN, 3.35), h = Math.sqrt(3.48 * 3.48 - 1.25 * 1.25);   // a 13 cm del casco
+        for (const sg of [1, -1]) { const base = a.clone().addScaledVector(out, h).addScaledVector(Z, sg * 1.25); handrail(R, base.clone().addScaledVector(tN, -0.7), base.clone().addScaledVector(tN, 0.7), foot, 0.7); } }
     }
     // equipamiento exterior del módulo del anillo
     { const dn = d.clone().normalize(), mid = a.clone().addScaledVector(d, 0.5), out = mid.clone().setZ(0).normalize(), inn = out.clone().negate();
@@ -705,7 +728,15 @@ export function buildStationModel(): StationModel {
     R.add(tubeGeo(p0, p1, 1.25, 40), mmodLong);
     for (let s = 0.15; s < 0.95; s += 0.14) { const p = p0.clone().lerp(p1, s); const t = new THREE.TorusGeometry(1.3, 0.06, 6, 32); t.applyMatrix4(M4(p, qFrom(Z, dir))); R.add(t, M.alu); }
     const side = V3(-dir.y, dir.x, 0);
-    for (const sg of [1, -1]) R.add(tubeGeo(p0.clone().addScaledVector(side, sg * 1.45), p1.clone().addScaledVector(side, sg * 1.45), 0.08, 8), M.truss);
+    for (const sg of [1, -1]) {
+      R.add(tubeGeo(p0.clone().addScaledVector(side, sg * 1.45), p1.clone().addScaledVector(side, sg * 1.45), 0.08, 8), M.truss);
+      const n = Math.round(p0.distanceTo(p1) / 3);
+      for (let k = 1; k < n; k++) {   // ménsula: placa en el tubo y brazo hasta el riel
+        const p = p0.clone().lerp(p1, k / n);
+        R.add(tubeGeo(p.clone().addScaledVector(side, sg * 1.2), p.clone().addScaledVector(side, sg * 1.45), 0.05, 6), M.truss);
+        R.add(boxGeo(0.3, 0.04, 0.3, p.clone().addScaledVector(side, sg * 1.24), qFrom(V3(0, 1, 0), side)), M.dark);
+      }
+    }
     // collar en el cubo giratorio
     R.add(cylZ(6.0, 6.0, -1.3, 1.3, 96, true), frameMat);
     for (const z of [-1.0, 1.0]) R.add(new THREE.TorusGeometry(6.03, 0.06, 6, 96).translate(0, 0, z), M.dark);
@@ -780,11 +811,25 @@ export function buildStationModel(): StationModel {
     const spot = new THREE.SpotLight(0xfff0dd, 60, 40, 0.5, 0.6, 1.6); spot.visible = false; spots.push(spot);
     spot.position.set(sgn * 2.4, 2.0, 55.6); spot.target.position.set(0, 0, PORT_Z + 2); group.add(spot, spot.target);
     S.add(boxGeo(0.3, 0.3, 0.25, V3(sgn * 2.4, 2.0, 55.6)), M.dark);
+    // brazo hasta el casco del nodo (el foco se monta a ~1 m del casco para iluminar el puerto en ángulo)
+    { const lamp = V3(sgn * 2.4, 2.0, 55.6), dir = V3(sgn * 2.4, 2.0, 0).normalize(), base = dir.clone().multiplyScalar(2.28).setZ(55.45);
+      S.add(tubeGeo(lamp, base, 0.05, 8), M.alu);
+      S.add(cylZ(0.14, 0.14, 0, 0.05, 16).applyMatrix4(M4(base, qFrom(Z, dir.clone().setZ(0.6).normalize()))), M.dark); }
   }
   S.build(group);
   // navegación en el anillo (gira con él) y estroboscópicas en las puntas de las alas
-  lamp(V3(RING_R + 3.72, 0, 0), 0xff2a1a, 'steady', 1.3, ring); lamp(V3(-RING_R - 3.72, 0, 0), 0x2aff5a, 'steady', 1.3, ring);
-  for (let i = 0; i < 3; i++) { const a = (i / 3) * Math.PI * 2; lamp(V3(Math.cos(a) * (RING_R + 3.72), Math.sin(a) * (RING_R + 3.72), 0), 0xffffff, 'strobe', 2.0, ring, i * 0.13); }
+  // luces del anillo sobre la cara de los nodos que mira al puerto (no sobre la tapa de la escotilla de servicio), cada
+  // una en su zócalo; la estroboscópica va al costado de la roja o la verde cuando comparten nodo
+  const ringLamp = (ang: number, color: number, kind: 'steady' | 'strobe', size: number, phase = 0, dx = 0) => {
+    const c = V3(Math.cos(ang) * RING_R, Math.sin(ang) * RING_R, 0), tN = V3(-Math.sin(ang), Math.cos(ang), 0);
+    const base = c.clone().addScaledVector(tN, dx).setZ(3.36);
+    R2.add(cylZ(0.12, 0.1, 3.3, 3.45, 16).translate(base.x, base.y, 0), M.dark);
+    lamp(base.clone().setZ(3.52), color, kind, size, ring, phase);
+  };
+  const R2 = new Parts();
+  ringLamp(0, 0xff2a1a, 'steady', 1.3); ringLamp(Math.PI, 0x2aff5a, 'steady', 1.3);
+  for (let i = 0; i < 3; i++) ringLamp((i / 3) * Math.PI * 2, 0xffffff, 'strobe', 2.0, i * 0.13, i === 0 ? 0.8 : 0);
+  R2.build(ring);
   wings.forEach((w, i) => lamp(V3((i % 2 ? -1 : 1) * (wingL + 2.0), 0, 0), 0xffffff, 'strobe', 2.4, w, 0.5 + i * 0.07));
   lamp(V3(0, 0, -50.5), 0xff3020, 'pulse', 1.6, alpha, 0.3);
   const lampMat = new THREE.ShaderMaterial({

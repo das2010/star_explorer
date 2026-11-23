@@ -66,7 +66,9 @@ export class CockpitScene {
   private basePR = 1;
   private gpuExt: { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null | undefined = undefined;
   private gpuPending: WebGLQuery[] = []; private gpuActive: WebGLQuery | null = null; private gpuSamples: number[] = [];
-  private dynHold = 0; private dynFrameMs: number[] = []; private dynNoDown = 0; private dynSettle = false;
+  private dynHold = 0; private dynFrameMs: number[] = []; private dynNoDown = 0; private dynSettle = false; private scalePending = false;
+  /** Escala que ya se probó y no se sostuvo: no se vuelve a intentar hasta dynCeilUntil (evita el sube y baja). */
+  private dynCeil = 2; private dynCeilUntil = 0; private dynLastUp = -1e9; private dynCeilWait = 30;
   private dynProbe: { prev: number; dtBefore: number } | null = null;
   /** Factor del campo visual de base elegido en los ajustes. */
   fovScale = 1;
@@ -160,9 +162,16 @@ export class CockpitScene {
     this.dynRes = on; this.targetFps = Math.max(20, targetFps);
     if (!on && this.dynScale !== 1) this.applyScale(1);
   }
+  /** Cambia la escala; el lienzo se redimensiona al principio del cuadro siguiente, antes de dibujar. Redimensionar un
+   *  lienzo lo borra: hacerlo después de dibujar dejaba ese cuadro en negro (un parpadeo cada vez que cambiaba). */
   private applyScale(s: number) {
     this.dynScale = s;
-    this.renderer.setPixelRatio(this.basePR * s);
+    this.scalePending = true;
+  }
+  private commitScale() {
+    if (!this.scalePending) return;
+    this.scalePending = false;
+    this.renderer.setPixelRatio(this.basePR * this.dynScale);
     this.resize(this.vw, this.vh);
   }
 
@@ -597,6 +606,7 @@ export class CockpitScene {
   }
 
   private finish(dtReal: number) {
+    this.commitScale();
     this.gpuBegin();
     this.passes();
     this.gpuEnd();
@@ -652,9 +662,16 @@ export class CockpitScene {
     let s = this.dynScale;
     const late = dt > frame * 1.12, gpuBound = gpu === null || gpu > frame * 0.6;
     if (late && gpuBound && now > this.dynNoDown) s *= Math.max(0.8, Math.sqrt(frame / dt));
-    else if (!late && dt <= frame * 1.04 && now > this.dynHold && s < 1) { s *= 1.05; this.dynHold = now + 1.5; }
+    else if (!late && dt <= frame * 1.04 && now > this.dynHold && s < 1) {
+      const up = Math.min(1, Math.round(s * 1.05 * 20) / 20);
+      if (up < this.dynCeil || now > this.dynCeilUntil) { s = up; this.dynHold = now + 1.5; this.dynLastUp = now; }
+    }
     s = Math.min(1, Math.max(0.5, Math.round(s * 20) / 20));
-    if (s < this.dynScale) { this.dynHold = now + 8; this.dynProbe = { prev: this.dynScale, dtBefore: dt }; }
+    if (s < this.dynScale) {
+      this.dynHold = now + 8; this.dynProbe = { prev: this.dynScale, dtBefore: dt };
+      // bajó poco después de subir: esa escala no se sostiene; no se reintenta por 30 s, y el doble cada vez (hasta 4 min)
+      if (now - this.dynLastUp < 6) { this.dynCeil = this.dynScale; this.dynCeilUntil = now + this.dynCeilWait; this.dynCeilWait = Math.min(240, this.dynCeilWait * 2); }
+    }
     if (s !== this.dynScale) this.dynSettle = true;
     if (s !== this.dynScale) this.applyScale(s);
   }

@@ -416,6 +416,8 @@ La superficie se calcula por píxel en la GPU con ruido 3D sobre la esfera: tien
   * La señal es el intervalo real entre cuadros. El tiempo de GPU sirve sólo para confirmar que la GPU es la causa: una placa integrada ociosa baja su frecuencia y el mismo cuadro «tarda» más.
   * Baja en proporción a lo que falta (raíz del cociente, a lo sumo 20 % por paso). Si después los cuadros no mejoran al menos 7 %, el cuello era otro (CPU, compositor): vuelve a la anterior y no baja por 20 s.
   * Con los cuadros a tiempo prueba +5 % cada 1,5 s; tras una bajada espera 8 s.
+  * Una escala que se probó y no se sostuvo no se reintenta por 30 s, y el doble cada vez (hasta 4 min): la resolución no sube y baja sin parar.
+  * El lienzo se redimensiona al principio del cuadro, antes de dibujar. Redimensionar lo borra: hacerlo después de dibujar dejaba ese cuadro en negro, un parpadeo en cada cambio de escala.
   * Estrellas y partículas se dimensionan con la resolución efectiva. El contador de rendimiento muestra la escala cuando es menor que 100 %.
 
 ### 10.3 Objetivo y piloto IA (`sim/aipilot.ts`)
