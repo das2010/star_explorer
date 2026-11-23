@@ -28,6 +28,8 @@ export interface OrbitState {
   fold?: FoldCtl | null;    // pliegue dentro del sistema hasta cerca del planeta (si está lejos)
   foldDone?: boolean;
   checked?: boolean;        // viabilidad (Δv contra el LH₂ a bordo) ya estimada
+  ellip?: boolean;          // captura elíptica también en un planeta rocoso: la circular no alcanza con el LH₂ a bordo
+  approachObs?: boolean;    // medición de la aproximación final (a 1–2 días del periastro) ya hecha
   obsCount?: number;        // observaciones hechas para determinar la órbita del cuerpo de la etapa
   burnSinceObs?: boolean;   // hubo un encendido dentro de la esfera desde la última verificación de la órbita
   then?: string;
@@ -93,7 +95,7 @@ export function dvAvailable(sim: Simulation): number {
 }
 
 /** Tiempo hasta el próximo periastro de la cónica relativa (0 si ya pasó en una hipérbola). */
-function timeToPeri(rel: { r: Vec3; v: Vec3 }, mu: number): number {
+export function timeToPeri(rel: { r: Vec3; v: Vec3 }, mu: number): number {
   if (orbitSummary(rel, mu).bound) return timeToTrueAnomaly(rel, mu, 0);
   if (dot(rel.r, rel.v) >= 0) return 0;
   const rv = (dt: number) => { const s = dt ? propagate(rel, mu, dt) : rel; return dot(s.r, s.v); };
@@ -171,9 +173,15 @@ export function tickOrbit(sim: Simulation) {
       const relR = sub(est.r, ref.p), relV = sub(est.v, ref.v);
       const dep = ref.id === star ? vInf1 : Math.max(0, Math.sqrt(vInf1 * vInf1 + (2 * ref.mu) / len(relR)) - len(relV));
       const muP = 6.674e-11 * (kb.tracks.get(planet!)?.mass?.v ?? 0), rTp = orbitRadiusFor(sim, planet!);
-      const gasP = (kb.tracks.get(planet!)?.mass?.v ?? 0) > 5e25, rAp = gasP ? Math.min(0.3 * soiP, 25 * rTp) : rTp;
-      const cap = Math.sqrt(vInf2 * vInf2 + (2 * muP) / rTp) - Math.sqrt(muP * (2 / rTp - 2 / (rTp + rAp)));
-      const m0 = shipMass(s), avail = MAIN_VE * Math.log(m0 / (m0 - 0.9 * s.lh2)), need = dep + vInf1 * 0 + cap + (ref.id === star ? 0 : 0);
+      const gasP = (kb.tracks.get(planet!)?.mass?.v ?? 0) > 5e25, rAe = Math.min(0.3 * soiP, 25 * rTp);
+      const capTo = (rA: number) => Math.sqrt(vInf2 * vInf2 + (2 * muP) / rTp) - Math.sqrt(muP * (2 / rTp - 2 / (rTp + rA)));
+      const m0 = shipMass(s), avail = MAIN_VE * Math.log(m0 / (m0 - 0.9 * s.lh2));
+      let need = dep + capTo(gasP ? rAe : rTp);
+      // un planeta rocoso: si la captura circular no alcanza, una elíptica (periastro bajo, apoastro lejano) cuesta una fracción
+      if (!gasP && need > avail && dep + capTo(rAe) <= avail) {
+        o.ellip = true; need = dep + capTo(rAe);
+        sim.say('asistente', `Piloto IA: la órbita baja de ${goalName} pide más Δv del que hay a bordo; la captura va a ser elíptica (periastro ${fmtKm(rTp - (kb.tracks.get(planet!)?.radius?.v ?? 0))}, apoastro ${fmtKm(rAe - (kb.tracks.get(planet!)?.radius?.v ?? 0))} de altitud): ≈ ${(need / 1000).toFixed(1)} km/s de ${(avail / 1000).toFixed(1)}.`);
+      }
       if (need > avail) {
         ai.active = false; ai.orbit = null; ap.burn = null; sim.maneuvers = [];
         sim.say('aviso', `Piloto IA: la órbita de ${goalName} pide ≈ ${(need / 1000).toFixed(1)} km/s con el motor (salida, transferencia y captura) y el LH₂ a bordo da ≈ ${(avail / 1000).toFixed(1)} km/s. Un pliegue no ayuda: sale al mismo nivel de potencial. Para planetas de otra órbita, conviene saltar desde otro sistema eligiendo «Salir cerca de» ese planeta.`);
@@ -205,21 +213,27 @@ export function tickOrbit(sim: Simulation) {
   // ── etapa: el cuerpo del camino que es hijo directo de la referencia (o el objetivo si ya estamos en su esfera) ──
   const stage = ref.id === goal ? goal : chain[chain.indexOf(ref.id) - 1];
   if (o.stage !== stage) {
-    o.stage = stage; o.tArrive = 0; o.tcm = 0; o.fixes = 0;
+    o.stage = stage; o.tArrive = 0; o.tcm = 0; o.fixes = 0; o.approachObs = false;
     // etapa intermedia (el planeta de una luna): órbita a ≈ 0,8 de la distancia de la luna, para el encuentro después
     const pg = kb.predict(goal, sim.t), ps = kb.predict(stage, sim.t);
     o.rT = stage === goal ? orbitRadiusFor(sim, goal) : Math.max(orbitRadiusFor(sim, stage), pg && ps ? 0.8 * len(sub(pg.r, ps.r)) : 0);
     // en un gigante gaseoso la captura es elíptica (periastro bajo, apoastro lejano), como las misiones reales: circularizar
     // alrededor de un gigante cuesta ~10 km/s; la elíptica, una fracción
     const gasSt = (kb.tracks.get(stage)?.mass?.v ?? 0) > 5e25, soiSt = modelSoi(kb, kb.tracks.get(stage)!, sim.t);
-    o.rA = stage === goal && gasSt ? Math.max(o.rT, Math.min(0.3 * soiSt, 25 * o.rT)) : o.rT;
+    o.rA = stage === goal && (gasSt || o.ellip) ? Math.max(o.rT, Math.min(0.3 * soiSt, 25 * o.rT)) : o.rT;
   }
   const stName = kb.tracks.get(stage)?.name ?? stage;
   const stR = kb.tracks.get(stage)?.radius?.v ?? 0;
   // dentro de su esfera también se observa si el modelo envejeció (tras un pliegue, la órbita ajustada desde lejos se
   // degrada en días), salvo con el periastro encima: entonces se frena con lo que hay
-  const periSoon = ref.id === stage && !!kb.tracks.get(stage)?.x && timeToPeri({ r: sub(est.r, ref.p), v: sub(est.v, ref.v) }, ref.mu) < 8 * 3600;
-  if (!burn && (sim.obs || (needsObs(sim, stage, o.rT) && !periSoon))) {
+  const relSt = ref.id === stage && !!kb.tracks.get(stage)?.x ? { r: sub(est.r, ref.p), v: sub(est.v, ref.v) } : null;
+  const tpSt = relSt ? timeToPeri(relSt, ref.mu) : Infinity;
+  const periSoon = tpSt < 8 * 3600;
+  // aproximación final en hipérbola: la gravedad del cuerpo amplifica el error relativo del modelo (unos m/s de error en la
+  // velocidad dan miles de km en el periastro), así que se mide otra vez a 1–2 días del periastro, con tiempo de corregir
+  const approach = !!relSt && !o.approachObs && !orbitSummary(relSt, ref.mu).bound && tpSt > 8 * 3600 && tpSt < 48 * 3600;
+  if (!burn && (sim.obs || ((needsObs(sim, stage, o.rT) || approach) && !periSoon))) {
+    if (approach && !sim.obs) o.approachObs = true;
     if (!sim.obs && (o.obsCount ?? 0) > 40) { ai.active = false; ai.orbit = null; sim.say('aviso', `Piloto IA: después de 40 observaciones la órbita de ${stName} sigue incierta; no planifico la captura con ese modelo.`); return; }
     phase(sim, 'observar');
     ai.note = observeStep(sim, stage, stage === goal, o);
@@ -335,7 +349,9 @@ export function tickOrbit(sim: Simulation) {
     phase(sim, 'captura');
     if (tp <= tBurn / 2 + 30) {
       // se arma con el estado actual: al encender, la proa sigue el vector restante
-      const now = sub(scale(norm(cross(norm(cross(rel.r, rel.v)), norm(rel.r))), vAt(r)), rel.v);
+      // centrado en el periastro con el vector de allí (el del estado actual anularía la velocidad radial: mucho más caro);
+      // si el periastro ya pasó, el del estado actual
+      const now = tp > 0 && Number.isFinite(tp) ? dvCap : sub(scale(norm(cross(norm(cross(rel.r, rel.v)), norm(rel.r))), vAt(r)), rel.v);
       o.burnSinceObs = true; ap.burn = { active: true, dvRemaining: now, tStart: sim.t, label: `circularización en ${stName}` };
       sim.say('asistente', `Piloto IA: frenado de captura en ${stName}: ${len(now).toFixed(0)} m/s.`);
       return;
@@ -374,16 +390,16 @@ export function tickOrbit(sim: Simulation) {
     sim.maneuvers = [];
     sim.armBurn(sim.addManeuver(p.t1, inertialToOrbital(pi.dv1, sh.r, sh.v), pi.refId));
     o.tArrive = p.t2; o.tof = p.t2 - p.t1; o.tcm = 0;
-    const vPeri = Math.sqrt(len(vInf) ** 2 + (2 * muSt) / o.rT), vCirc = Math.sqrt(muSt / o.rT);
+    const vPeri = Math.sqrt(len(vInf) ** 2 + (2 * muSt) / o.rT);
     // ¿alcanza el LH₂? (Δv disponible con la ecuación del cohete, dejando 10 % de reserva)
-    const rA0 = o.rA ?? o.rT, vCap = Math.sqrt(muSt * (2 / o.rT - 2 / (o.rT + rA0))); void vCirc;
+    const rA0 = o.rA ?? o.rT, vCap = Math.sqrt(muSt * (2 / o.rT - 2 / (o.rT + rA0)));
     const dvNeed = len(pi.dv1) + (vPeri - vCap), m0 = shipMass(s), dvAvail = MAIN_VE * Math.log(m0 / (m0 - 0.9 * s.lh2));
     if (dvNeed > dvAvail) {
       ai.active = false; ai.orbit = null; sim.maneuvers = []; ap.burn = null;
       sim.say('aviso', `Piloto IA: la órbita de ${stName} pide ≈ ${(dvNeed / 1000).toFixed(1)} km/s y el LH₂ a bordo da ≈ ${(dvAvail / 1000).toFixed(1)} km/s (con 10 % de reserva). No la intento.`);
       return;
     }
-    sim.say('asistente', `Piloto IA: transferencia a ${stName}: encendido de ${len(pi.dv1).toFixed(0)} m/s en ${fmtDuration(p.t1 - sim.t)}, vuelo de ${fmtDuration(o.tof)}, llegada a ${(len(vInf) / 1000).toFixed(2)} km/s; captura a ${fmtKm(o.rT - (stTr?.radius?.v ?? 0))} de altitud con ≈ ${(vPeri - vCirc).toFixed(0)} m/s.`);
+    sim.say('asistente', `Piloto IA: transferencia a ${stName}: encendido de ${len(pi.dv1).toFixed(0)} m/s en ${fmtDuration(p.t1 - sim.t)}, vuelo de ${fmtDuration(o.tof)}, llegada a ${(len(vInf) / 1000).toFixed(2)} km/s; captura ${rA0 > 1.5 * o.rT ? `elíptica (periastro ${fmtKm(o.rT - (stTr?.radius?.v ?? 0))}, apoastro ${fmtKm(rA0 - (stTr?.radius?.v ?? 0))})` : `a ${fmtKm(o.rT - (stTr?.radius?.v ?? 0))} de altitud`} con ≈ ${(vPeri - vCap).toFixed(0)} m/s.`);
     phase(sim, 'transferencia');
     return;
   }

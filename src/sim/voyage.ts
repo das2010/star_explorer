@@ -6,9 +6,12 @@
 import type { Vec3 } from '../core/vec3.ts';
 import { v3, sub, scale, len, norm, cross, dot } from '../core/vec3.ts';
 import { fmtDuration, YEAR } from '../core/units.ts';
-import { modelBodies, modelTau, solveWarp } from '../nav/planner.ts';
+import { modelBodies, modelTau, solveWarp, modelReference, modelSoi } from '../nav/planner.ts';
+import { planetOf, levelReaches, stopExitDir, bestDeparture, describeAlignment } from './carry.ts';
+import type { CarryState } from './carry.ts';
 import { planRoute } from '../nav/route.ts';
 import { burnDuration } from '../ship/autopilot.ts';
+import { orbitSummary as orbitSummaryV } from '../physics/kepler.ts';
 import { shipMass } from '../ship/ship.ts';
 import { SHIP, WARP } from '../ship/config.ts';
 import { transitProgress } from '../ship/warp.ts';
@@ -27,6 +30,7 @@ export interface VoyageState extends FoldCtl {
   confirmed: boolean;
   fails: number;            // intentos fallidos de resolver el plan de esta etapa
   finalTarget?: string | null;   // opcional: objetivo dentro del sistema de destino (encuentro, acople u órbita al llegar)
+  carry?: CarryState | null;     // viaje con velocidad orbital hacia un planeta de otro nivel de energía (carry.ts)
 }
 
 /** Velocidades efectivas que prueba, de la preferida (equilibrio tiempo / energía / dispersión) a las extremas. */
@@ -58,9 +62,15 @@ export function engageVoyage(sim: Simulation, destStarId: string, finalTarget: s
     addCatalogPriors(sim.kb, sim.u, sid, sim.t, fromSid);
   }
   const names = route.legs.map(l => displayName(l.name));
+  // un planeta de otro nivel de energía: el salto no puede salir dentro de su esfera; se lleva la velocidad orbital
+  let carry: CarryState | null = null;
+  const lastSys = sysIdForStar(route.legs[route.legs.length - 1].starId);
+  const planet = finalTarget ? planetOf(sim, finalTarget, lastSys) : null;
+  const pp = planet ? sim.kb.predict(planet, sim.t) : null;
+  if (planet && pp && pp.sigma < 2e9 && !levelReaches(sim, lastSys, planet)) carry = { stage: 'escape', planet };
   Object.assign(sim.ai, newAiPilot(), {
     active: true, goal: 'voyage', targetId: null, tPhase: sim.t,
-    voyage: { route: route.legs.map(l => l.starId), names, leg: 0, vEff: 400, awaitConfirm: false, confirmed: false, fails: 0, finalTarget } satisfies VoyageState,
+    voyage: { route: route.legs.map(l => l.starId), names, leg: 0, vEff: 400, awaitConfirm: false, confirmed: false, fails: 0, finalTarget, carry } satisfies VoyageState,
   });
   sim.ap.holdQ = null;
   setVPhase(sim, 'ruta');
@@ -68,6 +78,7 @@ export function engageVoyage(sim: Simulation, destStarId: string, finalTarget: s
   const tTransit = route.totalLy / 400 * YEAR;
   sim.say('asistente', `Piloto IA: viaje a ${dest}, ${route.totalLy.toFixed(1)} ly en ${route.legs.length} ${route.legs.length === 1 ? 'salto' : 'saltos'}${route.legs.length > 1 ? ` (${names.join(' → ')})` : ''}. Tránsito ≈ ${fmtDuration(tTransit)} a 400 c, más la preparación de cada salto.`);
   if (finalTarget) sim.say('asistente', `Piloto IA: al llegar sigo hacia ${sim.kb.tracks.get(finalTarget)?.name ?? finalTarget}.`);
+  if (carry) sim.say('asistente', `Piloto IA: ${sim.kb.tracks.get(carry.planet)?.name} está en otro nivel de energía que el de partida: el último salto no puede salir dentro de su esfera. Llevo la velocidad orbital: salgo de la esfera de este planeta antes del primer salto, en ${route.legs.length > 1 ? 'la última escala espero' : 'el origen espero'} a que esa velocidad apunte hacia donde se mueve ${sim.kb.tracks.get(carry.planet)?.name} y, al llegar, una transferencia con el motor me lleva a él. Suma meses al viaje.`);
   if (sim.ship.docked && !sim.settings.aiUndock) sim.say('asistente', 'Piloto IA: la nave está acoplada; desacoplá (pedestal DESACOPLE) para partir.');
   tickVoyage(sim, true);
 }
@@ -127,7 +138,10 @@ export function tickVoyage(sim: Simulation, force = false) {
         engageAi(sim, 'goto');
         return;
       }
-      sim.say('asistente', `Piloto IA: llegamos a ${destName}. Los planetas se descubren observando (CIENCIA). Mando devuelto al piloto.`);
+      const known = [...sim.kb.tracks.values()].filter(t => t.systemId === s.systemId && (t.kind === 'planet' || t.kind === 'moon')).length;
+      sim.say('asistente', known
+        ? `Piloto IA: llegamos a ${destName}. Hay ${known} cuerpos conocidos: elegí uno en la CARTA (o con Tab) y «Ir con la IA». Mando devuelto al piloto.`
+        : `Piloto IA: llegamos a ${destName}. Sus planetas no se conocen todavía: para descubrirlos, CIENCIA → cámara, modo barrido. Mando devuelto al piloto.`);
       return;
     }
     sim.say('asistente', `Piloto IA: escala en ${destName}. Preparo el salto a ${v.names[v.leg]} (etapa ${v.leg + 1}/${nLegs}).`);
@@ -141,6 +155,33 @@ export function tickVoyage(sim: Simulation, force = false) {
   }
 
   const destSys = sysIdForStar(v.route[v.leg]);
+  const carry = v.carry;
+  if (carry && carry.stage === 'escape') {
+    // salir de la esfera del planeta donde está (la velocidad respecto de la estrella es la que el pliegue lleva)
+    const est = sim.shipEst(), ref = modelReference(sim.kb, s.systemId, est.r, sim.t);
+    const starHere = [...sim.kb.tracks.values()].find(tr => tr.systemId === s.systemId && tr.kind === 'star')?.id;
+    const burn = ap.burn?.active ? ap.burn : null;
+    setVPhase(sim, 'escape');
+    if (burn) { ap.point = sim.t > burn.tStart - 600 ? 'node' : 'hold'; ai.note = `Saliendo de la esfera de ${ref.name}: encendido, faltan ${len(burn.dvRemaining).toFixed(0)} m/s.`; return; }
+    // fuera de la esfera, con margen: el pliegue toma la velocidad respecto del cuerpo de referencia real, y en el borde
+    // una diferencia chica entre el modelo y la realidad decide si es el planeta (llegaría casi quieta) o la estrella
+    const fromTr = carry.escFrom ? sim.kb.tracks.get(carry.escFrom) : null, fromP = fromTr ? sim.kb.predict(fromTr.id, sim.t) : null;
+    const dFrom = fromP ? len(sub(est.r, fromP.r)) : Infinity, soiFrom = fromTr ? modelSoi(sim.kb, fromTr, sim.t) : 0;
+    if (ref.id === starHere && dFrom < 1.3 * soiFrom) { ap.point = 'hold'; ai.note = `Alejándome de ${fromTr!.name} antes del salto: ${fmtKm(dFrom)} de ${fmtKm(1.3 * soiFrom)}.`; return; }
+    if (ref.id === starHere) { carry.stage = 'cruise'; sim.say('asistente', `Piloto IA: fuera de la esfera; llevo ${(len(sub(est.v, ref.v)) / 1000).toFixed(1)} km/s respecto de la estrella. Preparo el salto.`); }
+    else {
+      const near = stationTooClose(sim);
+      if (near) { ap.point = 'hold'; ai.note = `Separándome de ${near.name}: ${near.d.toFixed(0)} m.`; return; }
+      carry.escFrom = ref.id;
+      const rel = { r: sub(est.r, ref.p), v: sub(est.v, ref.v) }, r = len(rel.r), sum = orbitSummaryV(rel, ref.mu);
+      const soi = modelSoi(sim.kb, sim.kb.tracks.get(ref.id)!, sim.t);
+      if (!sum.bound || sum.ra > 1.2 * soi) { ap.point = 'hold'; ai.note = `Saliendo de la esfera de ${ref.name}: ${fmtKm(r)} de ${fmtKm(soi)}.`; return; }
+      const dv = Math.max(5, 1.12 * Math.sqrt((2 * ref.mu) / r) - len(rel.v));
+      ap.burn = { active: true, dvRemaining: scale(norm(rel.v), dv), tStart: sim.t + 120, label: `salida de ${ref.name}` };
+      sim.say('asistente', `Piloto IA: salgo de la esfera de ${ref.name} para llevar la velocidad orbital: encendido prógrado de ${dv.toFixed(0)} m/s.`);
+      return;
+    }
+  }
   const from = sim.navInfo(s.systemId), dest = sim.navInfo(destSys);
   const g = sub(from.galPos, dest.galPos);
   // destino compuesto: el último salto sale cerca del planeta del objetivo (fuera de su zona de marea), no de la estrella
@@ -151,7 +192,26 @@ export function tickVoyage(sim: Simulation, force = false) {
     const pc = c ? sim.kb.predict(c, sim.t) : null;
     if (c && c !== destSys && sim.kb.tracks.get(c)?.kind !== 'station' && pc && pc.sigma < 2e9) center = c;
   }
-  foldStep(sim, v, destSys, center, len(g) > 0 ? norm(g) : v3(1, 0, 0), center === destSys ? destName : `${sim.kb.tracks.get(center)?.name ?? center} (${destName})`, legTxt);
+  let dir = len(g) > 0 ? norm(g) : v3(1, 0, 0), notBefore: number | undefined;
+  if (carry && carry.stage !== 'escape') {
+    const lastSys = sysIdForStar(v.route[nLegs - 1]);
+    center = destSys;
+    if (v.leg === nLegs - 1) {
+      // último salto: cuando la velocidad apunta hacia donde va el planeta; salida delante de él sobre la esfera del nivel
+      if (carry.tDepart === undefined || sim.t > (carry.nextPlan ?? 0)) {
+        const b = bestDeparture(sim, lastSys, carry.planet);
+        const first = carry.tDepart === undefined;
+        carry.tDepart = b.tDepart; carry.exitDir = b.exitDir; carry.angle = b.angle; carry.nextPlan = sim.t + 6 * 3600;
+        if (first) sim.say('asistente', `Piloto IA: alineación para ${sim.kb.tracks.get(carry.planet)?.name}: ${describeAlignment(b, sim.t)}.`);
+      }
+      dir = carry.exitDir!; notBefore = carry.tDepart;
+    } else if (v.leg === nLegs - 2) {
+      // salto a la última escala: del lado que pone en su órbita la dirección que va a hacer falta
+      carry.stopDir ??= stopExitDir(sim, destSys, lastSys, carry.planet);
+      dir = carry.stopDir;
+    }
+  }
+  foldStep(sim, v, destSys, center, dir, center === destSys ? destName : `${sim.kb.tracks.get(center)?.name ?? center} (${destName})`, legTxt, notBefore);
 }
 
 /** Control de un pliegue que prepara el piloto IA (viaje entre estrellas o salto dentro del sistema). */
@@ -162,7 +222,7 @@ export interface FoldCtl { vEff: number; awaitConfirm: boolean; confirmed: boole
  * reactor y carga del acumulador; salida de la zona de marea con el motor; anillo frío; plan de salida con el modelo
  * (lado `dir` del cuerpo, sobre el nivel isopotencial); nave quieta; confirmación del piloto si el ajuste lo pide.
  */
-export function foldStep(sim: Simulation, ctl: FoldCtl, destSys: string, centerId: string, dir: Vec3, destName: string, legTxt = '') {
+export function foldStep(sim: Simulation, ctl: FoldCtl, destSys: string, centerId: string, dir: Vec3, destName: string, legTxt = '', notBefore?: number) {
   const ai = sim.ai, s = sim.ship, ap = sim.ap;
   const est = sim.shipEst();
 
@@ -210,6 +270,12 @@ export function foldStep(sim: Simulation, ctl: FoldCtl, destSys: string, centerI
     return;
   }
 
+  // ── esperar el momento del salto (alineación de la velocidad): el plan se arma al final, con la posición de entonces ──
+  if (notBefore !== undefined && sim.t < notBefore - 1800) {
+    setVPhase(sim, 'armado'); ap.point = 'hold';
+    ai.note = `Esperando la alineación para el salto a ${destName}${legTxt}: forma en ${fmtDuration(notBefore - sim.t)}. Acumulador ${(s.accumulator / 1e9).toFixed(1)} GJ.`;
+    return;
+  }
   // ── plan de salida (una vez por etapa): salida del lado de donde venimos, sobre el nivel isopotencial ──
   const label = `IA → ${destName}`;
   if (!sim.warp.plan || sim.warp.plan.destSystem !== destSys || sim.warp.plan.label !== label) {

@@ -7,8 +7,9 @@ import { planRoute, HOP_MAX_LY } from '../src/nav/route.ts';
 import { systemFromCatalog, sysIdForStar } from '../src/universe/procedural.ts';
 import type { Catalog } from '../src/universe/universe.ts';
 import { qLookAt } from '../src/core/quat.ts';
-import { sub, norm, add, scale } from '../src/core/vec3.ts';
+import { sub, norm, add, scale, len } from '../src/core/vec3.ts';
 import { DAY } from '../src/core/units.ts';
+import { levelReaches } from '../src/sim/carry.ts';
 
 const catalog = JSON.parse(readFileSync(new URL('../src/data/catalog.json', import.meta.url), 'utf8')) as Catalog;
 const HOME = 'hd-191408';
@@ -93,4 +94,28 @@ test('Aspecto: cada planeta generado tiene clase visual, temperatura y semilla d
   assert.ok(sol.bodies.find(p => p.name === 'Saturno')!.surface.rings && sol.bodies.find(p => p.name === 'Urano')!.surface.rings);
   const earth = sol.bodies.find(p => p.name === 'Tierra')!;
   assert.ok(Math.abs(earth.look!.teq! - 255) < 3, `Tierra: ${earth.look!.teq} K`);
+});
+
+test('Sol: efemérides de sus planetas en el modelo desde el principio (la Tierra se puede elegir en la CARTA) y se conservan al cargar', () => {
+  const sim = new Simulation(catalog, 5);
+  const earth = sim.kb.tracks.get('sol-d');
+  assert.ok(earth, 'la Tierra está en el modelo');
+  assert.equal(earth!.kind, 'planet');
+  const p = sim.kb.predict('sol-d', 0)!, truth = sim.u.sys('sol').stateOf('sol-d', 0);
+  assert.ok(len(sub(p.r, truth.r)) < 1e7, 'posición de la Tierra dentro de 10 000 km');
+  const re = Simulation.load(sim.save(), catalog);
+  assert.ok(re.kb.tracks.get('sol-d')?.x, 'la órbita sigue en el modelo al cargar');
+});
+
+test('Viaje a la Tierra desde HR 7703: otro nivel de energía, la IA lleva la velocidad orbital (sale primero de la esfera de Ceniza)', () => {
+  const sim = new Simulation(catalog, 5);
+  sim.settings.aiUndock = true; sim.settings.aiWarpConfirm = false;
+  assert.ok(!levelReaches(sim, 'sol', 'sol-d'), 'el nivel de partida no llega a la esfera de la Tierra');
+  engageVoyage(sim, 'sol', 'sol-d');
+  assert.equal(sim.ai.voyage?.carry?.stage, 'escape');
+  assert.equal(sim.ai.voyage?.carry?.planet, 'sol-d');
+  // sin objetivo final no hace falta
+  const s2 = new Simulation(catalog, 5);
+  engageVoyage(s2, 'sol');
+  assert.ok(!s2.ai.voyage?.carry);
 });

@@ -18,7 +18,7 @@ import { WARP, SHIP } from '../ship/config.ts';
 import type { AutopilotState, NavContext } from '../ship/autopilot.ts';
 import { newAutopilot, autopilotControls, consumeBurn, burnDuration } from '../ship/autopilot.ts';
 import type { KnowledgeBase } from '../nav/knowledge.ts';
-import { buildPriors } from './priors.ts';
+import { buildPriors, addSolEphemerides } from './priors.ts';
 import { computeEnvironment } from '../sensors/environment.ts';
 import { measure, survey, INSTRUMENTS, retardedState, reflectedFlux, appMag } from '../sensors/instruments.ts';
 import type { Measurement } from '../sensors/instruments.ts';
@@ -98,6 +98,8 @@ export class Simulation {
     this.u = new Universe([sc.home, sc.dest], catalog);
     this.rng = new Rng(seed);
     this.kb = buildPriors(this.u, new Rng(seed ^ 0x5eed));
+    // el sistema solar es conocido desde antes de partir (efemérides): sus planetas se pueden elegir como destino
+    if (catalog) addSolEphemerides(this.kb, this.u, 0);
     const home = this.u.sys('hr7703');
     const st = home.stateOf('umbral', 0);
     this.ship = newShip('hr7703', st.r, st.v, 0);
@@ -1221,6 +1223,7 @@ export class Simulation {
     sim.kb.tracks.clear();
     for (const tr of d.kb.tracks) sim.kb.tracks.set(tr.id, { ...tr, x: tr.x ? Float64Array.from(tr.x) : null, P: tr.P ? { n: 6, m: 6, d: Float64Array.from(tr.P.d) } : null });
     sim.kb.starMass = new Map(d.kb.starMass); sim.kb.ship = d.kb.ship; sim.kb.log = d.kb.log; sim.kb.planeNormal = new Map(d.kb.planeNormal);
+    if (catalog) addSolEphemerides(sim.kb, sim.u, sim.t);   // partidas guardadas antes de que existieran
     if (sim.petrelRecovered) {
       const sys = sim.u.sys('gj784');
       sys.def.bodies = sys.def.bodies.filter(b => b.id !== 'petrel');

@@ -608,15 +608,17 @@ La superficie de cada estrella se calcula por píxel según su tipo espectral, c
 
 ### 10.4 Viajes entre estrellas desde la CARTA (`sim/voyage.ts`, `nav/route.ts`)
 
-**Elegir el destino.** La pestaña CARTA de la consola de navegación tiene un buscador sobre el catálogo completo: por nombre o designación, sin importar tildes, espacios ni mayúsculas. Muestra hasta 8 resultados, primero los que empiezan como lo escrito y después los más cercanos, con su tipo espectral, si tienen planetas catalogados y si quedan a un salto o con escalas. También se elige con un clic sobre la estrella en el mapa. La ficha del destino muestra la distancia, la antigüedad de su luz, los planetas catalogados, la ruta con cada tramo y el tiempo de tránsito estimado. La ruta se dibuja en ámbar sobre la carta.
+**Elegir el destino.** La pestaña CARTA de la consola de navegación tiene un buscador sobre el catálogo completo: por nombre o designación, sin importar tildes, espacios ni mayúsculas. Muestra hasta 8 resultados, primero los que empiezan como lo escrito y después los más cercanos, con su tipo espectral, si tienen planetas catalogados y si quedan a un salto o con escalas. También se elige con un clic sobre la estrella en el mapa. La ficha del destino muestra la distancia, la antigüedad de su luz, los planetas (conocidos, con su órbita en el modelo, o sólo catalogados), la ruta con cada tramo y el tiempo de tránsito estimado. La ruta se dibuja en ámbar sobre la carta.
+
+**Elegir un planeta.** El mismo buscador encuentra también los cuerpos conocidos de cualquier sistema (planetas, lunas, estaciones y sondas): «Tierra» devuelve *Tierra — planeta de Sol*. Elegirlo selecciona su estrella y lo deja como objetivo de *Al llegar*, así que un viaje a la Tierra son dos clics: buscar y «Navegar con la IA». Si el cuerpo es del sistema donde está la nave, el botón pasa a ser «Ir con la IA a …» (la misma orden que «Ir al objetivo»). Al llegar a una estrella sin objetivo, el piloto IA dice cómo seguir: elegir un cuerpo conocido en la CARTA, o descubrirlos con CIENCIA → cámara en modo barrido.
 
 **Ruta con escalas.** El pliegue llega a 12 ly por tramo (11,5 ly de margen, porque la salida queda a millones de km de la estrella). La ruta se busca con A* sobre el catálogo, con la distancia de cada salto más una penalización de 1,5 ly por escala: cada escala cuesta horas de preparación, así que se prefieren menos escalas a igual distancia. Por ejemplo, el Sol queda a 2 saltos y Tau Ceti a 3.
 
 **Sistemas generados.** Cualquier estrella del catálogo puede ser escala o destino. Al elegirla se genera su sistema con una semilla fija por estrella, de modo que es siempre el mismo y se regenera igual al cargar la partida:
 * **Estrella:** real (posición y tipo espectral del catálogo). Su masa verdadera se aparta de la del tipo espectral según la dispersión del modelo; la medición de salida del pliegue la descubre.
 * **Planetas:** generados y ficticios, según la luminosidad y la línea de hielo. Las estrellas con exoplanetas catalogados conservan sus nombres.
-* **Sol:** tiene sus planetas reales.
-* **Conocimiento de la tripulación:** sólo el del catálogo (tipo espectral, masa con su incertidumbre, luz de hace tantos años como años luz). Los planetas se descubren al llegar, observando.
+* **Sol:** tiene sus planetas reales, y la tripulación conoce sus efemérides desde el principio (`addSolEphemerides` en `sim/priors.ts`): sus órbitas entran al modelo como observadas, con σ de 200 m, al crear la partida y al cargarla.
+* **Conocimiento de la tripulación:** sólo el del catálogo (tipo espectral, masa con su incertidumbre, luz de hace tantos años como años luz). Salvo en el Sol, los planetas se descubren al llegar, observando.
 
 **La orden «Navegar con la IA».** El piloto IA encadena, por etapa:
 1. **Salir de la zona de marea** con el motor: un encendido prógrado que sube el apoastro a ≈ 2,2 veces el radio de marea del cuerpo dominante, según el modelo. Desde Umbral son ≈ 470 m/s y ≈ 10 h.
@@ -625,6 +627,24 @@ La superficie de cada estrella se calcula por píxel según su tipo espectral, c
 4. **Resolver y cargar el plan de salida** con el modelo (`solveWarp`): salida del lado de donde se viene, sobre el nivel isopotencial, probando velocidades efectivas desde 400 c hasta encontrar una solución válida.
 5. **Cancelar la rotación** con el motor apagado y **formar el campo**. Antes, si así está configurado, espera la confirmación del piloto.
 6. **Tránsito y salida:** los hace el motor de pliegue. En cada escala repite desde el paso 2; al llegar al destino devuelve el mando.
+
+**Un planeta de otro nivel de energía** (`sim/carry.ts`). El último salto sale sobre el mismo nivel Φ con que se formó (R4). Si ese nivel no pasa por la esfera del planeta elegido, no puede salir dentro de ella; y si la nave llega casi quieta respecto de la estrella, alcanzar un planeta que va a 30 km/s con el motor es imposible. Es el caso de la Tierra desde HR 7703: el nivel de partida en Ceniza llega en el Sol a la esfera de 1,089 UA; el de la Tierra está 61 MJ/kg más abajo, y su pozo cubre sólo 0,43 MJ/kg en el borde de su esfera. Un buceo de Oberth en la escala pediría al menos 6 km/s, por la velocidad tangencial necesaria para no caer en la estrella. La solución que usa el piloto IA aprovecha R5 (el pliegue conserva la velocidad respecto del cuerpo de referencia): un nivel Φ tiene su propia velocidad orbital (en una órbita circular |Φ★| = v²), parecida a la del planeta si los niveles son parecidos.
+1. **Salida.** En el origen, la nave sale de la esfera de su planeta antes del primer salto: encendido prógrado a 1,12 veces la de escape, y espera a 1,3 esferas de distancia para que la referencia del pliegue ya sea la estrella. Lleva su velocidad orbital (≈ 28,9 km/s desde Ceniza), y cada salto la conserva.
+2. **Salto a la última escala.** La salida se elige del lado que hace que la órbita alrededor de esa estrella contenga la dirección que va a hacer falta al llegar: la del movimiento del planeta.
+3. **Espera en la escala.** La velocidad gira con la órbita; el último salto se forma cuando apunta a esa dirección (se busca en el próximo período con la órbita propagada).
+4. **Llegada.** El último salto sale sobre la esfera del nivel, 7° delante del planeta. La nave queda en una órbita alrededor de la estrella casi igual a la del planeta, y la inserción en órbita hace el resto con el motor.
+
+Se activa al fijar el viaje si el objetivo de *Al llegar* es un planeta (o una luna de un planeta) de órbita conocida y el nivel de partida no cae dentro de su esfera. La CARTA lo avisa antes de partir, con el costo.
+
+**Verificado:** de HR 7703 (acoplada en Umbral) a la órbita de la Tierra, todo automático:
+* salida de Ceniza: 864 m/s;
+* escala en CD-23 14742 a los 14 d 14 h, con un error de dirección previsto de 2,1°;
+* llegada al Sol a los 45 d 4 h;
+* transferencia: 1 352 m/s y 192 días de vuelo, con correcciones de 20, 60, 21 y 23 m/s;
+* medición de la aproximación final: el periastro real estaba a 2 090 km de altitud, no a 4 000;
+* captura elíptica: 419 m/s.
+
+Llega a los 235 d 18 h a una órbita de 3 884 × 194 159 km, gastando 19,5 t de LH₂. Una órbita baja circular habría pedido 3,6 km/s, y a bordo quedaban 3,4.
 
 **Autonomía** (Ajustes → Juego → *Pliegue en los viajes de la IA*): *Con confirmación* (por omisión) deja todo listo y espera que el piloto pulse «Confirmar pliegue» (NAV o CARTA) o FORMAR, porque la formación es el punto de no retorno. *Automático* forma los campos sin preguntar. En los dos casos, un mando manual de empuje o «Desconectar» lo detiene, y el tránsito se puede abortar como siempre. Si la nave está acoplada, espera el desacople, salvo que esté activo el desacople automático.
 
@@ -642,8 +662,9 @@ La superficie de cada estrella se calcula por píxel según su tipo espectral, c
      * esperar el apoastro, si la órbita ya es cerrada, y corregir ahí.
 
      Antes de cada nueva corrección vuelve a medir. Si la corrección cuesta más que capturar donde quedó un periastro seguro, o más que el LH₂ disponible, acepta ese periastro y lo dice.
-  6. **Captura.** Frenado centrado en el periastro hasta la velocidad circular (o elíptica en los gigantes: periastro a 3 radios, apoastro hasta 25 veces más lejos, como las misiones reales; circularizar ahí costaría ≈ 10 km/s).
-  7. **Verificación.** Cuando el modelo dice «en órbita», observa el objetivo antes de devolver el mando (hasta tres veces), porque el error del modelo pesa en el periastro.
+  6. **Aproximación final.** En una hipérbola, a 1–2 días del periastro, vuelve a medir el cuerpo aunque el modelo parezca bueno: su gravedad amplifica el error relativo, y unos m/s de error en la velocidad son miles de km en el periastro (en la llegada a la Tierra, 2 000 km: de 4 000 km de altitud prevista a 1 980 reales). La corrección que sigue cuesta decenas de m/s.
+  7. **Captura.** Frenado centrado en el periastro, con el vector calculado para el periastro (armarlo con el estado de ese momento anularía también la velocidad radial y costaría varias veces más), hasta la velocidad circular. En los gigantes la captura es elíptica: periastro a 3 radios y apoastro hasta 25 veces más lejos, como las misiones reales; circularizar ahí costaría ≈ 10 km/s. En un planeta rocoso también es elíptica si la circular no alcanza con el LH₂ a bordo (lo avisa al estimar la viabilidad).
+  8. **Verificación.** Cuando el modelo dice «en órbita», observa el objetivo antes de devolver el mando (hasta tres veces), porque el error del modelo pesa en el periastro.
 
   Altitud: 3 radios en los gigantes y ≈ 0,6 radios más 100–200 km en los rocosos. Una luna se alcanza en dos etapas: órbita del planeta a 0,8 de la distancia de la luna y desde ahí la luna. Una sonda o una estación de un planeta lejano también va en dos etapas:
   * primero la órbita del planeta, con el mismo sentido de giro que el objetivo (si no, el encuentro cuesta el doble de su velocidad orbital);

@@ -129,6 +129,7 @@ export function buildPriors(u: Universe, rng: Rng): KnowledgeBase {
  * descubren al llegar). Se agrega al elegirla como escala o destino de un viaje.
  */
 export function addCatalogPriors(kb: KnowledgeBase, u: Universe, sid: string, t: number, fromSid: string) {
+  if (sid === 'sol') addSolEphemerides(kb, u, t);
   if (kb.starMass.has(sid)) return;
   const sys = u.sys(sid), st = u.catalogStarOf(sid);
   const sp = stellarFromSpectral(st?.spec ?? sys.star.spectral ?? '');
@@ -139,11 +140,38 @@ export function addCatalogPriors(kb: KnowledgeBase, u: Universe, sid: string, t:
   tr.lastRecv = t; tr.lastEmit = t - dLy * YEAR;
   tr.radius = { v: sp.radius, s: sp.radius * 0.15 };
   kb.starMass.set(sid, { v: sp.mass, s: sp.mass * sp.massSigmaFrac });
-  kb.planeNormal.set(sid, v3(0, 0, 1));   // desconocido: se supone el plano galáctico hasta observar planetas
+  if (!kb.planeNormal.has(sid)) kb.planeNormal.set(sid, v3(0, 0, 1));   // desconocido: se supone el plano galáctico hasta observar planetas
   tr.facts.push(
     { key: 'tipo', label: 'Tipo espectral', value: `${st?.spec ?? '?'} (${sp.label})`, source: 'catalogo', tEmit: tr.lastEmit, tRecv: t },
     { key: 'masa', label: 'Masa (por tipo espectral)', value: `${(sp.mass / 1.98847e30).toFixed(2)} ± ${(sp.mass * sp.massSigmaFrac / 1.98847e30).toFixed(2)} M☉`, source: 'inferido', tEmit: tr.lastEmit, tRecv: t, note: 'Relación masa–espectro; se mide al salir del pliegue.' },
     { key: 'dist', label: 'Distancia', value: `${dLy.toFixed(2)} ly (luz de hace ${dLy.toFixed(1)} años)`, source: 'catalogo', tEmit: tr.lastEmit, tRecv: t },
     { key: 'planetas', label: 'Planetas', value: st?.pl?.length ? `${st.pl.length} catalogados (órbitas desconocidas)` : 'ninguno registrado', source: 'catalogo', tEmit: tr.lastEmit, tRecv: t },
   );
+}
+
+/**
+ * El sistema solar es el de la humanidad: sus planetas tienen efemérides precisas (las mismas tablas de siempre,
+ * propagadas). Se conocen sus órbitas, masas y radios desde antes de partir, así que se pueden elegir como destino
+ * de un viaje (por ejemplo, «Sol → órbita de la Tierra») sin descubrirlos al llegar. El sistema se genera aparte.
+ */
+export function addSolEphemerides(kb: KnowledgeBase, u: Universe, t: number) {
+  const sid = u.ensureCatalogSystem('sol');
+  if (!sid || kb.tracks.has('sol-d')) return;
+  const sys = u.sys(sid);
+  kb.starMass.set(sid, { v: sys.star.mass, s: sys.star.mass * 1e-6 });
+  kb.planeNormal.set(sid, qRotate(sys.def.plane, v3(0, 0, 1)));
+  if (!kb.tracks.has(sid)) {
+    const st = kb.addTrack({ id: sid, name: 'Sol', kind: 'star', parent: null, systemId: sid, provenance: 'Catálogo estelar · el Sol' });
+    st.status = 'observado'; st.radius = { v: sys.star.radius, s: sys.star.radius * 1e-4 };
+  }
+  for (const b of sys.order) {
+    if (b.kind === 'star' || !b.elements || !b.parent) continue;
+    const tr = kb.addTrack({ id: b.id, name: b.name, kind: b.kind, parent: b.parent, systemId: sid, provenance: 'Efemérides del sistema solar' });
+    const s0 = stateAt(b.elements, t);
+    kb.initOrbit(b.id, { r: qRotate(sys.def.plane, s0.r), v: qRotate(sys.def.plane, s0.v) }, t, 200, 0.001);
+    tr.status = 'observado'; tr.nObs = 1000;
+    tr.radius = { v: b.radius, s: b.radius * 1e-4 };
+    tr.mass = { v: b.mass, s: b.mass * 1e-6 };
+    tr.facts.push({ key: 'origen', label: 'Procedencia', value: 'Efemérides del sistema solar (órbitas, masas y radios conocidos)', source: 'catalogo', tEmit: t, tRecv: t });
+  }
 }
