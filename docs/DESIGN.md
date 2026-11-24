@@ -468,7 +468,7 @@ Mide ≈ 165 m de punta a punta. Se ve desde 250 km (Umbral, desde 60 km). La es
 
 ### 10.2b″ Sala de mando de la estación y paso por la escotilla (`stationRoom.ts`)
 
-Acoplada a una estación, la tecla **G** (que en vuelo libre apunta retrógrado), o el botón de abajo al centro, lleva al piloto de la cabina de la Golondrina a la sala de mando de la estación. La misma tecla lo devuelve.
+Acoplada a una estación, la tecla **G** (que en vuelo libre apunta retrógrado), o el botón de la pantalla (abajo en la cabina, arriba en la sala), lleva al piloto de la cabina de la Golondrina a la sala de mando de la estación. La misma tecla lo devuelve.
 
 **El paso** dura 2,6 s:
 * fundido a negro (0,6 s);
@@ -477,18 +477,49 @@ Acoplada a una estación, la tecla **G** (que en vuelo libre apunta retrógrado)
 
 Sólo se puede estar en la sala mientras la nave sigue acoplada a esa estación. Si se desacopla, la vista vuelve a la cabina.
 
-**La sala** es un interior cerrado, en el marco de la estación. Se dibuja en la capa de la cabina, encima del exterior. Es un prisma de bastidores: paneles blancos gastados con velcro, rótulos (ECLSS, AGUA, O₂, AVIÓNICA…), mazos de cables y luces de estado. Tiene aberturas donde están las ventanas reales del casco, con un pozo hasta el casco y un marco. Por ellas se ve el exterior verdadero.
-* Mamparos con escotillas: la del nodo está abierta y deja ver el túnel.
-* Consola de mando bajo las ventanas, con cuatro pantallas de datos vivos que se redibujan 4 veces por segundo:
-  * **ÓRBITA:** altura, velocidad, período, excentricidad, inclinación y hora de misión, calculados de la efeméride de la estación;
-  * **POTENCIA · PROPULSIÓN** (Selene: reactor, radiadores, propulsores Hall en espera o en mantenimiento, xenón, Δv y duración de una reubicación a la órbita baja terrestre) o **ANILLO · POTENCIA** (Umbral);
-  * **NAVES ACOPLADAS:** la Golondrina con su LH₂, reactor y acumulador reales, el módulo lunar y la nave de carga, y el retardo de la luz a la Tierra;
-  * **CIENCIA** (radar, telescopio, magnetómetro, espectrómetro) o **TRÁFICO**.
-* Teclados, estribos para los pies, asideros amarillos, tiras de luz LED, bolsas de estiba y luces puntuales cálidas, más una luz de trabajo sobre la consola.
+**La sala** es un interior cerrado, en el marco de la estación. Se dibuja en la capa de la cabina, encima del exterior. Por sus ventanas, que son las del casco, se ve el exterior verdadero. Busca parecerse a un módulo real, no a un decorado:
+* **Selene:** la sección del laboratorio es como la de los módulos de la Estación Espacial Internacional: un octógono irregular con piso, techo y dos paredes de bastidores, y cuatro esquinas angostas.
+  * «Arriba» es perpendicular al eje del módulo. La sala es un recinto largo, de 3 × 3 × 7,4 m, con una escotilla en cada extremo: la del nodo está abierta, con la tapa sujeta a 90° y el túnel iluminado; la otra está cerrada, con su ventanita y su manija.
+  * Siete ranuras de bastidor de ≈ 1 × 2,2 m en cada cara principal.
+  * En las esquinas hay canales de servicio hundidos, con mazos de cables y abrazaderas, ductos de aire y tapas alternadas.
+  * La consola está en la pared delantera, bajo dos ventanas verticales a la altura de la cabeza, que el modelo exterior muestra en el mismo lugar del casco.
+* **Umbral:** sala circular de diez caras en el cubo, con cubierta de placas antideslizantes, techo con cinco luminarias y las diez ventanas del cubo a la altura de los ojos.
 
-Cada estación tiene la suya:
-* **Selene:** octógono de 1,95 m de apotema en el laboratorio. Tiene dos ventanas sobre la consola y dos laterales, las mismas que el modelo exterior muestra en el casco.
-* **Umbral:** decágono de 5,3 m en el cubo, con las diez ventanas del cubo a la altura de los ojos.
+**Materiales** (`roomTextures.ts`): texturas PBR procedurales. Un «pintor» dibuja cada elemento a la vez en color, relieve, rugosidad y emisión, y el relieve se convierte en mapa de normales.
+* El atlas de bastidores tiene ocho frentes: cajones con manijas, aviónica con conectores y cables, armarios de estiba, soporte vital con su pantallita, tapa de cierre, guantera científica, rejillas de ventilación y distribución de potencia.
+* Llevan rótulos chicos con códigos de barras, tornillos de cuarto de vuelta, velcro, luces de estado y desgaste (motas, rayones, manchas de manos).
+* Cada bastidor toma su rectángulo del atlas a escala física, así no hay estiramientos.
+* También hay pintura con piel de naranja (consola y mamparos), tela de las bolsas de carga y placas de la cubierta.
+
+**Luz:**
+* luminarias de panel con luces de área;
+* el sol real entrando por las ventanas, con sombras;
+* un mapa de entorno capturado desde los ojos del piloto dentro de la propia sala: la luz rebota en los bastidores blancos y los metales y las pantallas la reflejan. Se recaptura al cambiar la luz y cada 20 s.
+
+**Detalles:** pasamanos de aluminio anodizado sobre patas, rieles del piso con estribos de tela frente a la consola, bolsas de carga con forma de almohada sujetas con elásticos y una computadora portátil en un brazo con el cronograma de a bordo del día.
+
+**La consola es operable.** El puntero resalta cada control y su ayuda dice qué hace y en qué estado está. Un clic lo opera, con su sonido; arrastrar sigue moviendo la cabeza. Tiene:
+* **Tres pantallas multifunción** con cinco teclas a cada lado. Las de la izquierda eligen la página y las de la derecha hacen las acciones que la página rotula a su lado. Las pantallas reflejan el vidrio y se redibujan 4 veces por segundo.
+  * **ÓRBITA:** esquema de la órbita en su plano, con el cuerpo central, el periastro y la estación, y sus datos.
+  * **PROPULSIÓN** (Selene): reactor, radiadores, xenón, los seis propulsores Hall y el tiempo hasta el próximo arco. Acciones: automático, encender, apagar. En Umbral esta página es **ANILLO**.
+  * **NAVE:** tanques de la Golondrina y depósito de la estación. Acciones: trasvase de LH₂ y de hidracina.
+  * **CIENCIA** (Selene): pasada del radar con su avance, traza del magnetómetro, espectrómetro y muestras. Acción: iniciar una pasada de 20 min. En Umbral esta página es **TRÁFICO**.
+  * **ENLACE:** apuntamiento de la antena, margen, banda, tasa de datos y retardo de la luz. Acciones: seguir a la Tierra, plegar la antena y enviar un informe.
+* **Anunciadores** (puerto ocupado, trasvases, propulsión, enlace, radar, depósito bajo, focos) con un pulsador de prueba de lámparas.
+* **Panel de interruptores:**
+  * perilla de luces de la sala (noche con luz roja, tenue o día);
+  * focos del puerto;
+  * trasvases de LH₂ y de hidracina, con tapas de protección rojas que se levantan al acercar el puntero.
+* Teclado y bola de seguimiento.
+
+**Operación de la estación** (`sim/stationOps.ts`). Lo que se ordena en la consola vive en el estado de la partida, así que se guarda con ella:
+* **Propulsores:** el modelo exterior enciende o apaga el penacho y el brillo de los radiadores según el modo.
+* **Antena y focos:** la antena se pliega o sigue a la Tierra, y los focos del puerto se apagan.
+* **Trasvase de propulsante:** con la nave acoplada, pasa propulsante real del depósito de la estación a la Golondrina. El LH₂ va a 0,8 kg/s (≈ 10 h de vacío a lleno) y la hidracina a 0,02 kg/s. Se corta solo con los tanques llenos o el depósito vacío, y al desacoplar.
+  * Selene tiene 120 t de LH₂, producido con el hielo de los cráteres polares; Umbral, 400 t.
+* **Radar:** al terminar una pasada, la bitácora lo avisa.
+
+La sala (≈ 300 kB, casi todo tablas de las luces de área) es un módulo aparte que se carga al empezar el primer paso por la escotilla, durante el fundido.
 
 Se mira alrededor arrastrando con el mouse, como en la cabina. Mientras se está en la sala:
 * la nave se ve desde afuera;

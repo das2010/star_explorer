@@ -14,6 +14,7 @@ import { canvas, rng, tex, hullTextures, mliTextures, decalTexture, betaClothTex
 import { microDetail, mliColor, radiatorTextures2, solarCells, solarBackTex, dishTexture, stencilAtlas } from './exteriorFx.ts';
 import { indexed } from './merge.ts';
 import { PERF } from './perf.ts';
+import { SELENE_WINDOWS_Z } from './roomSpecs.ts';
 
 /** Plano de acople (m sobre el eje del puerto, desde el centro de la estación). */
 export const PORT_Z = 59.42;
@@ -46,10 +47,14 @@ const VARIANTS = {
 };
 export type StationVariant = keyof typeof VARIANTS;
 
+/** Lo que la sala de mando ordena y el modelo muestra: empuje de los propulsores eléctricos (0…1), antena siguiendo
+ *  a casa (o plegada) y focos del puerto. */
+export interface StationOpsView { thrK: number; hga: boolean; floods: boolean }
+
 export interface StationModel {
   group: THREE.Group;
   /** t: tiempo de simulación (s) · now: tiempo real (s) · sunLocal: dirección a la estrella en el marco de la estación. */
-  update(t: number, now: number, sunLocal: THREE.Vector3 | null, homeLocal?: THREE.Vector3 | null): void;
+  update(t: number, now: number, sunLocal: THREE.Vector3 | null, homeLocal?: THREE.Vector3 | null, ops?: StationOpsView): void;
   setEnv(env: THREE.Texture, k: number): void;
   /** Los focos del puerto sólo existen cerca (cada luz se evalúa en cada píxel de cada material del exterior). */
   setNear(near: boolean): void;
@@ -911,9 +916,10 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
     }
 
     // ventanas de la sala de mando del laboratorio (coinciden con las aberturas del interior: stationRoom.ts)
-    for (const [ang, zc, w] of [[0, 45.75, 0.8], [0, 46.55, 0.8], [Math.PI / 4, 46.15, 0.5], [-Math.PI / 4, 46.15, 0.5]] as [number, number, number][]) {
-      const n = V3(Math.cos(ang), Math.sin(ang), 0);
-      windowAt(S, n.clone().multiplyScalar(2.25 / Math.cos(0)).setZ(zc), n, Z, w, 0.5, 0.12, 1, 0);
+    // (dos ventanas verticales sobre la consola, a la altura de la cabeza: centro a 0,4 m por encima del eje)
+    for (const zc of SELENE_WINDOWS_Z) {
+      const ang = Math.asin(0.4 / 2.25), n = V3(Math.cos(ang), Math.sin(ang), 0);
+      windowAt(S, n.clone().multiplyScalar(2.25).setZ(zc), n, Z, 0.7, 0.5, 0.12, 1, 0);
     }
     // ── nodo científico (z 19–26,9): cuatro puertos radiales; a ±X salen los brazos de instrumentos ──
     S.add(latheZ([[0, 19], [1.6, 19.05], [2.2, 19.4], [2.3, 20.0], [2.3, 26.1], [2.0, 26.6], [1.4, 26.9], [0, 26.95]], 48), mmodCore);
@@ -1388,6 +1394,7 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
   }
   // focos que iluminan el puerto y el blanco (luz real sobre la geometría)
   const spots: THREE.SpotLight[] = [];
+  let near = false, floods = true, plumeK = 0;
   for (const sgn of [1, -1]) {
     const spot = new THREE.SpotLight(0xfff0dd, 60, 40, 0.5, 0.6, 1.6); spot.visible = false; spots.push(spot);
     spot.position.set(sgn * 2.4, 2.0, 55.6); spot.target.position.set(0, 0, PORT_Z + 2); group.add(spot, spot.target);
@@ -1483,9 +1490,11 @@ void main() {
   let wingBeta = 0;
   return {
     group,
-    update(t: number, now: number, sun: THREE.Vector3 | null, home?: THREE.Vector3 | null) {
+    update(t: number, now: number, sun: THREE.Vector3 | null, home?: THREE.Vector3 | null, ops?: StationOpsView) {
+      if (ops && ops.floods !== floods) { floods = ops.floods; for (const s of spots) s.visible = near && floods; }
       // antena de alta ganancia: azimut alrededor del mástil (X) y elevación del plato, con seguimiento suave
-      if (hga && hgaDish && home) {
+      if (hga && hgaDish && ops && !ops.hga) { hga.rotation.x *= 0.95; hgaDish.rotation.y += (-1.2 - hgaDish.rotation.y) * 0.05; }   // plegada
+      else if (hga && hgaDish && home) {
         // el eje del plato (+Z) gira primero hacia X (β, en el plato) y después alrededor del mástil X (α):
         // (sin β, −cos β·sin α, cos β·cos α) = dirección a casa
         const h = home.clone().normalize(), be = Math.asin(Math.max(-1, Math.min(1, h.x))), al = Math.atan2(-h.y, h.z);
@@ -1512,7 +1521,7 @@ void main() {
       if (Math.abs(betaA - wingBeta) > 1e-6) { setWings(betaA); wingBeta = betaA; }
       for (const im of wingInst) im.visible = PERF.wingInstancing;
       // propulsión eléctrica: arcos de mantenimiento de órbita (≈ 25 % del tiempo, en ciclos de 90 min) con rampa suave
-      if (plumeMat) { const c = Math.sin((t / 5400) * Math.PI * 2); plumeMat.uniforms.uK.value = THREE.MathUtils.smoothstep(c, 0.45, 0.7) * (0.92 + 0.08 * Math.sin(now * 13)); thrGlow.opacity = plumeMat.uniforms.uK.value * 0.9;
+      if (plumeMat) { const k = ops ? ops.thrK : THREE.MathUtils.smoothstep(Math.sin((t / 5400) * Math.PI * 2), 0.45, 0.7); plumeK += (k - plumeK) * 0.04; plumeMat.uniforms.uK.value = plumeK * (0.92 + 0.08 * Math.sin(now * 13)); thrGlow.opacity = plumeMat.uniforms.uK.value * 0.9;
         // con los motores encendidos el reactor entrega más potencia y el lado caliente de los radiadores brilla más
         if (radHot) radHot.emissiveIntensity = 0.4 + 0.25 * plumeMat.uniforms.uK.value; }
       for (const f of lampFields) {
@@ -1527,7 +1536,7 @@ void main() {
     setDocked(docked: boolean, now: number) {
       if (docked !== hatchDocked) { hatchDocked = docked; hatchSince = now; }
     },
-    setNear(near: boolean) { if (spots[0].visible !== near) for (const s of spots) s.visible = near; },
+    setNear(n: boolean) { if (near !== n) { near = n; for (const s of spots) s.visible = near && floods; } },
     setViewer(cam: THREE.Vector3, pxPerRad: number) {
       // una pieza fina mide a lo sumo 2·FINE_R: se ve si a la distancia de su malla (a la superficie de su esfera) daría ≥ 1,5 px
       const reach = (2 * FINE_R * pxPerRad) / 1.5;

@@ -35,6 +35,7 @@ import { newMission, updateMission } from '../mission/mission.ts';
 import type { AiPilotState } from './aipilot.ts';
 import { newAiPilot, tickAi, disengageAi } from './aipilot.ts';
 import type { Track } from '../nav/knowledge.ts';
+import { stationService, stopFeeds } from './stationOps.ts';
 
 export type LogLevel = 'info' | 'aviso' | 'alarma' | 'ciencia' | 'mision' | 'asistente';
 export interface LogEntry { t: number; level: LogLevel; text: string }
@@ -393,6 +394,7 @@ export class Simulation {
     const envSys = s.systemId;
     const env = computeEnvironment(this.u, s.systemId, s.r, s.v, t0);
     const evs = stepSystems(s, env, { act, warpPowerDraw: wl.power, warpHeatToRing: wl.heat, stationUmbilical: !!s.docked }, h, () => this.rng.next());
+    if (s.docked) stationService(this, h);   // trasvase de propulsante ordenado desde la sala de mando
     for (const e of evs) this.say(e.startsWith('¡IMPACTO') || e.startsWith('Desconexión') || e.includes('excesiva') ? 'alarma' : 'aviso', e);
     if (s.instruments.ir && s.irCool < 1) s.irCool = Math.min(1, s.irCool + h / 1200);
     if (!s.instruments.ir) s.irCool = Math.max(0, s.irCool - h / 600);
@@ -494,6 +496,7 @@ export class Simulation {
     if (!this.ship.radDeployed) { this.say('aviso', 'Desplegá los radiadores antes de desacoplar: sin el umbilical de la estación el reactor se sobrecalentaría.'); return; }
     const from = STATIONS[this.ship.docked] ?? STATIONS.umbral;
     const axis = this.portAxis(this.t, from.id);
+    stopFeeds(this, from.id);
     this.ship.docked = null;
     this.ship.v = add(this.ship.v, scale(axis, 0.25));
     this.ap.point = 'hold'; this.ap.holdQ = { ...this.ship.q };

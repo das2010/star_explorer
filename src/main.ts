@@ -215,7 +215,8 @@ function pick(clientX: number, clientY: number): THREE.Object3D | null {
   const r = glCanvas.getBoundingClientRect();
   const ndc = new THREE.Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
   ray.setFromCamera(ndc, scene.camera);
-  const hits = ray.intersectObjects(cockpit.model.pickables, false);
+  const room = scene.stationView && !scene.transfer ? scene.currentRoom : null;   // en la sala: los controles de su consola
+  const hits = ray.intersectObjects(room ? room.pickables : cockpit.model.pickables, false);
   lastHit = hits[0] ?? null;
   return hits[0]?.object ?? null;
 }
@@ -262,6 +263,12 @@ function clickAction(clientX: number, clientY: number): (() => void) | null {
     panels.runAction(ctl.act, ctl.v);
   };
 }
+/** Sala de mando: qué haría un clic sobre la consola de la estación (nada fuera de sus controles). */
+function roomAction(clientX: number, clientY: number): () => void {
+  const room = scene.currentRoom, id = room?.controlAt(pick(clientX, clientY)) ?? null;
+  if (!room || !id) return () => { /* clic sobre la sala: nada */ };
+  return () => { const snd = room.press(id); if (snd === 'switch') audio.relay({ x: 0.7, y: -0.3, z: -0.4 }); else if (snd === 'key') audio.touch({ x: 0.7, y: 0, z: -0.4 }); };
+}
 /** Clic sobre el cielo (sin control debajo): el contacto más cercano al puntero pasa a ser el objetivo. */
 function skyPick(clientX: number, clientY: number) {
   const r = glCanvas.getBoundingClientRect();
@@ -279,7 +286,8 @@ glCanvas.addEventListener('pointerdown', e => {
   audio.start();
   if (!started) return;
   if (scene.external && e.button === 0) { beginPress(e, null); return; } // arrastre: orbitar; clic: elegir objetivo
-  // en la sala de mando de la estación los controles de la cabina no están: arrastrar es mirar
+  // en la sala de mando: un clic opera la consola de la estación; un arrastre mueve la cabeza
+  if (scene.stationView && !scene.transfer && e.button === 0 && !document.pointerLockElement) { beginPress(e, roomAction(e.clientX, e.clientY)); return; }
   if (scene.external || scene.stationView || scene.transfer || e.button === 2 || document.pointerLockElement) { looking = true; lx = e.clientX; ly = e.clientY; view.classList.add('looking'); return; }
   if (e.button !== 0) return;
   const ud = controlOf(pick(e.clientX, e.clientY));
@@ -470,7 +478,10 @@ function frame(nowMs: number) {
   fadeEl.style.opacity = String(scene.transferFade); fadeEl.textContent = scene.transferFade > 0.6 ? scene.transferLabel : '';
   { const docked = !!sim.ship.docked && !!STATIONS[sim.ship.docked] && !scene.external && !scene.transfer && started;
     roomBtn.style.display = docked ? 'block' : 'none';
-    if (docked) roomBtn.textContent = scene.stationView ? 'G · volver a la cabina de la nave' : `G · pasar a la sala de mando de ${STATIONS[sim.ship.docked!].short}`; }
+    if (docked) roomBtn.textContent = scene.stationView ? 'G · volver a la cabina de la nave' : `G · pasar a la sala de mando de ${STATIONS[sim.ship.docked!].short}`;
+    // en la sala el botón va arriba: abajo está la consola que se opera con el puntero
+    const top = scene.stationView ? '14px' : 'auto', bottom = scene.stationView ? 'auto' : 'calc(36% + 6px)';
+    if (roomBtn.style.top !== top) { roomBtn.style.top = top; roomBtn.style.bottom = bottom; } }
   consoles.markLooked(cockpit.view.localPos(), cockpit.view.lookDir());
   for (const [id, it] of consoles.items) it.el.classList.toggle('guide', cockpit.guide?.where === 'console' && cockpit.guide.id === id && consoles.focused !== id);
   // dentro de la consola abierta, resaltar el control exacto que pide el paso
@@ -488,6 +499,16 @@ function frame(nowMs: number) {
     const pt = tipForPanelEl(pel!);
     showTip(pt?.tip ?? null, pt?.lit ?? false);
   } else if (settings.open) { if (now - hoverT > 0.08) { hoverT = now; showTip(null, false); } }
+  else if (started && scene.stationView && scene.currentRoom && !scene.transfer) {
+    // sala de mando: el control de la consola bajo el cursor se resalta y explica
+    if (now - hoverT > 0.08 && !looking && !press && !document.pointerLockElement) {
+      hoverT = now;
+      const room = scene.currentRoom, id = hoverX >= 0 ? room.controlAt(pick(hoverX, hoverY)) : null;
+      room.hover(id); cockpit.setHover(null); cockpit.setHoverKey(null, null);
+      glCanvas.style.cursor = id ? 'pointer' : 'grab';
+      showTip(id ? room.tip(id) : null, false);
+    } else if (looking || press || document.pointerLockElement) { scene.currentRoom.hover(null); showTip(null, false); }
+  }
   else if (started && now - hoverT > 0.08 && !looking && !press && !document.pointerLockElement) {
     hoverT = now;
     const ud = hoverX >= 0 ? controlOf(pick(hoverX, hoverY)) : null;

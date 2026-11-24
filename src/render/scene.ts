@@ -2,7 +2,8 @@
 // o tamaño angular, en su posición retardada. Etiquetas y marcadores salen del modelo (HUD), no de acá.
 import * as THREE from 'three';
 import { PERF } from './perf.ts';
-import { buildStationRoom, ROOMS } from './stationRoom.ts';
+import { ROOMS } from './roomSpecs.ts';
+import type { RoomSpec } from './roomSpecs.ts';
 import type { StationRoom } from './stationRoom.ts';
 import { STATIONS } from '../universe/stations.ts';
 import { PORT_Z } from './station.ts';
@@ -28,6 +29,7 @@ import { transitProgress } from '../ship/warp.ts';
 import type { StarVisual } from './stars.ts';
 import type { PlanetVisual } from './planets.ts';
 import type { StationModel } from './station.ts';
+import { stationOps, thrustLevel } from '../sim/stationOps.ts';
 import type { ShipExterior } from './exterior.ts';
 
 const NEAR_LIMIT = 2e4;      // m: hasta acá, escala real
@@ -94,9 +96,15 @@ export class CockpitScene {
   adapt = 0.3;
   // entorno para los reflejos del exterior (cielo, planetas, estrella): se regenera cada pocos segundos en la vista V
   private pmrem: THREE.PMREMGenerator | null = null;
+  /** Sala de mando visible (para el puntero y la consola), o null. */
+  currentRoom: StationRoom | null = null;
   private envRT: THREE.WebGLRenderTarget | null = null;
   private envT = -1e9;
-  private roomSpec: import('./stationRoom.ts').RoomSpec | null = null;
+  private roomSpec: RoomSpec | null = null;
+  /** Constructor de las salas: módulo aparte, cargado al empezar el primer paso por la escotilla. */
+  private buildRoom: ((id: string) => StationRoom) | null = null;
+  private roomLoad: Promise<void> | null = null;
+  private loadRooms() { this.roomLoad ??= import('./stationRoom.ts').then(m => { this.buildRoom = m.buildStationRoom; }); return this.roomLoad; }
   // ── sala de mando de la estación y paso por la escotilla ──
   /** Estación en cuya sala de mando está el piloto (null: en la cabina de la nave). */
   stationView: string | null = null;
@@ -110,6 +118,7 @@ export class CockpitScene {
   /** Empieza el paso a la sala de mando de la estación id (o de vuelta a la cabina). */
   beginTransfer(id: string, toStation: boolean) {
     if (this.transfer || !ROOMS[id]) return;
+    void this.loadRooms();
     this.transfer = { t0: performance.now() / 1000, id, toStation };
     this.transferLabel = toStation ? `Por la escotilla hacia ${STATIONS[id]?.name ?? 'la estación'}…` : 'De vuelta a la cabina de la Golondrina…';
   }
@@ -456,11 +465,13 @@ export class CockpitScene {
     }
     // en la sala sólo si la nave sigue acoplada a esa estación
     if (this.stationView && s.docked !== this.stationView) this.stationView = null;
-    const roomId = !this.external && !corridor ? this.stationView : null;
+    let roomId = !this.external && !corridor ? this.stationView : null;
+    // la sala todavía no se cargó: negro hasta que esté (dura lo que tarda en llegar el módulo)
+    if (roomId && !this.rooms.has(roomId) && !this.buildRoom) { void this.loadRooms(); this.transferFade = 1; roomId = null; }
     let room: StationRoom | null = null, roomPose: { pos: THREE.Vector3; q: THREE.Quaternion } | null = null;
     if (roomId) {
       room = this.rooms.get(roomId) ?? null;
-      if (!room) { room = buildStationRoom(roomId); this.rooms.set(roomId, room); this.scene.add(room.group); }
+      if (!room) { room = this.buildRoom!(roomId); this.rooms.set(roomId, room); this.scene.add(room.group); }
       roomPose = this.stationPose(sim, roomId);
       room.group.position.copy(roomPose.pos); room.group.quaternion.copy(roomPose.q); room.group.updateMatrixWorld(true);
       room.update(sim, roomId, performance.now() / 1000);
@@ -468,6 +479,9 @@ export class CockpitScene {
     for (const [id, rm] of this.rooms) rm.group.visible = id === roomId;
     const outside = this.external || !!roomId || !!corridor;   // la nave se ve desde afuera (vista externa, sala o túnel)
     this.roomSpec = room ? room.spec : null;
+    this.currentRoom = room;
+    // reflejos de la sala: su propio mapa de entorno (luz rebotada en los bastidores), capturado al entrar y al cambiar la luz
+    if (room && room.envDirty) { this.pmrem ??= new THREE.PMREMGenerator(this.renderer); room.captureEnv(this.renderer, this.scene, this.pmrem); }
     this.cockpit.hud.group.visible = !roomId && !corridor;
     this.shipMesh.visible = outside;
     this.exterior.jets.quaternion.copy(shipQ);
@@ -653,7 +667,8 @@ export class CockpitScene {
         const moonOf = b.parent ? sys.byId.get(b.parent) : undefined, homeId = moonOf?.parent && sys.byId.get(moonOf.parent)?.kind === 'planet' ? moonOf.parent : null;
         let homeL: THREE.Vector3 | null = null;
         if (homeId) { const hp = sub(sys.posOf(homeId, t), ret.r); homeL = new THREE.Vector3(hp.x, hp.y, hp.z).normalize().applyQuaternion(o.quaternion.clone().invert()); }
-        stM.update(t, performance.now() / 1000, sunL, homeL);
+        const so = stationOps(sim, b.id);
+        stM.update(t, performance.now() / 1000, sunL, homeL, { thrK: thrustLevel(so, t), hga: so.hga, floods: so.floods });
         stM.setNear(d < 400);
         stM.setDocked(s.docked === b.id, performance.now() / 1000);
         o.updateMatrixWorld(true);
