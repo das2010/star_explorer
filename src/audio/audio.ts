@@ -182,6 +182,11 @@ export class ShipAudio {
     });
   }
   /** Paso de misión completado: acorde ascendente breve. */
+  /** Escotilla de la estación: trabas, el golpe sordo de la hoja y el roce del sello. */
+  hatch() {
+    if (!this.ctx || !this.enabled) return;
+    this.metal('pop', 0.35); this.metal('thunk', 0.6, 0.18); this.metal('creak', 0.3, 0.5);
+  }
   success() { if (this.ctx && this.enabled) this.notes([660, 830, 990, 1320], 0.075, 0.45, 0.07); }
   /** Precaución (aviso): dos tonos descendentes suaves. */
   caution() { if (this.ctx && this.enabled) this.notes([740, 554], 0.16, 0.22, 0.06, 'triangle'); }
@@ -223,6 +228,10 @@ export class ShipAudio {
     o.connect(g); g.connect(out); o.start(t); o.stop(t + 1.6);
   }
 
+  /** El piloto está en la sala de mando de la estación: la nave se oye lejos (por la escotilla) y manda la ventilación
+   *  de la estación, más grave y constante. */
+  inRoom = false;
+
   update(sim: Simulation, dt: number, started: boolean) {
     if (!this.ctx) return;
     this.master.gain.setTargetAtTime(this.enabled ? 0.4 * this.volume : 0, this.ctx.currentTime, 0.05);
@@ -230,12 +239,13 @@ export class ShipAudio {
     const s = sim.ship, now = this.ctx.currentTime;
     const powered = started && (!!s.docked || s.tel.powerGen > 0 || s.battery > 0);
     const p = s.tel.powerGen / 600_000;
-    this.humGain.gain.setTargetAtTime(powered ? 0.03 + 0.07 * p : 0, now, 0.4);
+    const far = this.inRoom ? 0.25 : 1;
+    this.humGain.gain.setTargetAtTime(powered ? (0.03 + 0.07 * p) * far : 0, now, 0.4);
     this.hum.frequency.setTargetAtTime(46 + 6 * p, now, 0.5);
     // los ventiladores siguen la carga térmica de la cabina
-    const vent = powered ? 0.02 + Math.min(0.06, s.tel.heatCabinIn / 1.2e6) : 0;
+    const vent = this.inRoom ? 0.055 : powered ? 0.02 + Math.min(0.06, s.tel.heatCabinIn / 1.2e6) : 0;
     this.ventGain.gain.setTargetAtTime(vent, now, 0.6);
-    this.ventFilter.frequency.setTargetAtTime(500 + Math.min(900, s.tel.heatCabinIn / 100), now, 1);
+    this.ventFilter.frequency.setTargetAtTime(this.inRoom ? 380 : 500 + Math.min(900, s.tel.heatCabinIn / 100), now, 1);
     const act = sim.lastAct;
     const thr = act ? act.thrustMain / 60_000 : 0;
     this.rumbleGain.gain.setTargetAtTime(thr * 0.9, now, 0.15);

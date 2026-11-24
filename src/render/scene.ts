@@ -2,6 +2,10 @@
 // o tamaño angular, en su posición retardada. Etiquetas y marcadores salen del modelo (HUD), no de acá.
 import * as THREE from 'three';
 import { PERF } from './perf.ts';
+import { buildStationRoom, ROOMS } from './stationRoom.ts';
+import type { StationRoom } from './stationRoom.ts';
+import { STATIONS } from '../universe/stations.ts';
+import { PORT_Z } from './station.ts';
 import type { Simulation } from '../sim/simulation.ts';
 import type { Vec3 } from '../core/vec3.ts';
 import { sub, len, norm, scale, v3, add } from '../core/vec3.ts';
@@ -92,6 +96,30 @@ export class CockpitScene {
   private pmrem: THREE.PMREMGenerator | null = null;
   private envRT: THREE.WebGLRenderTarget | null = null;
   private envT = -1e9;
+  private roomSpec: import('./stationRoom.ts').RoomSpec | null = null;
+  // ── sala de mando de la estación y paso por la escotilla ──
+  /** Estación en cuya sala de mando está el piloto (null: en la cabina de la nave). */
+  stationView: string | null = null;
+  private rooms = new Map<string, StationRoom>();
+  /** Paso entre la cabina y la sala: fundido, recorrido por el túnel de acople y fundido (tiempo real, s). */
+  transfer: { t0: number; id: string; toStation: boolean } | null = null;
+  /** Negro del fundido (0…1) y rótulo del paso, para la capa de la interfaz. */
+  transferFade = 0;
+  transferLabel = '';
+  private stObj = new THREE.Object3D();
+  /** Empieza el paso a la sala de mando de la estación id (o de vuelta a la cabina). */
+  beginTransfer(id: string, toStation: boolean) {
+    if (this.transfer || !ROOMS[id]) return;
+    this.transfer = { t0: performance.now() / 1000, id, toStation };
+    this.transferLabel = toStation ? `Por la escotilla hacia ${STATIONS[id]?.name ?? 'la estación'}…` : 'De vuelta a la cabina de la Golondrina…';
+  }
+  /** Posición (escena) y orientación de una estación: la misma que la de su modelo (+Z = eje del puerto). */
+  private stationPose(sim: Simulation, id: string) {
+    const d = STATIONS[id], sys = sim.u.sys(d.systemId);
+    const pos = this.toScene(sub(sys.posOf(id, sim.t), sim.ship.r)), ax = sim.portAxis(sim.t, id);
+    const o = this.stObj; o.position.copy(pos); o.up.set(0, 0, 1); o.lookAt(pos.x + ax.x, pos.y + ax.y, pos.z + ax.z);
+    return { pos, q: o.quaternion.clone() };
+  }
   private envPos: { x: number; y: number; z: number } | null = null;
   private envSys = '';
   private envSun: THREE.Vector3 | null = null;
@@ -418,7 +446,30 @@ export class CockpitScene {
     const shipQ = new THREE.Quaternion(s.q.x, s.q.y, s.q.z, s.q.w);
     this.shipSpin = Math.hypot(s.w.x, s.w.y, s.w.z);
     this.shipMesh.quaternion.copy(shipQ);
-    this.shipMesh.visible = this.external;
+    // paso por la escotilla: fases (fundido, túnel, fundido); a mitad del recorrido cambia de lugar
+    let corridor: { id: string; k: number; toStation: boolean } | null = null;
+    if (this.transfer) {
+      const tr = this.transfer, e = performance.now() / 1000 - tr.t0;
+      if (e < 0.6) this.transferFade = e / 0.6;
+      else if (e < 2.0) { corridor = { id: tr.id, k: (e - 0.6) / 1.4, toStation: tr.toStation }; this.transferFade = e < 0.8 ? 1 - (e - 0.6) / 0.2 : e > 1.8 ? (e - 1.8) / 0.2 : 0; }
+      else { this.stationView = tr.toStation ? tr.id : null; this.transferFade = Math.max(0, 1 - (e - 2.0) / 0.6); if (e > 2.6) { this.transfer = null; this.transferFade = 0; } }
+    }
+    // en la sala sólo si la nave sigue acoplada a esa estación
+    if (this.stationView && s.docked !== this.stationView) this.stationView = null;
+    const roomId = !this.external && !corridor ? this.stationView : null;
+    let room: StationRoom | null = null, roomPose: { pos: THREE.Vector3; q: THREE.Quaternion } | null = null;
+    if (roomId) {
+      room = this.rooms.get(roomId) ?? null;
+      if (!room) { room = buildStationRoom(roomId); this.rooms.set(roomId, room); this.scene.add(room.group); }
+      roomPose = this.stationPose(sim, roomId);
+      room.group.position.copy(roomPose.pos); room.group.quaternion.copy(roomPose.q); room.group.updateMatrixWorld(true);
+      room.update(sim, roomId, performance.now() / 1000);
+    }
+    for (const [id, rm] of this.rooms) rm.group.visible = id === roomId;
+    const outside = this.external || !!roomId || !!corridor;   // la nave se ve desde afuera (vista externa, sala o túnel)
+    this.roomSpec = room ? room.spec : null;
+    this.cockpit.hud.group.visible = !roomId && !corridor;
+    this.shipMesh.visible = outside;
     this.exterior.jets.quaternion.copy(shipQ);
     // la cabina va montada en la nave: punto de diseño de los ojos en la proa
     const eye = qRotate(s.q, v3(SHIP.length / 2 - 2, 0, 1.5));
@@ -426,7 +477,7 @@ export class CockpitScene {
     rig.position.set(eye.x, eye.y, eye.z);
     rig.quaternion.copy(shipQ);
     rig.updateMatrixWorld(true);
-    rig.visible = !this.external;
+    rig.visible = !outside;
     this.cockpit.view.fovDeg = this.fovDeg;
     if (this.external) {
       // cámara orbital suave alrededor de un punto de la nave
@@ -445,6 +496,21 @@ export class CockpitScene {
       if (sk > 0.002) this.camera.position.add(new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(sk));
       this.camera.up.set(up.x, up.y, up.z);
       this.camera.lookAt(tgt.x, tgt.y, tgt.z);
+    } else if (corridor && s.systemId === STATIONS[corridor.id]?.systemId) {
+      // recorrido por el túnel de acople (marco de la estación): de la nariz de la nave al nodo, o al revés
+      const { pos, q } = this.stationPose(sim, corridor.id), k = corridor.k * corridor.k * (3 - 2 * corridor.k);
+      const z = corridor.toStation ? PORT_Z + 1.4 + (51.2 - PORT_Z - 1.4) * k : 51.2 + (PORT_Z + 1.4 - 51.2) * k;
+      const p = new THREE.Vector3(0.05, 0, z).applyQuaternion(q).add(pos);
+      const look = new THREE.Vector3(0, 0, corridor.toStation ? -1 : 1).applyQuaternion(q);
+      this.camera.position.copy(p); this.camera.up.copy(new THREE.Vector3(1, 0, 0).applyQuaternion(q));
+      this.camera.lookAt(p.x + look.x, p.y + look.y, p.z + look.z);
+    } else if (room && roomPose) {
+      // sala de mando: la cabeza del piloto en el marco de la sala (+X hacia la consola, +Z hacia el puerto)
+      const qr = roomPose.q.clone().multiply(room.frame);
+      const lp = this.cockpit.view.localPos().applyQuaternion(qr);
+      const e = room.spec.eye.clone().applyQuaternion(roomPose.q).add(roomPose.pos);
+      this.camera.position.set(e.x + lp.x, e.y + lp.y, e.z + lp.z);
+      this.camera.quaternion.copy(qr).multiply(this.cockpit.view.localQuat());
     } else {
       // cabeza del piloto: posición y orientación propias en el marco de la nave (separadas de la actitud)
       const lp = this.cockpit.view.localPos().applyQuaternion(shipQ);
@@ -461,7 +527,7 @@ export class CockpitScene {
     const fovNow = this.external ? 42 : this.fovDeg;
     if (Math.abs(this.camera.fov - fovNow) > 0.01) { this.camera.fov = fovNow; this.camera.updateProjectionMatrix(); }
     // exterior de la nave: radiadores, anillo, tobera y pluma, antena, luces (sólo se ve en la vista externa)
-    if (this.external) { this.exterior.setCamera(this.camera.position); this.exterior.update(sim, Math.min(0.1, dtReal), performance.now() / 1000); }
+    if (outside) { this.exterior.setCamera(this.camera.position); this.exterior.update(sim, Math.min(0.1, dtReal), performance.now() / 1000); }
     this.exterior.updateJets(sim, Math.min(0.1, dtReal), performance.now() / 1000);
 
     for (const o of this.bodies.values()) o.visible = false;
@@ -492,7 +558,8 @@ export class CockpitScene {
     const sc = this.sunLight.shadow.camera as THREE.OrthographicCamera;
     const ext = this.external;
     // vista externa: el encuadre de la sombra sigue a la cámara (de cerca, más resolución sobre lo que se mira)
-    const half = ext ? Math.round(Math.max(7, Math.min(70, this.extS.dist * 0.7 + this.extS.target.length() * 0.3))) : 1.6, reach = ext ? 60 : 4;
+    const rs = this.roomSpec;
+    const half = ext ? Math.round(Math.max(7, Math.min(70, this.extS.dist * 0.7 + this.extS.target.length() * 0.3))) : rs ? rs.shadowHalf : 1.6, reach = ext ? 60 : rs ? rs.shadowHalf * 2 : 4;
     if (sc.right !== half || sc.layers.mask !== (ext ? 1 : 1 << COCKPIT_LAYER)) {
       sc.left = -half; sc.right = half; sc.top = half; sc.bottom = -half; sc.near = 0.1; sc.far = reach * 2;
       sc.layers.set(ext ? 0 : COCKPIT_LAYER);
@@ -500,7 +567,7 @@ export class CockpitScene {
       sc.updateProjectionMatrix();
       this.shadowDirty = true;   // encuadre nuevo: el mapa anterior ya no sirve
     }
-    const focus = ext ? (() => { const f = qRotate(s.q, { x: this.extS.target.x, y: this.extS.target.y, z: this.extS.target.z }); return new THREE.Vector3(f.x, f.y, f.z); })() : rig.position;
+    const focus = ext ? (() => { const f = qRotate(s.q, { x: this.extS.target.x, y: this.extS.target.y, z: this.extS.target.z }); return new THREE.Vector3(f.x, f.y, f.z); })() : rs ? this.camera.position.clone() : rig.position;
     this.sunLight.target.position.copy(focus);
     this.sunLight.position.set(focus.x + sd.x * reach, focus.y + sd.y * reach, focus.z + sd.z * reach);
     this.sunLight.target.updateMatrixWorld();
@@ -582,7 +649,11 @@ export class CockpitScene {
         // +Z del modelo = eje del puerto; el balanceo usa el mismo "arriba" (Z del mundo) que la nave acoplada
         const ax = sim.portAxis(t, b.id); o.lookAt(o.position.x + ax.x, o.position.y + ax.y, o.position.z + ax.z);
         const sunL = this.sunWorld ? this.sunWorld.clone().applyQuaternion(o.quaternion.clone().invert()) : null;
-        stM.update(t, performance.now() / 1000, sunL);
+        // la antena de alta ganancia de una estación que orbita una luna apunta al planeta (Selene → la Tierra)
+        const moonOf = b.parent ? sys.byId.get(b.parent) : undefined, homeId = moonOf?.parent && sys.byId.get(moonOf.parent)?.kind === 'planet' ? moonOf.parent : null;
+        let homeL: THREE.Vector3 | null = null;
+        if (homeId) { const hp = sub(sys.posOf(homeId, t), ret.r); homeL = new THREE.Vector3(hp.x, hp.y, hp.z).normalize().applyQuaternion(o.quaternion.clone().invert()); }
+        stM.update(t, performance.now() / 1000, sunL, homeL);
         stM.setNear(d < 400);
         stM.setDocked(s.docked === b.id, performance.now() / 1000);
         o.updateMatrixWorld(true);
@@ -890,6 +961,7 @@ export class CockpitScene {
       this.camera.layers.set(0);
       return;
     }
+    if (this.shipMesh.visible) { this.camera.layers.set(GLASS_LAYER); r.render(this.scene, this.camera); }
     r.clearDepth();
     if (shadowNow) r.shadowMap.needsUpdate = true;
     this.camera.layers.set(COCKPIT_LAYER);

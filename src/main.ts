@@ -4,6 +4,7 @@ import catalogJson from './data/catalog.json';
 import type { Catalog } from './universe/universe.ts';
 import { Simulation } from './sim/simulation.ts';
 import { PERF } from './render/perf.ts';
+import { STATIONS } from './universe/stations.ts';
 import { CockpitScene } from './render/scene.ts';
 import { Cockpit } from './render/cockpit/cockpit.ts';
 import { technicalLines } from './render/cockpit/instruments.ts';
@@ -25,6 +26,21 @@ const glCanvas = document.getElementById('gl') as HTMLCanvasElement;
 const techCanvas = document.getElementById('tech') as HTMLCanvasElement;
 const techCtx = techCanvas.getContext('2d')!;
 const fpsEl = document.createElement('div'); fpsEl.id = 'fps'; view.appendChild(fpsEl);
+// paso a la sala de mando de la estación: fundido a negro con rótulo y un botón con la tecla G
+const fadeEl = document.createElement('div');
+fadeEl.style.cssText = 'position:absolute;inset:0;background:#000;opacity:0;pointer-events:none;display:flex;align-items:flex-end;justify-content:center;padding-bottom:18%;color:#d8d2c2;font:500 15px system-ui,sans-serif;letter-spacing:.08em;z-index:30';
+view.appendChild(fadeEl);
+const roomBtn = document.createElement('button');
+roomBtn.style.cssText = 'position:absolute;left:50%;transform:translateX(-50%);bottom:calc(36% + 6px);z-index:25;display:none;padding:6px 14px;border-radius:6px;border:1px solid #6b5a33;background:rgba(10,12,16,.72);color:#ffcf7a;font:600 13px system-ui,sans-serif;cursor:pointer';
+view.appendChild(roomBtn);
+const toggleRoom = () => {
+  if (scene.transfer || !started) return;
+  if (scene.stationView) scene.beginTransfer(scene.stationView, false);
+  else if (sim.ship.docked && STATIONS[sim.ship.docked]) scene.beginTransfer(sim.ship.docked, true);
+  else return;
+  audio.hatch();
+};
+roomBtn.onclick = toggleRoom;
 const cockpit = new Cockpit();
 // el suavizado MSAA se fija al crear el contexto WebGL: se lee de las preferencias guardadas antes de crearlo
 const PREF_KEY = 'star-explorer-prefs';
@@ -146,6 +162,7 @@ window.addEventListener('keydown', e => {
     case 'Backquote': case 'IntlBackslash': case 'KeyM': panels.runAction('technical'); return;
     case 'KeyC': if (document.pointerLockElement) document.exitPointerLock(); else { focusConsole(null); void glCanvas.requestPointerLock(); } return;
     case 'KeyV': scene.external = !scene.external; return;
+    case 'KeyG': if (scene.stationView || scene.transfer || (sim.ship.docked && STATIONS[sim.ship.docked])) { if (!e.repeat) toggleRoom(); return; } break;   // acoplada: sala de mando; libre: apuntar retrógrado
     case 'KeyP': if (!e.repeat) cockpit.visorTarget = cockpit.visorTarget > 0.5 ? 0 : 1; return;
     case 'KeyO': if (!e.repeat) settings.toggle(); return;
     case 'KeyF': scene.fovDeg = scene.fovDeg > 40 ? 8 : scene.baseFov; return;
@@ -262,7 +279,8 @@ glCanvas.addEventListener('pointerdown', e => {
   audio.start();
   if (!started) return;
   if (scene.external && e.button === 0) { beginPress(e, null); return; } // arrastre: orbitar; clic: elegir objetivo
-  if (scene.external || e.button === 2 || document.pointerLockElement) { looking = true; lx = e.clientX; ly = e.clientY; view.classList.add('looking'); return; }
+  // en la sala de mando de la estación los controles de la cabina no están: arrastrar es mirar
+  if (scene.external || scene.stationView || scene.transfer || e.button === 2 || document.pointerLockElement) { looking = true; lx = e.clientX; ly = e.clientY; view.classList.add('looking'); return; }
   if (e.button !== 0) return;
   const ud = controlOf(pick(e.clientX, e.clientY));
   if (ud?.control === 'throttle') { leverDrag = { y: e.clientY, thr: sim.pilot.throttle }; glCanvas.setPointerCapture(e.pointerId); return; }
@@ -366,7 +384,7 @@ const STARTS: Record<string, { h2: string; p1: string; p2: string }> = {
   },
   selene: {
     h2: 'EXPEDICIÓN GOLONDRINA · SOL → GJ 784',
-    p1: 'La <b>Estación Selene</b> gira en órbita de la Luna: dos anillos de 110 m, cientos de personas y el puerto de partida hacia las estrellas cercanas. La sonda automática <b>Petrel</b> llegó a GJ 784, una enana roja a 20 años luz, y su último mensaje hablaba de un gigante gaseoso, dos lunas y <i>calor inexplicable</i> en una de ellas. Después, silencio.',
+    p1: 'La <b>Estación Selene</b> es una estación científica autopropulsada en órbita de la Luna: radar, telescopio y laboratorios, y un reactor con motores eléctricos para cambiar de órbita o volver a la Tierra. Es también el puerto de partida hacia las estrellas cercanas. La sonda automática <b>Petrel</b> llegó a GJ 784, una enana roja a 20 años luz, y su último mensaje hablaba de un gigante gaseoso, dos lunas y <i>calor inexplicable</i> en una de ellas. Después, silencio.',
     p2: 'El pliegue de la <b>Golondrina</b> alcanza 12 años luz por salto: hacen falta escalas y semanas. El motor sólo une puntos de igual potencial gravitatorio y conserva tu velocidad relativa; volver a la Luna, que está en otro nivel de energía que el resto del universo conocido, es el último desafío.',
   },
 };
@@ -448,7 +466,11 @@ function frame(nowMs: number) {
   cockpit.tactical.range += (want - cockpit.tactical.range) * Math.min(1, dt * 2);
   cockpit.update(sim, dt, now, panels.prefs.technical, scene.external);
   scene.render(sim, dt);
-  consoles.render(scene.camera, cockpit.rig.matrixWorld, started && !scene.external, id => cockpit.consolePowered(sim, id), dt);
+  consoles.render(scene.camera, cockpit.rig.matrixWorld, started && !scene.external && !scene.stationView && !scene.transfer, id => cockpit.consolePowered(sim, id), dt);
+  fadeEl.style.opacity = String(scene.transferFade); fadeEl.textContent = scene.transferFade > 0.6 ? scene.transferLabel : '';
+  { const docked = !!sim.ship.docked && !!STATIONS[sim.ship.docked] && !scene.external && !scene.transfer && started;
+    roomBtn.style.display = docked ? 'block' : 'none';
+    if (docked) roomBtn.textContent = scene.stationView ? 'G · volver a la cabina de la nave' : `G · pasar a la sala de mando de ${STATIONS[sim.ship.docked!].short}`; }
   consoles.markLooked(cockpit.view.localPos(), cockpit.view.lookDir());
   for (const [id, it] of consoles.items) it.el.classList.toggle('guide', cockpit.guide?.where === 'console' && cockpit.guide.id === id && consoles.focused !== id);
   // dentro de la consola abierta, resaltar el control exacto que pide el paso
@@ -485,6 +507,7 @@ function frame(nowMs: number) {
   } else if (looking || press || document.pointerLockElement) showTip(null, false);
   const lf = cockpit.view.lookDir();
   audio.setHead({ x: lf.x, y: lf.y, z: lf.z }, { x: 0, y: 0, z: 1 });
+  audio.inRoom = !!scene.stationView;
   audio.update(sim, dt, started);
   // la guía cambió de control: aviso sonoro breve
   const gk = cockpit.guide ? cockpit.guide.id + cockpit.guide.text : '';

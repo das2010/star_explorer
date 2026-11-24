@@ -102,9 +102,9 @@ export function systemFromCatalog(st: CatalogStar): SystemDef {
       elements: el(384_400e3, 0.0549, 5.145, 125, 318, 135, earth.mass, M_MOON),
       surface: { albedo: 0.12, emissivity: 0.95, composition: ['regolito', 'basalto (mares)', 'anortosita (tierras altas)'], tidallyLocked: true },
       look: { type: 'moon', teq: 270, seed: 3474 } });
-    bodies.push({ id: 'selene', name: 'Estación Selene', kind: 'station', parent: 'luna', mass: 2.6e7, radius: 160, provenance: 'escenario',
-      elements: el(5_000e3, 0.0008, 12, 40, 0, 0, M_MOON, 2.6e7),
-      surface: { albedo: 0.5, emissivity: 0.8, composition: ['aluminio', 'paneles'], crossSection: 26_000 } });
+    bodies.push({ id: 'selene', name: 'Estación Selene', kind: 'station', parent: 'luna', mass: 6.5e5, radius: 120, provenance: 'escenario',
+      elements: el(5_000e3, 0.0008, 12, 40, 0, 0, M_MOON, 6.5e5),
+      surface: { albedo: 0.5, emissivity: 0.8, composition: ['aluminio', 'tela beta', 'malla de oro', 'radiadores'], crossSection: 2_400 } });
   } else {
     const named = st.pl ?? [];
     const evolved = sp.cls === 'wd' || sp.cls === 'giant' || sp.cls === 'bd';

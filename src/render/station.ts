@@ -20,24 +20,36 @@ export const PORT_Z = 59.42;
 const RING_Z = 15;   // anillo principal: altura sobre el eje
 
 /**
- * Medidas de cada estación. Umbral: tres módulos, un anillo de 45 m (12 módulos, ~0,3 g), celosía de 20 m y cuatro alas.
- * Selene (órbita lunar): la misma arquitectura a otra escala, como una estación de varias décadas de expansión: dos
- * anillos contrarrotantes de 110 m (24 módulos cada uno, ~0,8 g; giran en sentidos opuestos para que el momento angular
- * total sea nulo y la estación se pueda orientar sin pelear contra un giróscopo gigante), celosía de 70 m con tres
- * bancos de radiadores, celosía exterior de 110 m con ocho alas de 52 m y un módulo de descenso lunar en el puerto −Y.
+ * Medidas de cada estación.
+ * · Umbral: tres módulos, un anillo de 45 m (12 módulos, ~0,3 g), celosía de 20 m y cuatro alas solares.
+ * · Selene: estación científica autopropulsada (sci). Comparte el puerto, el nodo, las ventanas y las luces, pero no tiene
+ *   anillo ni alas grandes. A lo largo de su eje (radial: la estabiliza el gradiente de marea): nodo → laboratorio rígido
+ *   → hábitat inflable → nodo científico con dos brazos de instrumentos (radar de apertura sintética con reflector de
+ *   malla de 16 m, plataforma de percepción remota mirando a la Luna, telescopio con parasol, magnetómetro) → celosía con
+ *   tanques de xenón, radiadores del hábitat y dos alas solares enrollables → botalón de 55 m con radiadores en abanico
+ *   que caben en el cono de sombra del escudo → reactor de fisión con escudo de sombra → seis propulsores de efecto Hall.
+ *   Con esa propulsión eléctrica nuclear la estación puede reubicarse: subir o bajar su órbita o volver a la de la Tierra.
  */
 const VARIANTS = {
   umbral: { name: 'UMBRAL', sub: 'ESTACIÓN ORBITAL · CENIZA · HR 7703', ringR: 45, ringN: 12, spokes: 3, omega: 0.25, ring2Z: null as number | null,
-    trussBot: -12, alphaLen: 31, wingRows: 2, wingL: 34, wingW: 11, radZ: [-2], radN: 3, labels: [1, 7], cargo: 'CARGA · UMBRAL 07', lander: false },
-  selene: { name: 'SELENE', sub: 'ESTACIÓN ORBITAL · LUNA · SISTEMA SOLAR', ringR: 110, ringN: 24, spokes: 4, omega: 0.27, ring2Z: -36 as number | null,
-    trussBot: -62, alphaLen: 110, wingRows: 4, wingL: 52, wingW: 14, radZ: [-2, -18, -54], radN: 5, labels: [1, 13], cargo: 'CARGA · SELENE 12', lander: true },
+    trussBot: -12, trussTop: 8, alphaLen: 31, wingRows: 2, wingZ: null as number[] | null, wingL: 34, wingW: 11, radZ: [-2], radN: 3, labels: [1, 7],
+    cargo: 'CARGA · UMBRAL 07', lander: false, sci: false,
+    modules: [[40.6, 49.4, 2.25], [31.4, 40.4, 2.25], [22.2, 31.2, 2.1]] as [number, number, number][],
+    joints: [[22.2, 22.2, 0, 2.1], [31.2, 31.4, 2.1, 2.25], [40.4, 40.6, 2.25, 2.25], [49.4, 49.4, 2.25, 0]] as [number, number, number, number][],
+    evaZ: [26, 35, 44] },
+  selene: { name: 'SELENE', sub: 'ESTACIÓN CIENTÍFICA · ÓRBITA LUNAR', ringR: 45, ringN: 12, spokes: 3, omega: 0, ring2Z: null as number | null,
+    trussBot: -40, trussTop: 19, alphaLen: 0, wingRows: 1, wingZ: [6] as number[] | null, wingL: 26, wingW: 6, radZ: [-4], radN: 3, labels: [] as number[],
+    cargo: 'CARGA · SELENE 12', lander: true, sci: true,
+    modules: [[40.6, 49.4, 2.25]] as [number, number, number][],
+    joints: [[40.2, 40.6, 0, 2.25], [49.4, 49.4, 2.25, 0], [26.9, 27.0, 0, 0]] as [number, number, number, number][],
+    evaZ: [44] },
 };
 export type StationVariant = keyof typeof VARIANTS;
 
 export interface StationModel {
   group: THREE.Group;
   /** t: tiempo de simulación (s) · now: tiempo real (s) · sunLocal: dirección a la estrella en el marco de la estación. */
-  update(t: number, now: number, sunLocal: THREE.Vector3 | null): void;
+  update(t: number, now: number, sunLocal: THREE.Vector3 | null, homeLocal?: THREE.Vector3 | null): void;
   setEnv(env: THREE.Texture, k: number): void;
   /** Los focos del puerto sólo existen cerca (cada luz se evalúa en cada píxel de cada material del exterior). */
   setNear(near: boolean): void;
@@ -253,7 +265,7 @@ function mmodTextures() {
 export function buildStationModel(variant: StationVariant = 'umbral'): StationModel {
   const CF = VARIANTS[variant];
   const FINE: THREE.Mesh[] = [];   // mallas de piezas finas (se ocultan donde no llegan a 1,5 px)
-  const RING_R = CF.ringR, T0 = CF.trussBot, A1 = T0 - 3, A0 = A1 - CF.alphaLen;
+  const RING_R = CF.ringR, T0 = CF.trussBot, TT = CF.trussTop, A1 = T0 - 3, A0 = A1 - CF.alphaLen;
   const group = new THREE.Group();
   group.name = variant;
   const hullT = hullTextures(), mmodT = mmodTextures(), mliT = mliTextures(5), radT = radiatorTextures2(), solT = solarCells(), mliC = mliColor(5);
@@ -617,7 +629,7 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
   }
 
   // ── 3 · módulos presurizados (blindaje MMOD, anillos de unión, palés de experimentos, asideros) ──
-  const modules: [number, number, number][] = [[40.6, 49.4, 2.25], [31.4, 40.4, 2.25], [22.2, 31.2, 2.1]];
+  const modules = CF.modules;
   for (const [z0, z1, r] of modules) {
     S.tint.copy(ageTint()); S.add(latheZ([[0, z0], [r * 0.6, z0 + 0.05], [r * 0.93, z0 + 0.35], [r, z0 + 0.8], [r, z1 - 0.8], [r * 0.93, z1 - 0.35], [r * 0.6, z1 - 0.05], [0, z1]], 48), mmodCore); S.tint.setRGB(1, 1, 1);
     for (const z of [z0 + 0.8, z1 - 0.8]) S.add(new THREE.TorusGeometry(r + 0.03, 0.06, 8, 64).translate(0, 0, z), M.alu);
@@ -669,7 +681,7 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
   // pestillos y, por afuera, mangueras puente que continúan el haz de líneas de servicio de un módulo al otro pegadas a
   // los domos. [z del extremo de abajo, z del de arriba, radio del módulo de abajo, del de arriba]; radio 0 = sin manguera
   {
-    const joints: [number, number, number, number][] = [[22.2, 22.2, 0, 2.1], [31.2, 31.4, 2.1, 2.25], [40.4, 40.6, 2.25, 2.25], [49.4, 49.4, 2.25, 0]];
+    const joints = CF.joints;
     for (const [za, zb, ra, rb] of joints) {
       const rc = 1.26, z0 = za - 0.14, z1 = zb + 0.14, zm = (za + zb) / 2;
       S.add(cylZ(rc, rc, z0, z1, 48), M.beta);                                                        // cuerpo con su manta
@@ -691,7 +703,8 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
     }
   }
 
-  // ── 4 · cubo no giratorio y cojinete del anillo ──
+  // ── 4 · cubo no giratorio y cojinete del anillo (las estaciones con anillo) ──
+  if (!CF.sci) {
   S.add(latheZ([[0, 8.0], [3.0, 8.0], [4.6, 9.2], [5.6, 10.6], [5.8, 12.0], [5.8, 18.0], [5.6, 19.4], [4.6, 20.8], [3.0, 21.6], [2.1, 22.25], [0, 22.25]], 64), mmodHub);
   S.add(new THREE.TorusGeometry(5.95, 0.22, 12, 96).translate(0, 0, RING_Z - 1.6), M.dark);
   S.add(new THREE.TorusGeometry(5.95, 0.22, 12, 96).translate(0, 0, RING_Z + 1.6), M.dark);
@@ -707,6 +720,7 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
     const g = new THREE.CylinderGeometry(5.82, 5.82, 3.2, 64, 1, true, -0.9, 1.8); g.rotateX(Math.PI / 2); g.translate(0, 0, 11.9);
     S.add(g, nm);
   }
+  }
 
   // ── 5 · celosía, radiadores, articulación alfa ──
   const trussLine = (z0: number, z1: number, h: number, P: Parts) => {
@@ -717,11 +731,11 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
       if (z + 2 * h <= z1 + 1e-6) for (let i = 0; i < 4; i++) { const a = c[i], b = c[(i + 1) % 4]; P.add(tubeGeo(V3(a.x, a.y, z), V3(b.x, b.y, z + 2 * h), 0.045, 6), M.truss); }
     }
   };
-  trussLine(T0, 8, 1.8, S);
+  trussLine(T0, TT, 1.8, S);
   // líneas de amoníaco por dentro de la celosía, sobre travesaños que van de larguero a larguero (cada 1,8 m)
-  pipeRun(S, V3(1.1, -1.8, T0 + 0.4), V3(1.1, -1.8, 7.6), V3(0, 1, 0), V3(1, 0, 0), [0.06, 0.06, 0.035, 0.035, 0.025], 0.14, 0.55, 1.8);
-  pipeRun(S, V3(-1.8, 0.9, T0 + 0.4), V3(-1.8, 0.9, 7.6), V3(1, 0, 0), V3(0, 1, 0), [0.05, 0.03, 0.03], 0.12, 0.55, 1.8);
-  for (let z = T0 + 0.4 + 0.9; z < 7.6; z += 1.8) {
+  pipeRun(S, V3(1.1, -1.8, T0 + 0.4), V3(1.1, -1.8, TT - 0.4), V3(0, 1, 0), V3(1, 0, 0), [0.06, 0.06, 0.035, 0.035, 0.025], 0.14, 0.55, 1.8);
+  pipeRun(S, V3(-1.8, 0.9, T0 + 0.4), V3(-1.8, 0.9, TT - 0.4), V3(1, 0, 0), V3(0, 1, 0), [0.05, 0.03, 0.03], 0.12, 0.55, 1.8);
+  for (let z = T0 + 0.4 + 0.9; z < TT - 0.4; z += 1.8) {
     S.add(tubeGeo(V3(-1.8, -1.8, z), V3(1.8, -1.8, z), 0.04, 6), M.truss);
     S.add(tubeGeo(V3(-1.8, -1.8, z), V3(-1.8, 1.8, z), 0.04, 6), M.truss);
   }
@@ -744,14 +758,16 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
     }
   }
   // articulación alfa (cojinete grande) entre la celosía interior y la exterior giratoria
-  S.add(cylZ(2.6, 2.6, T0 - 1.2, T0, 48), M.dark);
-  S.add(new THREE.TorusGeometry(2.62, 0.12, 8, 64).translate(0, 0, T0 - 0.6), M.alu);
+  if (!CF.sci) {
+    S.add(cylZ(2.6, 2.6, T0 - 1.2, T0, 48), M.dark);
+    S.add(new THREE.TorusGeometry(2.62, 0.12, 8, 64).translate(0, 0, T0 - 0.6), M.alu);
+  }
 
   // ── 6 · antenas y equipos del extremo nadir ──
-  S.add(cylZ(1.3, 1.6, A1, T0 - 1.2, 24), M.mmod);   // base de la celosía exterior (fija al cojinete)
+  if (!CF.sci) S.add(cylZ(1.3, 1.6, A1, T0 - 1.2, 24), M.mmod);   // base de la celosía exterior (fija al cojinete)
 
   // brazo robótico plegado junto al nodo: base, dos tramos, codo, muñeca y efector
-  {
+  if (!CF.sci) {
     const base = V3(0, 2.3, 46.0);
     S.add(cylZ(0.35, 0.35, 0, 0.5, 20).applyMatrix4(M4(base, qFrom(Z, V3(0, 1, 0)))), M.alu);
     const shoulder = base.clone().add(V3(0, 0.55, 0)), elbow = V3(1.2, 3.0, 38.6), wrist = V3(-0.4, 3.0, 44.4);
@@ -812,12 +828,12 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
     };
     cam(V3(0, -2.6, 54.6), V3(0, -1, 0.35).normalize(), 1.0, V3(0, 0, PORT_Z));          // mira el puerto desde abajo
     cam(V3(-2.4, 0, 49.6), V3(-1, 0, 0.5).normalize(), 1.4, V3(-6.6, 0, 52.8));          // mira la escotilla de EVA
-    cam(V3(0, 2.25, 36), V3(0, 1, 0), 0.8, V3(0, 2.3, 46));                               // a lo largo de los módulos
+    if (!CF.sci) cam(V3(0, 2.25, 36), V3(0, 1, 0), 0.8, V3(0, 2.3, 46));                  // a lo largo de los módulos
     // antena de banda S en mástil sobre el nodo
     S.add(tubeGeo(V3(1.8, -1.8, 54.4), V3(3.0, -3.0, 55.4), 0.05, 8), M.alu);
     S.add(new THREE.SphereGeometry(0.6, 24, 10, 0, Math.PI * 2, 0, 0.6).applyMatrix4(M4(V3(3.15, -3.15, 55.5), qFrom(V3(0, 1, 0), V3(1, -1, 0.6)))), M.alu);
     // focos de EVA a lo largo de los módulos
-    for (const z of [26, 35, 44]) for (const a of [1.05, 4.15]) {   // entre los asideros (45°, 225°) y las ventanas
+    for (const z of CF.evaZ) for (const a of [1.05, 4.15]) {   // entre los asideros (45°, 225°) y las ventanas
       const L = evaLight(z, a);
       floodlight(S, L.c, L.aim, L.n, 0.8);
       S.add(tubeGeo(L.n.clone().multiplyScalar(2.22).setZ(z), L.c.clone().addScaledVector(L.n, -0.13), 0.03, 8), M.alu);   // pedestal
@@ -826,8 +842,9 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
   // ── equipos reemplazables en la celosía: cajas grises y doradas, bandejas de cable ──
   {
     const r = rng(808);
-    for (let z = T0 + 1.5; z < 7; z += 2.4) for (const [x, y] of [[2.0, 0], [-2.0, 0], [0, 2.0], [0, -2.0]] as [number, number][]) {
+    for (let z = T0 + 1.5; z < TT - 1; z += 2.4) for (const [x, y] of [[2.0, 0], [-2.0, 0], [0, 2.0], [0, -2.0]] as [number, number][]) {
       if (r() < 0.45) continue;
+      if (CF.sci && ((z > -24 && z < -7) || Math.abs(z - 6) < 2.5)) continue;          // tanques de propulsante y articulación de las alas
       if (CF.ring2Z !== null && Math.abs(z - CF.ring2Z) < 8.5) continue;                   // dentro del cubo del segundo anillo
       if (CF.radZ.some(zr => Math.abs(z - zr) < 3.4) && y) continue;                     // donde salen los radiadores
       const big = r() < 0.4;
@@ -843,8 +860,320 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
       S.add(tubeGeo(hc.clone().add(V3(0, 0, -0.25)), hc.clone().add(V3(0, 0, 0.25)), 0.02, 6), M.gold);
       for (const dz of [-0.25, 0.25]) S.add(tubeGeo(hc.clone().add(V3(0, 0, dz)), hc.clone().add(V3(0, 0, dz)).addScaledVector(out, -0.07), 0.016, 6), M.gold);
     }
-    S.add(new RoundedBoxGeometry(0.25, 0.12, 8 - T0 - 0.5, 2, 0.03).translate(1.95, 1.4, (8 + T0) / 2), M.mliGold);   // bandeja de cables con manta
+    S.add(new RoundedBoxGeometry(0.25, 0.12, TT - T0 - 0.5, 2, 0.03).translate(1.95, 1.4, (TT + T0) / 2), M.mliGold);   // bandeja de cables con manta
   }
+
+  // ════ ESTACIÓN CIENTÍFICA AUTOPROPULSADA (Selene) ════
+  let plumeMat: THREE.ShaderMaterial | null = null;
+  let radHot: THREE.MeshStandardMaterial | null = null;
+  const thrGlow = new THREE.MeshBasicMaterial({ color: 0x6a7cff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+  let hga: THREE.Group | null = null, hgaDish: THREE.Group | null = null;
+  if (CF.sci) {
+    /** Celosía de cuatro largueros entre a y b (sección cuadrada de lado 2h), con cuadros y diagonales. */
+    const trussAB = (a: V, b: V, h: number, rl = 0.06, every = 2 * h) => {
+      const d = b.clone().sub(a), L = d.length(), u = d.clone().normalize();
+      const s1 = Math.abs(u.z) < 0.9 ? Z.clone().cross(u).normalize() : V3(1, 0, 0).cross(u).normalize(), s2 = u.clone().cross(s1).normalize();
+      const c = [[1, 1], [-1, 1], [-1, -1], [1, -1]].map(([p, q]) => s1.clone().multiplyScalar(p * h).addScaledVector(s2, q * h));
+      for (const o of c) S.add(tubeGeo(a.clone().add(o), b.clone().add(o), rl, 8), M.truss);
+      const n = Math.max(1, Math.round(L / every));
+      for (let k = 0; k <= n; k++) {
+        const p = a.clone().addScaledVector(u, (L * k) / n);
+        for (let i = 0; i < 4; i++) S.add(tubeGeo(p.clone().add(c[i]), p.clone().add(c[(i + 1) % 4]), rl * 0.7, 6), M.truss);
+        if (k < n) { const q = a.clone().addScaledVector(u, (L * (k + 1)) / n); for (let i = 0; i < 4; i++) S.add(tubeGeo(p.clone().add(c[i]), q.clone().add(c[(i + 1) % 4]), rl * 0.55, 6), M.truss); }
+      }
+    };
+
+    // ── hábitat inflable (z 27,0–40,2): piel blanda de capas (tela beta por fuera) sobre un núcleo rígido, con bandas
+    // de retención de kevlar en relieve, anillos rígidos en los extremos y dos filas de ventanas pequeñas ──
+    const HZ0 = 27.0, HZ1 = 40.2, HR = 4.2;
+    const prof: [number, number][] = [[1.45, HZ0], [1.6, HZ0 + 0.15], [HR * 0.72, HZ0 + 0.75], [HR * 0.93, HZ0 + 1.6], [HR, HZ0 + 2.6], [HR, HZ1 - 2.6], [HR * 0.93, HZ1 - 1.6], [HR * 0.72, HZ1 - 0.75], [1.6, HZ1 - 0.15], [1.45, HZ1]];
+    S.add(latheZ([[0, HZ0], ...prof, [0, HZ1]], 72), M.beta);
+    const strap = new THREE.MeshStandardMaterial({ color: 0xd9d4c7, roughness: 0.85, metalness: 0 });
+    for (let k = 0; k < 18; k++) {                                                            // bandas meridianas
+      const a = (k / 18) * Math.PI * 2, n = V3(Math.cos(a), Math.sin(a), 0);
+      for (let i = 1; i < prof.length - 2; i++) {
+        const p0 = n.clone().multiplyScalar(prof[i][0] + 0.03).setZ(prof[i][1]), p1 = n.clone().multiplyScalar(prof[i + 1][0] + 0.03).setZ(prof[i + 1][1]);
+        S.add(tubeGeo(p0, p1, 0.04, 5), strap);
+      }
+    }
+    for (const z of [HZ0 + 2.6, HZ0 + 4.8, (HZ0 + HZ1) / 2, HZ1 - 4.8, HZ1 - 2.6]) S.add(new THREE.TorusGeometry(HR + 0.03, 0.045, 6, 96).translate(0, 0, z), strap);
+    for (const z of [HZ0, HZ1]) { S.add(cylZ(1.62, 1.62, z - 0.25, z + 0.25, 48), M.alu); S.add(new THREE.TorusGeometry(1.64, 0.06, 8, 48).translate(0, 0, z), M.dark); }
+    for (const zc of [31.0, 36.2]) for (let k = 0; k < 6; k++) {
+      const a = (k / 6) * Math.PI * 2 + (zc > 33 ? Math.PI / 6 : 0), n = V3(Math.cos(a), Math.sin(a), 0);
+      windowAt(S, n.clone().multiplyScalar(HR + 0.02).setZ(zc), n, Z, 0.5, 0.5, 0.25, pickLight(0.7, 0.15), pickCover(0.15, 0.2));
+    }
+    {
+      const name = decalTexture([{ text: CF.name, size: 150, color: '#1b2c4a', weight: 800 }, { text: CF.sub, size: 40, color: '#1b2c4a', weight: 600 }], 2048, 320);
+      const nm = new THREE.MeshStandardMaterial({ map: name, transparent: true, roughness: 0.8, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
+      for (const a0 of [Math.PI / 6 + 0.35, Math.PI + Math.PI / 6 + 0.35]) {
+        const g = new THREE.CylinderGeometry(HR + 0.05, HR + 0.05, 1.6, 64, 1, true, a0, 1.0); g.rotateX(Math.PI / 2); g.translate(0, 0, 33.6); S.add(g, nm);
+      }
+    }
+
+    // ventanas de la sala de mando del laboratorio (coinciden con las aberturas del interior: stationRoom.ts)
+    for (const [ang, zc, w] of [[0, 45.75, 0.8], [0, 46.55, 0.8], [Math.PI / 4, 46.15, 0.5], [-Math.PI / 4, 46.15, 0.5]] as [number, number, number][]) {
+      const n = V3(Math.cos(ang), Math.sin(ang), 0);
+      windowAt(S, n.clone().multiplyScalar(2.25 / Math.cos(0)).setZ(zc), n, Z, w, 0.5, 0.12, 1, 0);
+    }
+    // ── nodo científico (z 19–26,9): cuatro puertos radiales; a ±X salen los brazos de instrumentos ──
+    S.add(latheZ([[0, 19], [1.6, 19.05], [2.2, 19.4], [2.3, 20.0], [2.3, 26.1], [2.0, 26.6], [1.4, 26.9], [0, 26.95]], 48), mmodCore);
+    for (const [ax, ay] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as [number, number][]) {
+      const g = new THREE.CylinderGeometry(0.95, 1.05, 0.9, 32); g.applyMatrix4(M4(V3(ax * 2.55, ay * 2.55, 23), qFrom(V3(0, 1, 0), V3(ax, ay, 0)))); S.add(g, M.alu);
+    }
+    for (let k = 0; k < 4; k++) { const a = (k / 4) * Math.PI * 2 + Math.PI / 4, n = V3(Math.cos(a), Math.sin(a), 0);
+      windowAt(S, n.clone().multiplyScalar(2.3).setZ(24.6), n, Z, 0.4, 0.4, 0.2, pickLight(0.4, 0.5), 0); }
+    // propulsores de control de actitud (químicos): cuatro bloques de cuatro toberas
+    for (let k = 0; k < 4; k++) {
+      const a = (k / 4) * Math.PI * 2 + Math.PI / 4, n = V3(Math.cos(a), Math.sin(a), 0), t = V3(-n.y, n.x, 0), c = n.clone().multiplyScalar(2.65).setZ(20.6);
+      S.add(rbox(0.5, 0.5, 0.6, c, new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(t, n, Z)), 0.06), M.mliGold);
+      for (const d of [n, t, t.clone().negate(), Z.clone()]) S.add(cylZ(0.04, 0.09, 0, 0.16, 12).applyMatrix4(M4(c.clone().addScaledVector(d, 0.3), qFrom(Z, d))), M.dark);
+    }
+    trussAB(V3(3.0, 0, 23), V3(26, 0, 23), 0.55);                                             // brazo +X
+    trussAB(V3(-3.0, 0, 23), V3(-26, 0, 23), 0.55);                                           // brazo −X
+    // +X: plataforma de percepción remota que mira a la Luna (−Z): cámara multiespectral, altímetro láser, espectrómetro
+    // de rayos gamma en su propio mástil y una cámara infrarroja térmica, sobre una placa con radiador
+    {
+      const o = V3(26.6, 0, 22.2);
+      S.add(boxGeo(3.4, 3.0, 0.25, o), M.dark);
+      S.add(boxGeo(3.3, 2.9, 0.03, o.clone().add(V3(0, 0, 0.14))), M.rad);
+      S.add(rbox(1.2, 1.0, 1.1, o.clone().add(V3(-0.8, 0.6, -0.7)), undefined, 0.08), M.mliGold);
+      S.add(cylZ(0.38, 0.32, -1.6, -0.2, 32).translate(o.x - 0.8, o.y + 0.6, o.z), M.dark);          // cámara
+      S.add(new THREE.CircleGeometry(0.28, 32).rotateX(Math.PI).translate(o.x - 0.8, o.y + 0.6, o.z - 1.61), M.glass);
+      S.add(rbox(0.8, 0.8, 0.9, o.clone().add(V3(0.8, -0.7, -0.6)), undefined, 0.06), M.mli);
+      S.add(cylZ(0.16, 0.16, -1.2, -0.1, 20).translate(o.x + 0.8, o.y - 0.7, o.z), M.alu);           // altímetro
+      S.add(rbox(1.0, 0.9, 0.7, o.clone().add(V3(0.9, 0.8, -0.5)), undefined, 0.06), M.mliGold);   // infrarrojo térmico
+      S.add(tubeGeo(o.clone().add(V3(1.7, 0, 0)), o.clone().add(V3(5.5, 0, -1.2)), 0.05, 8), M.alu);   // mástil del espectrómetro
+      S.add(new THREE.SphereGeometry(0.32, 20, 14).translate(o.x + 5.6, o.y, o.z - 1.25), M.mliGold);
+    }
+    // −X: radar de apertura sintética: reflector de malla dorada de 16 m mirando a la Luna, con aro rígido, 24 costillas
+    // y el alimentador sobre un trípode en el foco
+    {
+      const c = V3(-27, 0, 17.6), R0 = 8, f = 6.4;
+      const depth = (rr: number) => (rr * rr) / (4 * f);
+      const prof2: [number, number][] = []; for (let i = 0; i <= 12; i++) { const rr = (R0 * i) / 12; prof2.push([rr, -depth(rr)]); }
+      const meshMat = new THREE.MeshStandardMaterial({ color: 0xc9a14a, roughness: 0.55, metalness: 0.85, side: THREE.DoubleSide });
+      // cóncavo hacia −Z (la Luna): el vértice arriba, junto al mástil, y el borde 2,5 m más abajo
+      S.add(latheZ([...prof2].reverse(), 64).translate(c.x, c.y, c.z), meshMat);
+      S.add(new THREE.TorusGeometry(R0, 0.09, 8, 128).translate(c.x, c.y, c.z - depth(R0)), M.truss);
+      for (let k = 0; k < 24; k++) {
+        const a = (k / 24) * Math.PI * 2, n = V3(Math.cos(a), Math.sin(a), 0);
+        for (let i = 0; i < 6; i++) {
+          const r0 = (R0 * i) / 6, r1 = (R0 * (i + 1)) / 6;
+          S.add(tubeGeo(c.clone().addScaledVector(n, r0).setZ(c.z - depth(r0) + 0.04), c.clone().addScaledVector(n, r1).setZ(c.z - depth(r1) + 0.04), 0.025, 4), M.truss);
+        }
+      }
+      for (let k = 0; k < 3; k++) { const a = (k / 3) * Math.PI * 2 + 0.3, n = V3(Math.cos(a), Math.sin(a), 0);
+        S.add(tubeGeo(c.clone().addScaledVector(n, R0 * 0.92).setZ(c.z - depth(R0 * 0.92)), c.clone().setZ(c.z - f + 0.4), 0.05, 8), M.alu); }
+      S.add(rbox(0.7, 0.7, 0.8, c.clone().setZ(c.z - f + 0.2), undefined, 0.08), M.mliGold);          // alimentador
+      S.add(tubeGeo(V3(-26, 0, 22.5), c.clone().setZ(c.z + 0.2), 0.12, 12), M.alu);                   // mástil al brazo
+    }
+    // telescopio (puerto +Y): tubo de 2,6 m con parasol largo abierto, puerta de la apertura abierta y su módulo de servicio
+    {
+      const q = qFrom(Z, V3(0, 1, 0)), at = (g: THREE.BufferGeometry, y: number) => g.applyMatrix4(M4(V3(0, y, 23), q));
+      S.add(at(cylZ(1.25, 1.25, 0, 1.6, 40), 3.0), M.mli);                                                // módulo de servicio
+      S.add(at(cylZ(1.3, 1.3, 0, 7.5, 48), 4.6), M.mliGold);                                             // tubo óptico
+      S.add(at(cylZ(1.42, 1.42, 0, 4.2, 48, true), 12.1), M.mli);                                        // parasol
+      for (const y of [4.6, 12.1, 16.3]) S.add(at(new THREE.TorusGeometry(1.42, 0.05, 6, 48), y), M.alu);
+    }
+    // magnetómetro: mástil de 14 m hacia −Y con el sensor en la punta (lejos de las corrientes de la estación)
+    S.add(tubeGeo(V3(0, -3.0, 23), V3(0, -17, 23), 0.06, 8), M.truss);
+    S.add(new RoundedBoxGeometry(0.3, 0.3, 0.3, 2, 0.04).translate(0, -17.2, 23), M.mliGold);
+
+    // ── tanques de xenón (propulsante de los motores eléctricos): dos grupos de cuatro esferas con manta y zunchos ──
+    for (const zc of [-11, -20]) for (let k = 0; k < 4; k++) {
+      const a = (k / 4) * Math.PI * 2 + Math.PI / 4, n = V3(Math.cos(a), Math.sin(a), 0), c = n.clone().multiplyScalar(4.0).setZ(zc);
+      S.add(new THREE.SphereGeometry(1.75, 40, 24).translate(c.x, c.y, c.z), M.mli);
+      S.add(new THREE.TorusGeometry(1.77, 0.05, 6, 48).translate(c.x, c.y, c.z), M.alu);
+      for (const dz of [-1.0, 1.0]) S.add(tubeGeo(c.clone().addScaledVector(n, -1.4).setZ(zc + dz), n.clone().multiplyScalar(1.85).setZ(zc + dz), 0.07, 8), M.truss);
+      S.add(tubeGeo(c.clone().setZ(zc + 1.75), n.clone().multiplyScalar(1.9).setZ(zc + 2.6), 0.03, 6), M.gold);   // línea de alimentación
+    }
+    // articulación alfa de las alas solares enrollables (giran con la estrella)
+    S.add(cylZ(2.5, 2.5, 5.2, 6.8, 48), M.dark);
+    S.add(new THREE.TorusGeometry(2.52, 0.1, 8, 64).translate(0, 0, 6), M.alu);
+
+    // ── botalón del reactor (z −40 → −95): celosía triangular desplegable con bandeja de cables de potencia ──
+    S.add(cylZ(2.7, 1.4, -41.6, -40.0, 48), M.dark);                                                     // placa de transición
+    const tri = [0, 1, 2].map(i => { const a = (i / 3) * Math.PI * 2 + Math.PI / 2; return V3(Math.cos(a) * 1.2, Math.sin(a) * 1.2, 0); });
+    for (const p of tri) S.add(tubeGeo(p.clone().setZ(-41.6), p.clone().setZ(-95), 0.07, 8), M.truss);
+    for (let z = -41.6; z > -95; z -= 2.4) for (let i = 0; i < 3; i++) {
+      S.add(tubeGeo(tri[i].clone().setZ(z), tri[(i + 1) % 3].clone().setZ(z), 0.045, 6), M.truss);
+      if (z - 2.4 > -95) S.add(tubeGeo(tri[i].clone().setZ(z), tri[(i + 1) % 3].clone().setZ(z - 2.4), 0.035, 6), M.truss);
+    }
+    S.add(new RoundedBoxGeometry(0.22, 0.12, 52, 2, 0.03).translate(0, 0.35, -68), M.mliGold);
+    // radiadores en abanico (±X, ±Y): de canto al reactor y más angostos hacia él, para quedar dentro del cono de sombra
+    // del escudo (el escudo sólo protege un cono: lo que sobresale recibiría la radiación directa del núcleo)
+    // ola 5: el lado del reactor de cada panel está a ≈ 800 K (rojo apagado, visible a la sombra); el del lado de la
+    // estación, a ≈ 400 K (nada visible). Mapa de emisión propio (segundo juego de coordenadas: 0 lado frío, 1 caliente)
+    const glowT = (() => { const { c, x } = canvas(4, 256); const g = x.createLinearGradient(0, 256, 0, 0);
+      g.addColorStop(0, '#000000'); g.addColorStop(0.72, '#000000'); g.addColorStop(0.9, '#1c0300'); g.addColorStop(1, '#4a0c03'); x.fillStyle = g; x.fillRect(0, 0, 4, 256);
+      const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.channel = 1; return t; })();
+    const radDbl = (M.rad as THREE.MeshStandardMaterial).clone();
+    radDbl.emissive.setHex(0xffffff); radDbl.emissiveMap = glowT; radDbl.emissiveIntensity = 0.45; radHot = radDbl;
+    for (const d of [V3(1, 0, 0), V3(-1, 0, 0), V3(0, 1, 0), V3(0, -1, 0)]) {
+      const zA = -45, zB = -92, wA = 10.5, wB = 3.0, r0 = 1.3;
+      const P = (rr: number, z: number) => d.clone().multiplyScalar(rr).setZ(z);
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute([...P(r0, zA).toArray(), ...P(r0 + wA, zA).toArray(), ...P(r0 + wB, zB).toArray(), ...P(r0, zB).toArray()], 3));
+      g.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 4, 0, 4], 2));
+      g.setAttribute('uv1', new THREE.Float32BufferAttribute([0.5, 0, 0.5, 0, 0.5, 1, 0.5, 1], 2));
+      g.setIndex([0, 1, 2, 0, 2, 3]); g.computeVertexNormals();
+      S.add(g, radDbl);
+      S.add(tubeGeo(P(r0, zA), P(r0, zB), 0.09, 8), M.alu);                                          // colector de entrada
+      S.add(tubeGeo(P(r0 + wA, zA), P(r0 + wB, zB), 0.06, 8), M.alu);                                // borde exterior
+      for (let k = 1; k < 12; k++) { const tt = k / 12, z = zA + (zB - zA) * tt, w = wA + (wB - wA) * tt; S.add(tubeGeo(P(r0, z), P(r0 + w, z), 0.025, 4), M.alu); }   // caños de calor
+    }
+    // conversión de potencia (dos turboalternadores Brayton) junto al escudo, del lado de la estación
+    for (const sg of [1, -1]) {
+      S.add(cylZ(0.65, 0.65, -94.2, -91.4, 24).translate(sg * 2.0, 0, 0), M.alu);
+      S.add(tubeGeo(V3(sg * 2.0, 0, -94.2), V3(sg * 0.6, 0, -96.8), 0.14, 10), M.mli);
+    }
+    // escudo de sombra (hidruro de litio y tungsteno): el lado ancho hacia la estación
+    S.add(latheZ([[0, -96.7], [1.45, -96.7], [2.65, -95.1], [2.65, -94.8], [0, -94.8]], 64), M.dark);
+    S.add(new THREE.TorusGeometry(2.66, 0.06, 6, 64).translate(0, 0, -94.95), M.alu);
+    // reactor: recipiente con manta, domo y ocho tambores de control alrededor
+    S.add(latheZ([[0, -101.3], [0.6, -101.2], [0.9, -100.8], [0.9, -97.2], [0.7, -96.8], [0, -96.75]], 40), M.mliGold);
+    for (let k = 0; k < 8; k++) { const a = (k / 8) * Math.PI * 2; S.add(cylZ(0.17, 0.17, -100.4, -97.4, 16).translate(Math.cos(a) * 1.06, Math.sin(a) * 1.06, 0), M.dark); }
+    // placa de los propulsores (detrás del reactor, lejos de la estación) y seis propulsores Hall en cardanes
+    S.add(cylZ(2.3, 2.3, -102.0, -101.6, 48), M.dark);
+    for (let k = 0; k < 3; k++) { const a = (k / 3) * Math.PI * 2; S.add(tubeGeo(V3(Math.cos(a) * 0.9, Math.sin(a) * 0.9, -101.2), V3(Math.cos(a) * 2.0, Math.sin(a) * 2.0, -101.6), 0.08, 8), M.truss); }
+    const thr: V[] = [];
+    for (let k = 0; k < 6; k++) {
+      const a = (k / 6) * Math.PI * 2 + Math.PI / 6, c = V3(Math.cos(a) * 1.55, Math.sin(a) * 1.55, -102.0);
+      thr.push(c);
+      S.add(cylZ(0.42, 0.42, -102.9, -102.0, 32).translate(c.x, c.y, 0), M.dark);                    // cuerpo
+      S.add(new THREE.TorusGeometry(0.3, 0.06, 8, 32).translate(c.x, c.y, -102.92), M.alu);         // canal anular
+      { const ring = new THREE.Mesh(new THREE.RingGeometry(0.22, 0.38, 32).rotateX(Math.PI).translate(c.x, c.y, -102.95), thrGlow); ring.renderOrder = 3; group.add(ring); }
+      S.add(cylZ(0.12, 0.12, -103.0, -102.9, 16).translate(c.x, c.y, 0), M.alu);                    // polo central
+      S.add(cylZ(0.06, 0.06, -102.6, -102.0, 8).translate(c.x + 0.48, c.y, 0), M.gold);             // cátodo
+    }
+
+    // ════ OLA 1 · marcas, rótulos y franjas: lo que una estación real lleva pintado ════
+    {
+      const lab = (lines: { text: string; size: number; color: string; weight?: number }[], w: number, h: number) =>
+        new THREE.MeshStandardMaterial({ map: decalTexture(lines, w, h), transparent: true, roughness: 0.7, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
+      // franja de peligro amarilla y negra en la placa de transición al botalón del reactor
+      { const { c, x } = canvas(512, 32); for (let i = -2; i < 40; i++) { x.fillStyle = i % 2 ? '#141414' : '#e8b41c'; x.beginPath(); x.moveTo(i * 16, 32); x.lineTo(i * 16 + 16, 32); x.lineTo(i * 16 + 32, 0); x.lineTo(i * 16 + 16, 0); x.fill(); }
+        const st = new THREE.MeshStandardMaterial({ map: tex(c, 10, 1), roughness: 0.6 });
+        S.add(cylZ(2.72, 2.72, -40.9, -40.4, 64, true), st); }
+      // trébol de radiación y advertencia, a los dos lados del botalón (visible desde la estación)
+      { const { c, x } = canvas(512, 512); x.fillStyle = '#e8b41c'; x.beginPath(); x.arc(256, 256, 250, 0, 7); x.fill();
+        x.fillStyle = '#141414'; x.beginPath(); x.arc(256, 256, 40, 0, 7); x.fill();
+        for (let k = 0; k < 3; k++) { const a0 = -Math.PI / 2 + (k * 2 * Math.PI) / 3 - Math.PI / 6; x.beginPath(); x.moveTo(256, 256); x.arc(256, 256, 200, a0, a0 + Math.PI / 3); x.closePath(); x.fill(); }
+        x.fillStyle = '#e8b41c'; x.beginPath(); x.arc(256, 256, 60, 0, 7); x.fill(); x.fillStyle = '#141414'; x.beginPath(); x.arc(256, 256, 40, 0, 7); x.fill();
+        const tm = new THREE.MeshStandardMaterial({ map: new THREE.CanvasTexture(c), transparent: true, roughness: 0.6, polygonOffset: true, polygonOffsetFactor: -2 });
+        for (const sg of [1, -1]) { const g = new THREE.CircleGeometry(0.9, 40); g.applyMatrix4(M4(V3(sg * 2.73, 0, -42.6), qFrom(Z, V3(sg, 0, 0)))); S.add(g, tm); } }
+      { const wm = lab([{ text: 'PELIGRO · RADIACIÓN', size: 70, color: '#7a1d14', weight: 800 }, { text: 'NO ACERCARSE A MENOS DE 30 m DEL REACTOR', size: 34, color: '#141414', weight: 700 }], 1024, 200);
+        for (const sg of [1, -1]) { const g = new THREE.CylinderGeometry(2.73, 2.73, 0.8, 48, 1, true, sg > 0 ? -0.75 : Math.PI - 0.75, 1.5); g.rotateX(Math.PI / 2); g.translate(0, 0, -41.2); S.add(g, wm); } }
+      // identificación de los módulos y de los tanques
+      { const m1 = lab([{ text: 'LAB-1 · LABORATORIO', size: 60, color: '#1b2c4a', weight: 800 }, { text: 'SELENE · CARGA ÚTIL CIENTÍFICA', size: 30, color: '#1b2c4a', weight: 600 }], 1024, 180);
+        const g = new THREE.CylinderGeometry(2.27, 2.27, 0.9, 48, 1, true, 2.2, 1.4); g.rotateX(Math.PI / 2); g.translate(0, 0, 44.8); S.add(g, m1); }
+      for (const zc of [-11, -20]) for (let k = 0; k < 4; k++) {
+        const a = (k / 4) * Math.PI * 2 + Math.PI / 4, n = V3(Math.cos(a), Math.sin(a), 0), c = n.clone().multiplyScalar(4.0).setZ(zc);
+        const m = lab([{ text: `XE-${(zc === -11 ? 0 : 4) + k + 1}`, size: 90, color: '#1b2c4a', weight: 800 }, { text: 'XENÓN · 150 bar', size: 34, color: '#1b2c4a', weight: 600 }], 512, 200);
+        const g = new THREE.PlaneGeometry(1.1, 0.43); g.applyMatrix4(M4(c.clone().addScaledVector(n, 1.765), qFrom(Z, n).multiply(qZ(Math.PI / 2)))); S.add(g, m);
+      }
+      // bandas de unión del laboratorio y del hábitat: cinta de aluminio con pernos visibles
+      for (const z of [HZ0 + 0.25, HZ1 - 0.25]) for (let k = 0; k < 20; k++) { const a = (k / 20) * Math.PI * 2, n = V3(Math.cos(a), Math.sin(a), 0); S.add(hexBolt(n.clone().multiplyScalar(1.62).setZ(z), n, 0.025, 0.04), M.dark); }
+    }
+
+    // ════ OLA 2 · brazo robótico en su carro, asideros de EVA y antena de alta ganancia hacia la Tierra ════
+    {
+      // carro móvil sobre la celosía (cara +Y) con rieles, y el brazo de dos tramos de 7,5 m con codo, muñecas y efectores
+      for (const x of [-1.2, 1.2]) S.add(tubeGeo(V3(x, 1.95, T0 + 2), V3(x, 1.95, TT - 1), 0.05, 8), M.alu);     // rieles
+      const cart = V3(0, 2.25, 9.5);
+      S.add(rbox(3.0, 0.5, 2.6, cart, undefined, 0.08), M.mli);
+      S.add(rbox(2.6, 0.08, 2.2, cart.clone().add(V3(0, 0.29, 0)), undefined, 0.02), M.rad);
+      for (const x of [-1.2, 1.2]) for (const z of [-0.9, 0.9]) S.add(new THREE.CylinderGeometry(0.12, 0.12, 0.2, 16).rotateZ(Math.PI / 2).translate(cart.x + x, 2.0, cart.z + z), M.dark);
+      const sh = cart.clone().add(V3(0, 0.6, 0.6)), el = V3(4.6, 6.6, 14.0), wr = V3(6.2, 4.2, 20.6), ee = V3(6.6, 3.4, 21.4);
+      S.add(cylZ(0.42, 0.42, 0, 0.8, 24).applyMatrix4(M4(cart.clone().add(V3(0, 0.25, 0.6)), qFrom(Z, V3(0, 1, 0)))), M.alu);   // hombro
+      S.add(tubeGeo(sh, el, 0.18, 20), M.mmod); S.add(tubeGeo(el, wr, 0.18, 20), M.mmod);
+      for (const p of [sh, el, wr]) { S.add(new THREE.SphereGeometry(0.34, 20, 14).translate(p.x, p.y, p.z), M.alu); S.add(new THREE.TorusGeometry(0.3, 0.05, 6, 24).translate(p.x, p.y, p.z), M.dark); }
+      S.add(tubeGeo(wr, ee, 0.24, 16), M.dark);
+      S.add(cylZ(0.3, 0.3, 0, 0.5, 20).applyMatrix4(M4(ee, qFrom(Z, ee.clone().sub(wr).normalize()))), M.alu);           // efector
+      floodlight(S, el.clone().add(V3(0, 0.45, 0)), wr.clone().sub(el).normalize(), V3(0, 1, 0), 0.8);
+      camHead(S, el.clone().add(V3(0.3, 0.3, 0.3)), V3(0, 1, 0), wr);
+      // asideros de EVA sobre el hábitat (siguen las bandas meridianas, a 15 cm) y sobre el nodo científico
+      { const foot = (p: V) => { const rr = Math.hypot(p.x, p.y); return V3(p.x * (HR - 0.02) / rr, p.y * (HR - 0.02) / rr, p.z); };
+        for (let k = 0; k < 6; k++) { const a = (k / 6) * Math.PI * 2 + Math.PI / 18, n = V3(Math.cos(a), Math.sin(a), 0);
+          handrail(S, n.clone().multiplyScalar(HR + 0.15).setZ(HZ0 + 3.0), n.clone().multiplyScalar(HR + 0.15).setZ(HZ1 - 3.0), foot, 0.9, 0.022); } }
+      { const foot = onCylinder(V3(0, 0, 23), V3(0, 0, 1), 2.3);
+        for (const a of [Math.PI / 4, (3 * Math.PI) / 4, (5 * Math.PI) / 4, (7 * Math.PI) / 4]) { const n = V3(Math.cos(a), Math.sin(a), 0);
+          handrail(S, n.clone().multiplyScalar(2.45).setZ(20.3), n.clone().multiplyScalar(2.45).setZ(25.9), foot, 0.8, 0.022); } }
+      // antena de alta ganancia (3 m) en un mástil sobre el laboratorio: el cardán la apunta a la Tierra (grupo aparte)
+      S.add(tubeGeo(V3(2.2, 0, 46.0), V3(6.0, 0, 46.0), 0.1, 12), M.alu);
+      S.add(cylZ(0.3, 0.3, -0.25, 0.25, 20).applyMatrix4(M4(V3(6.0, 0, 46.0), qFrom(Z, V3(1, 0, 0)))), M.dark);
+      hga = new THREE.Group(); hga.position.set(6.35, 0, 46.0); group.add(hga);            // azimut (alrededor de X)
+      hgaDish = new THREE.Group(); hga.add(hgaDish);                                      // elevación
+      const H = new Parts();
+      const dishMap = dishTexture(); dishMap.flipY = false;
+      const dishMat = new THREE.MeshStandardMaterial({ map: dishMap, roughness: 0.55, metalness: 0.1, side: THREE.DoubleSide });
+      H.add(latheZ([[0, 0.9], [0.5, 0.94], [1.0, 1.06], [1.5, 1.26]], 48), dishMat);
+      H.add(new THREE.TorusGeometry(1.5, 0.03, 6, 64).translate(0, 0, 1.26), M.dark);
+      H.add(cylZ(0.14, 0.14, 0, 0.9, 16), M.alu);
+      for (let k = 0; k < 3; k++) { const a = (k / 3) * Math.PI * 2; H.add(tubeGeo(V3(Math.cos(a) * 1.3, Math.sin(a) * 1.3, 1.2), V3(0, 0, 2.1), 0.02, 6), M.alu); }
+      H.add(cylZ(0.07, 0.1, 2.05, 2.25, 16), M.dark);
+      H.build(hgaDish, false);
+    }
+
+    // ════ OLA 3 · instrumentos: alimentador y electrónica del radar, rastreadores del telescopio, plataforma expuesta ════
+    {
+      // radar: caja de electrónica detrás del vértice del reflector, guía de ondas por el mástil y bocina del alimentador
+      S.add(rbox(1.4, 1.1, 0.7, V3(-27, 0, 18.2), undefined, 0.08), M.mliGold);
+      S.add(tubeGeo(V3(-27, 0.25, 18.5), V3(-26.1, 0.25, 22.6), 0.07, 8), M.gold);
+      S.add(latheZ([[0.12, 0], [0.18, 0.3], [0.45, 0.9]], 24).applyMatrix4(M4(V3(-27, 0, 17.6 - 6.4 + 0.65), qFrom(Z, V3(0, 0, 1)))), M.alu);
+      // telescopio: dos rastreadores estelares con parasol, radiador del detector y bisagra de la puerta
+      for (const sg of [1, -1]) { const p = V3(sg * 1.35, 6.2, 23 + 0.9);
+        S.add(rbox(0.32, 0.36, 0.32, p, undefined, 0.04), M.dark);
+        S.add(cylZ(0.11, 0.16, 0, 0.35, 16).applyMatrix4(M4(p.clone().add(V3(sg * 0.2, 0.2, 0.18)), qFrom(Z, V3(sg * 0.5, 0.8, 0.5).normalize()))), M.dark); }
+      S.add(boxGeo(2.0, 1.6, 0.05, V3(0, 4.0, 23 - 1.45)), M.rad);
+      // plataforma expuesta del laboratorio (experimentos de materiales y biología en vacío): bastidor, seis cajas, cámara
+      { const o = V3(0, -2.9, 44.6), qB = qFrom(V3(0, 1, 0), V3(0, -1, 0));
+        S.add(boxGeo(2.6, 0.12, 4.2, o), M.truss);
+        for (const [dx, dz, w, h, d, m] of [[-0.7, -1.4, 0.9, 0.7, 1.0, M.mliGold], [0.6, -1.4, 0.9, 0.5, 1.0, M.mli], [-0.7, 0, 0.9, 0.9, 1.0, M.dark], [0.6, 0, 0.9, 0.6, 1.0, M.mliGold], [-0.7, 1.4, 0.9, 0.5, 1.0, M.mli], [0.6, 1.4, 0.9, 0.8, 1.0, M.mliGold]] as [number, number, number, number, number, THREE.Material][]) {
+          S.add(rbox(w, h, d, o.clone().add(V3(dx, -(h / 2 + 0.06), dz)), qB, 0.05), m);
+        }
+        grapple(S, o.clone().add(V3(0, -0.1, 2.0)), V3(0, -1, 0));
+        for (const dz of [-1.8, 1.8]) S.add(tubeGeo(o.clone().add(V3(0, 0.05, dz)), V3(0, -2.2, o.z + dz), 0.06, 8), M.truss); }
+    }
+
+    // ════ OLA 4 · propulsión: unidades de potencia, líneas de xenón, cardanes de los propulsores y bandejas ════
+    {
+      // tres unidades de procesamiento de potencia (PPU) con su radiador, a la sombra del escudo, junto a la placa
+      for (let k = 0; k < 3; k++) {
+        const a = (k / 3) * Math.PI * 2 + Math.PI / 3, n = V3(Math.cos(a), Math.sin(a), 0), c = n.clone().multiplyScalar(1.05).setZ(-93.3);
+        const qP = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(V3(-n.y, n.x, 0), n, Z));
+        S.add(rbox(0.9, 0.7, 1.4, c, qP, 0.05), M.mliGold);
+        S.add(boxGeo(1.0, 0.04, 1.3, c.clone().addScaledVector(n, 0.38), qP), M.rad);                  // radiador de la PPU
+      }
+      // línea de xenón desde los tanques por el botalón hasta la placa (con soportes cada 4 m) y cables de potencia
+      const line = (r0: number, a: number, rad: number, m: THREE.Material) => { const n = V3(Math.cos(a), Math.sin(a), 0);
+        S.add(tubeGeo(n.clone().multiplyScalar(r0).setZ(-22), n.clone().multiplyScalar(r0).setZ(-101.5), rad, 8), m);
+        for (let z = -44; z > -100; z -= 4) S.add(tubeGeo(n.clone().multiplyScalar(r0).setZ(z), n.clone().multiplyScalar(0.95).setZ(z), 0.02, 4), M.alu); };
+      line(0.55, Math.PI / 2 + 0.4, 0.035, M.gold); line(0.55, Math.PI / 2 - 0.4, 0.05, M.black);
+      // cardanes de dos ejes de los propulsores (anillo y horquilla)
+      for (let k = 0; k < 6; k++) {
+        const a = (k / 6) * Math.PI * 2 + Math.PI / 6, c = V3(Math.cos(a) * 1.55, Math.sin(a) * 1.55, -102.0);
+        S.add(new THREE.TorusGeometry(0.5, 0.04, 6, 32).translate(c.x, c.y, -102.2), M.alu);
+        for (const sg of [1, -1]) S.add(tubeGeo(c.clone().add(V3(sg * 0.5, 0, -0.2)), c.clone().add(V3(sg * 0.55, 0, 0.3)), 0.04, 6), M.truss);
+      }
+      // escudo: soportes al botalón y contrapeso de la placa
+      for (const p of tri) S.add(tubeGeo(p.clone().setZ(-95), p.clone().multiplyScalar(1.9).setZ(-95.0), 0.06, 6), M.truss);
+      for (const p of tri) S.add(tubeGeo(p.clone().multiplyScalar(0.6).setZ(-96.8), p.clone().multiplyScalar(1.6).setZ(-101.6), 0.06, 6), M.truss);
+    }
+    // penachos de xenón ionizado: azul violáceo tenue, se encienden en los arcos de mantenimiento de órbita
+    {
+      plumeMat = new THREE.ShaderMaterial({
+        transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+        uniforms: { uK: { value: 0 } },
+        vertexShader: 'varying vec2 vUv; varying float vF; void main(){ vUv = uv; vec4 mv = modelViewMatrix * vec4(position, 1.0); vec3 n = normalize(normalMatrix * normal); vF = abs(dot(n, normalize(-mv.xyz))); gl_Position = projectionMatrix * mv; }',
+        fragmentShader: 'uniform float uK; varying vec2 vUv; varying float vF; void main(){ float t = vUv.y; float a = uK * exp(-(1.0 - t) * 3.2) * smoothstep(0.0, 0.04, 1.0 - t) * pow(vF, 1.3) * 0.55; vec3 c = mix(vec3(0.35, 0.45, 1.0), vec3(0.75, 0.8, 1.0), pow(t, 6.0)); gl_FragColor = vec4(c * a, a); }',
+      });
+      const cones: THREE.BufferGeometry[] = [];
+      for (const c of thr) { const g = new THREE.CylinderGeometry(0.32, 2.6, 14, 24, 1, true); g.applyMatrix4(M4(V3(c.x, c.y, -103.0 - 7), qFrom(V3(0, 1, 0), V3(0, 0, 1)))); cones.push(g); }
+      const pm = new THREE.Mesh(mergeGeometries(cones, false)!, plumeMat); pm.renderOrder = 3; group.add(pm);
+    }
+  }
+
 
   S.build(group);
 
@@ -949,11 +1278,12 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
   }
   return ring;
   };
-  const rings = [buildRing(RING_Z), ...(CF.ring2Z !== null ? [buildRing(CF.ring2Z)] : [])];
+  const rings = CF.sci ? [] : [buildRing(RING_Z), ...(CF.ring2Z !== null ? [buildRing(CF.ring2Z)] : [])];
 
   // ── 8 · celosía exterior giratoria (alfa) con cuatro alas solares (beta) ──
   const alpha = new THREE.Group(); group.add(alpha);
   const A = new Parts(FINE);
+  if (!CF.sci) {
   trussLine(A0, A1, 1.6, A);
   // brida de la celosía exterior sobre la base del cojinete: recibe las cuatro esquinas (radio 2,26), que antes
   // sobresalían de la base (radio 1,3) y terminaban en el aire
@@ -975,11 +1305,12 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
     for (let k = 0; k < 3; k++) { const a = (k / 3) * Math.PI * 2; A.add(tubeGeo(V3(Math.cos(a) * 1.25, Math.sin(a) * 1.25, -49.66), V3(Math.cos(a) * 0.06, Math.sin(a) * 0.06, -50.5), 0.02, 6), M.alu, TD); }
     A.add(cylZ(0.07, 0.1, -50.62, -50.45, 16), M.dark, TD);                                  // bocina del alimentador
   }
+  }
   A.build(alpha);
   const wings: THREE.Group[] = [];
   const wingW = CF.wingW, wingL = CF.wingL;
   // filas de alas a lo largo de la celosía exterior (Umbral: −22 y −39; Selene: cuatro filas)
-  const wingZs = Array.from({ length: CF.wingRows }, (_, k) => A1 - 7 - k * (CF.alphaLen - 14) / Math.max(1, CF.wingRows - 1));
+  const wingZs = CF.wingZ ?? Array.from({ length: CF.wingRows }, (_, k) => A1 - 7 - k * (CF.alphaLen - 14) / Math.max(1, CF.wingRows - 1));
   /** Un ala en su marco (cardán beta en el origen, mástil hacia sgn·X), con el remate de la estroboscópica en la punta
    *  (sobre el eje de giro: no se mueve con beta). */
   const wingParts = (P: Parts, sgn: number) => {
@@ -1009,7 +1340,7 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
   // rendimiento: todas las alas de un lado son la misma geometría con otra posición y el mismo ángulo beta: una malla
   // instanciada por material y lado (Selene: 8 alas × 6 materiales = 48 llamadas → 12; Umbral: 24 → 12)
   const wingInst: THREE.InstancedMesh[] = [];
-  for (const sgn of [1, -1]) {
+  if (wingZs.length) for (const sgn of [1, -1]) {
     const P = new Parts(); wingParts(P, sgn);
     for (const [mat, geo] of P.merged()) {
       const im = new THREE.InstancedMesh(geo, mat, wingZs.length);
@@ -1051,7 +1382,7 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
   // luces de corredor: ocho alrededor del adaptador que se encienden en secuencia (guía visual de aproximación)
   for (let i = 0; i < 8; i++) surfLamp((i / 8) * Math.PI * 2 + Math.PI / 8, 1.04, PORT_Z - 0.72, 0x9fd8ff, 'chase', 0.22, i);
   // focos de EVA de los módulos: lámpara encendida con halo pequeño sobre la cara de la carcasa
-  for (const z of [26, 35, 44]) for (const a of [1.05, 4.15]) {   // entre los asideros (45°, 225°) y las ventanas
+  for (const z of CF.evaZ) for (const a of [1.05, 4.15]) {   // entre los asideros (45°, 225°) y las ventanas
     const L = evaLight(z, a);
     lamp(L.c.clone().addScaledVector(L.aim, 0.09), 0xfff0d8, 'steady', 0.45);
   }
@@ -1087,7 +1418,14 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
   // estroboscópicas en la punta del mástil de cada ala, sobre su remate: están sobre el eje de giro beta, así que van
   // en la celosía (un solo conjunto de puntos para todas)
   wingZs.forEach((zc, k) => [1, -1].forEach((sg, j) => lamp(V3(sg * (2.2 + wingL + 1.69), 0, zc), 0xffffff, 'strobe', 2.4, alpha, 0.5 + (k * 2 + j) * 0.07)));
-  lamp(V3(0, 0, A0 - 4.69), 0xff3020, 'pulse', 1.6, alpha, 0.3);   // baliza roja sobre la bocina del alimentador
+  if (!CF.sci) lamp(V3(0, 0, A0 - 4.69), 0xff3020, 'pulse', 1.6, alpha, 0.3);   // baliza roja sobre la bocina del alimentador
+  else {
+    // estación científica: baliza roja en la placa de propulsores, estroboscópicas en las puntas de los radiadores y luces
+    // de navegación (roja a babor, verde a estribor) en las puntas de los brazos de instrumentos
+    lamp(V3(0, 0, -103.3), 0xff3020, 'pulse', 1.8, group, 0.3);
+    [V3(11.8, 0, -45), V3(-11.8, 0, -45), V3(0, 11.8, -45), V3(0, -11.8, -45)].forEach((p, i) => lamp(p, 0xffffff, 'strobe', 2.2, group, i * 0.11));
+    lamp(V3(-26.4, 0, 23.8), 0xff2a1a, 'steady', 1.2, group); lamp(V3(26.4, 0, 23.8), 0x2aff5a, 'steady', 1.2, group);
+  }
   const lampMat = new THREE.ShaderMaterial({
     uniforms: { uProj: { value: 800 } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
     vertexShader: `#include <common>
@@ -1145,7 +1483,15 @@ void main() {
   let wingBeta = 0;
   return {
     group,
-    update(t: number, now: number, sun: THREE.Vector3 | null) {
+    update(t: number, now: number, sun: THREE.Vector3 | null, home?: THREE.Vector3 | null) {
+      // antena de alta ganancia: azimut alrededor del mástil (X) y elevación del plato, con seguimiento suave
+      if (hga && hgaDish && home) {
+        // el eje del plato (+Z) gira primero hacia X (β, en el plato) y después alrededor del mástil X (α):
+        // (sin β, −cos β·sin α, cos β·cos α) = dirección a casa
+        const h = home.clone().normalize(), be = Math.asin(Math.max(-1, Math.min(1, h.x))), al = Math.atan2(-h.y, h.z);
+        let d = al - hga.rotation.x; d = Math.atan2(Math.sin(d), Math.cos(d)); hga.rotation.x += d * 0.05;
+        hgaDish.rotation.y += (be - hgaDish.rotation.y) * 0.05;
+      }
       // anillos contrarrotantes (Selene): el segundo gira al revés y el momento angular total es nulo
       rings.forEach((rg, k) => { rg.rotation.z = ((k % 2 ? -1 : 1) * t * CF.omega) % (Math.PI * 2); });
       if (sun) {
@@ -1165,6 +1511,10 @@ void main() {
       for (const w of wings) { w.rotation.x = betaA; w.visible = !PERF.wingInstancing; }
       if (Math.abs(betaA - wingBeta) > 1e-6) { setWings(betaA); wingBeta = betaA; }
       for (const im of wingInst) im.visible = PERF.wingInstancing;
+      // propulsión eléctrica: arcos de mantenimiento de órbita (≈ 25 % del tiempo, en ciclos de 90 min) con rampa suave
+      if (plumeMat) { const c = Math.sin((t / 5400) * Math.PI * 2); plumeMat.uniforms.uK.value = THREE.MathUtils.smoothstep(c, 0.45, 0.7) * (0.92 + 0.08 * Math.sin(now * 13)); thrGlow.opacity = plumeMat.uniforms.uK.value * 0.9;
+        // con los motores encendidos el reactor entrega más potencia y el lado caliente de los radiadores brilla más
+        if (radHot) radHot.emissiveIntensity = 0.4 + 0.25 * plumeMat.uniforms.uK.value; }
       for (const f of lampFields) {
         const a = f.on.array as Float32Array; let changed = false;
         f.list.forEach((l, i) => {

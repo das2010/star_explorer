@@ -441,14 +441,60 @@ El acople, las balizas, el remolque, el guiado fino al puerto, la antena de alta
 
 **La Luna** usa datos reales: órbita de 384 400 km, e = 0,055, 1 737 km de radio y rotación sincrónica, con la cara visible hacia la Tierra. Ver su aspecto más abajo. **Selene** la orbita a 5 000 km del centro, unos 3 260 km de altura, con un período de ≈ 8,8 h. El radio de marea de la Luna es ≈ 21 000 km. Desde ahí el piloto IA sale de la marea en ≈ 11 h y llega a GJ 784 en 3 saltos (Próxima Centauri, SCR J1845-6357B) en ≈ 22 días, con 2,9 t de LH₂.
 
-**El modelo** es el mismo constructor que el de Umbral, con otras medidas (`VARIANTS`), y conserva toda la escala de detalle: ventanas, blindaje, uniones, asideros y luces. Respecto de Umbral cambia:
-* **Dos anillos habitables contrarrotantes de 110 m:** 24 módulos cada uno, 4 rayos y ~0,8 g a 0,27 rad/s. Giran en sentidos opuestos para que el momento angular total sea nulo y la estación se pueda orientar sin pelear contra un giróscopo gigante. El segundo anillo tiene su propio cubo no giratorio sobre la celosía.
-* **Celosía interior de 70 m** con tres bancos de radiadores de 5 paneles por lado.
-* **Celosía exterior de 110 m** con ocho alas solares de 52 × 14 m.
-* **Módulo de descenso lunar «Cóndor»** acoplado al puerto −Y del nodo: cabina presurizada con ventanas, etapa de descenso octogonal con manta dorada, tanques, tobera y cuatro patas con platos.
-* **Rótulos:** SELENE en los anillos y en el cubo; la nave de carga dice «Selene 12».
+**El modelo** es una estación científica autopropulsada, de otra arquitectura que Umbral: no tiene anillos ni alas grandes. Comparte el mismo constructor (`VARIANTS`, rama `sci`): el puerto, el nodo con su cúpula y su esclusa, las ventanas, el blindaje y las luces. Se ordena a lo largo de su eje, radial (la estabiliza el gradiente de marea), del cenit a la Luna:
+* **Nodo y laboratorio rígido.** El puerto cenital, el módulo lunar «Cóndor» en el puerto −Y y la nave de carga en el +Y.
+* **Hábitat inflable** de 8,4 m de diámetro y 13 m de largo. La piel blanda de capas, con tela beta por fuera, va sobre un núcleo rígido. Tiene bandas de retención de kevlar en relieve (meridianas y circunferenciales), anillos rígidos en los extremos, dos filas de ventanas chicas y el rótulo.
+* **Nodo científico** con cuatro puertos, bloques de propulsores químicos de actitud, y dos brazos de celosía de 23 m que llevan:
+  * del lado +X, una plataforma de percepción remota que mira a la Luna: cámara multiespectral, altímetro láser, cámara infrarroja térmica y un espectrómetro de rayos gamma en su mástil;
+  * del lado −X, un radar de apertura sintética con un reflector de malla dorada de 16 m, cóncavo hacia la Luna, con aro rígido, 24 costillas y el alimentador sobre un trípode en el foco.
 
-Se ve desde 250 km (Umbral, desde 60 km). La escena guarda un modelo por estación.
+  En el puerto +Y va un telescopio con parasol y su módulo de servicio, y hacia −Y un magnetómetro en un mástil de 14 m, lejos de las corrientes de la estación.
+* **Celosía de servicio** con ocho tanques esféricos de xenón (el propulsante de los motores eléctricos), radiadores del hábitat y dos alas solares enrollables en una articulación alfa que sigue a la estrella (instanciadas, como las de Umbral).
+* **Botalón del reactor**, una celosía triangular desplegable de 55 m:
+  * cuatro radiadores en abanico, de canto al reactor y cada vez más angostos hacia él, para quedar dentro del cono de sombra del escudo (lo que sobresaliera recibiría la radiación directa del núcleo);
+  * dos turboalternadores Brayton;
+  * el escudo de sombra, con el lado ancho hacia la estación;
+  * un reactor de fisión con ocho tambores de control.
+* **Propulsión eléctrica:** seis propulsores de efecto Hall en una placa detrás del reactor, que es la forma realista de que una estación cambie de órbita o vuelva a la de la Tierra. Sus penachos de xenón ionizado, azul violáceo y tenues, se encienden en arcos de mantenimiento de órbita (≈ 25 % del tiempo, en ciclos de 90 min).
+
+Mide ≈ 165 m de punta a punta. Se ve desde 250 km (Umbral, desde 60 km). La escena guarda un modelo por estación.
+
+**Detalle de Selene** (cinco pasadas sobre el modelo):
+1. **Marcas.** Franjas de peligro y el trébol de radiación con sus avisos en el botalón del reactor, rótulos del laboratorio (LAB-1) y de los tanques de xenón, y pernos.
+2. **Mantenimiento.** Un brazo robótico sobre un carro que corre por rieles de la celosía, asideros en el hábitat y el nodo, y el mástil de la antena de alta ganancia. La antena sigue de verdad a la Tierra: acimut en el mástil y elevación en el plato, calculados con la dirección del planeta en el marco de la estación.
+3. **Instrumentos.** El radar tiene su caja de electrónica y la bocina del alimentador. El telescopio lleva seguidores de estrellas y un radiador. Sobre el laboratorio hay una plataforma de experimentos expuestos.
+4. **Potencia.** Unidades de procesamiento de potencia de los propulsores, líneas de xenón y de potencia a lo largo del botalón, anillos del cardán de cada propulsor y los soportes del escudo.
+5. **Calor visible.** Los radiadores tienen un gradiente de brillo térmico tenue, más cálido cerca de los turboalternadores. Sube durante el empuje, junto con un anillo de brillo alrededor de cada propulsor. También hay luces de navegación en las puntas de los brazos, estroboscópicas en las de los radiadores y una baliza roja al final del botalón.
+
+### 10.2b″ Sala de mando de la estación y paso por la escotilla (`stationRoom.ts`)
+
+Acoplada a una estación, la tecla **G** (que en vuelo libre apunta retrógrado), o el botón de abajo al centro, lleva al piloto de la cabina de la Golondrina a la sala de mando de la estación. La misma tecla lo devuelve.
+
+**El paso** dura 2,6 s:
+* fundido a negro (0,6 s);
+* recorrido por el túnel de acople a lo largo del eje del puerto, desde la nariz de la nave hasta el nodo, con el sonido de la escotilla (pop, golpe y crujido del metal);
+* fundido de entrada en la sala.
+
+Sólo se puede estar en la sala mientras la nave sigue acoplada a esa estación. Si se desacopla, la vista vuelve a la cabina.
+
+**La sala** es un interior cerrado, en el marco de la estación. Se dibuja en la capa de la cabina, encima del exterior. Es un prisma de bastidores: paneles blancos gastados con velcro, rótulos (ECLSS, AGUA, O₂, AVIÓNICA…), mazos de cables y luces de estado. Tiene aberturas donde están las ventanas reales del casco, con un pozo hasta el casco y un marco. Por ellas se ve el exterior verdadero.
+* Mamparos con escotillas: la del nodo está abierta y deja ver el túnel.
+* Consola de mando bajo las ventanas, con cuatro pantallas de datos vivos que se redibujan 4 veces por segundo:
+  * **ÓRBITA:** altura, velocidad, período, excentricidad, inclinación y hora de misión, calculados de la efeméride de la estación;
+  * **POTENCIA · PROPULSIÓN** (Selene: reactor, radiadores, propulsores Hall en espera o en mantenimiento, xenón, Δv y duración de una reubicación a la órbita baja terrestre) o **ANILLO · POTENCIA** (Umbral);
+  * **NAVES ACOPLADAS:** la Golondrina con su LH₂, reactor y acumulador reales, el módulo lunar y la nave de carga, y el retardo de la luz a la Tierra;
+  * **CIENCIA** (radar, telescopio, magnetómetro, espectrómetro) o **TRÁFICO**.
+* Teclados, estribos para los pies, asideros amarillos, tiras de luz LED, bolsas de estiba y luces puntuales cálidas, más una luz de trabajo sobre la consola.
+
+Cada estación tiene la suya:
+* **Selene:** octógono de 1,95 m de apotema en el laboratorio. Tiene dos ventanas sobre la consola y dos laterales, las mismas que el modelo exterior muestra en el casco.
+* **Umbral:** decágono de 5,3 m en el cubo, con las diez ventanas del cubo a la altura de los ojos.
+
+Se mira alrededor arrastrando con el mouse, como en la cabina. Mientras se está en la sala:
+* la nave se ve desde afuera;
+* el HUD y las consolas de la cabina se ocultan;
+* la sombra del sol se encuadra en la sala;
+* el audio baja el zumbido de la nave, que se oye lejos por la escotilla, y pone la ventilación de la estación, más grave y constante.
 
 ### 10.2d Planetas y lunas (`planets.ts`)
 
