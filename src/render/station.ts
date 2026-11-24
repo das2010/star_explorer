@@ -13,6 +13,7 @@ import { DecalGeometry } from 'three/addons/geometries/DecalGeometry.js';
 import { canvas, rng, tex, hullTextures, mliTextures, decalTexture, betaClothTextures } from './exterior.ts';
 import { microDetail, mliColor, radiatorTextures2, solarCells, solarBackTex, dishTexture, stencilAtlas } from './exteriorFx.ts';
 import { indexed } from './merge.ts';
+import { PERF } from './perf.ts';
 
 /** Plano de acople (m sobre el eje del puerto, desde el centro de la estación). */
 export const PORT_Z = 59.42;
@@ -42,15 +43,30 @@ export interface StationModel {
   setNear(near: boolean): void;
   /** Nave acoplada al puerto principal: tras la verificación de hermeticidad (6 s) la escotilla se abre hacia adentro. */
   setDocked(docked: boolean, now: number): void;
+  /**
+   * Rendimiento: posición de la cámara (mundo) y píxeles por radián de la vista. Las piezas finas (menos de 30 cm:
+   * pernos, trabas, zócalos, patas de asideros) se dibujan sólo donde medirían al menos 1,5 px; más lejos son invisibles.
+   */
+  setViewer(cam: THREE.Vector3, pxPerRad: number): void;
 }
 
 type V = THREE.Vector3;
 const V3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 const Z = V3(0, 0, 1);
 
-/** Acumula geometría por material con su transformación ya aplicada y la fusiona: pocas llamadas de dibujo. */
+/** Piezas finas: radio de su esfera envolvente por debajo del cual van a mallas aparte (se ocultan de lejos). */
+const FINE_R = 0.15;
+
+/**
+ * Acumula geometría por material con su transformación ya aplicada y la fusiona: pocas llamadas de dibujo. Con una
+ * lista de piezas finas, las chicas van a una malla aparte por material (fine), que la estación oculta donde mediría
+ * menos de 1,5 px: los pernos de un anillo a 300 m son decenas de miles de triángulos que no llegan a un píxel.
+ */
 class Parts {
+  private fineOut?: THREE.Mesh[];
+  constructor(fineOut?: THREE.Mesh[]) { this.fineOut = fineOut; }
   private map = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  private fine = new Map<THREE.Material, THREE.BufferGeometry[]>();
   /** Tono que reciben las piezas de materiales con colores por vértice (blindaje: cada módulo con su edad). */
   tint = new THREE.Color(1, 1, 1);
   add(geo: THREE.BufferGeometry, mat: THREE.Material, m?: THREE.Matrix4) {
@@ -63,7 +79,16 @@ class Parts {
       g.setAttribute('color', new THREE.BufferAttribute(a, 3));
     }
     if (!g.attributes.uv) g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
-    (this.map.get(mat) ?? this.map.set(mat, []).get(mat)!).push(g);
+    let bucket = this.map;
+    if (this.fineOut) { g.computeBoundingSphere(); if (g.boundingSphere!.radius < FINE_R) bucket = this.fine; }
+    (bucket.get(mat) ?? bucket.set(mat, []).get(mat)!).push(g);
+  }
+  /** Geometría fusionada por material, sin crear mallas (para mallas instanciadas). */
+  merged(): Map<THREE.Material, THREE.BufferGeometry> {
+    const out = new Map<THREE.Material, THREE.BufferGeometry>();
+    for (const [mat, list] of this.map) { const g = mergeGeometries(list, false); if (g) out.set(mat, g); }
+    this.map.clear();
+    return out;
   }
   build(parent: THREE.Object3D, shadow = true) {
     for (const [mat, list] of this.map) {
@@ -75,6 +100,15 @@ class Parts {
       parent.add(mesh);
     }
     this.map.clear();
+    for (const [mat, list] of this.fine) {
+      const merged = mergeGeometries(list, false);
+      if (!merged) continue;
+      merged.computeBoundingSphere();
+      const mesh = new THREE.Mesh(merged, mat);
+      mesh.castShadow = false; mesh.receiveShadow = shadow; mesh.userData.fine = true;
+      parent.add(mesh); this.fineOut!.push(mesh);
+    }
+    this.fine.clear();
   }
 }
 
@@ -218,6 +252,7 @@ function mmodTextures() {
 
 export function buildStationModel(variant: StationVariant = 'umbral'): StationModel {
   const CF = VARIANTS[variant];
+  const FINE: THREE.Mesh[] = [];   // mallas de piezas finas (se ocultan donde no llegan a 1,5 px)
   const RING_R = CF.ringR, T0 = CF.trussBot, A1 = T0 - 3, A0 = A1 - CF.alphaLen;
   const group = new THREE.Group();
   group.name = variant;
@@ -520,7 +555,7 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
   /** Focos de EVA de los módulos: a 0,3 m del casco, apuntando afuera y hacia el nodo (iluminan los asideros). */
   const evaLight = (z: number, a: number) => { const n = V3(Math.cos(a), Math.sin(a), 0); return { n, c: n.clone().multiplyScalar(2.55).setZ(z), aim: n.clone().multiplyScalar(0.55).add(V3(0, 0, 0.83)).normalize() }; };
 
-  const S = new Parts();   // estructura fija (no giratoria)
+  const S = new Parts(FINE);   // estructura fija (no giratoria)
 
   // ── 1 · adaptador de acople (cenit) ──
   // perfil: base atornillada al nodo → cuerpo cónico → túnel → anillo de captura en PORT_Z
@@ -530,7 +565,7 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
   vestibule((g, m) => S.add(g, m, F_MAIN), true);
   // la escotilla del puerto principal es una pieza aparte que gira sobre su bisagra (se abre con la nave acoplada)
   const hatchPivot = new THREE.Group(); hatchPivot.position.set(HINGE_X, 0, PORT_Z + BULK_MAIN); group.add(hatchPivot);
-  { const H = new Parts(); const toPivot = new THREE.Matrix4().makeTranslation(-HINGE_X, 0, -BULK_MAIN); hatchDoor((g, m) => H.add(g, m, toPivot)); H.build(hatchPivot); }
+  { const H = new Parts(FINE); const toPivot = new THREE.Matrix4().makeTranslation(-HINGE_X, 0, -BULK_MAIN); hatchDoor((g, m) => H.add(g, m, toPivot)); H.build(hatchPivot); }
   // franja de peligro sobre el cuerpo del adaptador
   {
     const { c, x } = canvas(512, 32); for (let i = -2; i < 40; i++) { x.fillStyle = i % 2 ? '#1a1a1a' : '#e8b41c'; x.beginPath(); x.moveTo(i * 16, 32); x.lineTo(i * 16 + 16, 32); x.lineTo(i * 16 + 32, 0); x.lineTo(i * 16 + 16, 0); x.fill(); }
@@ -816,7 +851,7 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
   // ── 7 · anillo habitable giratorio (módulos poligonales, nodos, rayos con ascensor) ──
   const buildRing = (zRing: number) => {
   const ring = new THREE.Group(); ring.position.z = zRing; group.add(ring);
-  const R = new Parts();
+  const R = new Parts(FINE);
   const N = CF.ringN;
   const vtx = (i: number) => V3(Math.cos((i / N) * Math.PI * 2) * RING_R, Math.sin((i / N) * Math.PI * 2) * RING_R, 0);
   for (let i = 0; i < N; i++) {
@@ -918,7 +953,7 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
 
   // ── 8 · celosía exterior giratoria (alfa) con cuatro alas solares (beta) ──
   const alpha = new THREE.Group(); group.add(alpha);
-  const A = new Parts();
+  const A = new Parts(FINE);
   trussLine(A0, A1, 1.6, A);
   // brida de la celosía exterior sobre la base del cojinete: recibe las cuatro esquinas (radio 2,26), que antes
   // sobresalían de la base (radio 1,3) y terminaban en el aire
@@ -945,9 +980,9 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
   const wingW = CF.wingW, wingL = CF.wingL;
   // filas de alas a lo largo de la celosía exterior (Umbral: −22 y −39; Selene: cuatro filas)
   const wingZs = Array.from({ length: CF.wingRows }, (_, k) => A1 - 7 - k * (CF.alphaLen - 14) / Math.max(1, CF.wingRows - 1));
-  for (const zc of wingZs) for (const sgn of [1, -1]) {
-    const w = new THREE.Group(); w.position.set(sgn * 2.2, 0, zc); alpha.add(w); wings.push(w);
-    const P = new Parts();
+  /** Un ala en su marco (cardán beta en el origen, mástil hacia sgn·X), con el remate de la estroboscópica en la punta
+   *  (sobre el eje de giro: no se mueve con beta). */
+  const wingParts = (P: Parts, sgn: number) => {
     // cardán beta + mástil telescópico + dos mantas de celdas a los lados del mástil
     P.add(cylZ(0.6, 0.6, -0.5, 0.5, 24).applyMatrix4(M4(V3(sgn * 0.5, 0, 0), qFrom(Z, V3(1, 0, 0)))), M.dark);
     // eje del cardán beta hasta la cara de la celosía (x = ±1,6), con su brida (antes el cardán flotaba a 0,6 m de ella)
@@ -969,7 +1004,31 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
       P.add(rbox(0.4, 0.3, wingW / 2 - 0.2, V3(sgn * (wingL + 1.6), 0, sz * (wingW / 4 + 0.15))), M.solarBack);
       P.add(rbox(0.4, 0.3, wingW / 2 - 0.2, V3(sgn * 1.4, 0, sz * (wingW / 4 + 0.15))), M.solarBack);
     }
-    P.build(w, false);
+    P.add(cylZ(0.16, 0.12, 0, 0.12, 16).applyMatrix4(M4(V3(sgn * (wingL + 1.5), 0, 0), qFrom(Z, V3(sgn, 0, 0)))), M.dark);
+  };
+  // rendimiento: todas las alas de un lado son la misma geometría con otra posición y el mismo ángulo beta: una malla
+  // instanciada por material y lado (Selene: 8 alas × 6 materiales = 48 llamadas → 12; Umbral: 24 → 12)
+  const wingInst: THREE.InstancedMesh[] = [];
+  for (const sgn of [1, -1]) {
+    const P = new Parts(); wingParts(P, sgn);
+    for (const [mat, geo] of P.merged()) {
+      const im = new THREE.InstancedMesh(geo, mat, wingZs.length);
+      im.castShadow = false; im.receiveShadow = false; im.frustumCulled = false; im.userData.sgn = sgn;
+      alpha.add(im); wingInst.push(im);
+    }
+  }
+  const wingM = new THREE.Matrix4();
+  const setWings = (beta: number) => {
+    for (const im of wingInst) {
+      wingZs.forEach((zc, i) => { wingM.makeRotationX(beta).setPosition(im.userData.sgn * 2.2, 0, zc); im.setMatrixAt(i, wingM); });
+      im.instanceMatrix.needsUpdate = true;
+    }
+  };
+  setWings(0);
+  // en desarrollo, también el camino anterior (un grupo por ala) para comparar con window.__perf.wingInstancing
+  if (import.meta.env?.DEV) for (const zc of wingZs) for (const sgn of [1, -1]) {
+    const w = new THREE.Group(); w.position.set(sgn * 2.2, 0, zc); w.visible = false; alpha.add(w); wings.push(w);
+    const P = new Parts(); wingParts(P, sgn); P.build(w, false);
   }
 
   // ── 9 · luces: acople (inundación y alineación), navegación, estroboscópicas ──
@@ -1014,7 +1073,7 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
   // luces del anillo sobre la cara de los nodos que mira al puerto (no sobre la tapa de la escotilla de servicio), cada
   // una en su zócalo; la estroboscópica va al costado de la roja o la verde cuando comparten nodo
   for (const rg of rings) {
-    const R2 = new Parts();
+    const R2 = new Parts(FINE);
     const ringLamp = (ang: number, color: number, kind: 'steady' | 'strobe', size: number, phase = 0, dx = 0) => {
       const c = V3(Math.cos(ang) * RING_R, Math.sin(ang) * RING_R, 0), tN = V3(-Math.sin(ang), Math.cos(ang), 0);
       const base = c.clone().addScaledVector(tN, dx).setZ(3.36);
@@ -1025,13 +1084,9 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
     for (let i = 0; i < 3; i++) ringLamp((i / 3) * Math.PI * 2, 0xffffff, 'strobe', 2.0, i * 0.13, i === 0 ? 0.8 : 0);
     R2.build(rg);
   }
-  // estroboscópicas en la punta del mástil de cada ala, sobre un remate (antes flotaban medio metro más allá)
-  const capGeo = cylZ(0.16, 0.12, 0, 0.12, 16).applyMatrix4(M4(V3(0, 0, 0), qFrom(Z, V3(1, 0, 0))));
-  wings.forEach((w, i) => {
-    const sg = i % 2 ? -1 : 1, cap = new THREE.Mesh(capGeo, M.dark);
-    cap.position.set(sg * (wingL + 1.5), 0, 0); cap.scale.x = sg; w.add(cap);
-    lamp(V3(sg * (wingL + 1.69), 0, 0), 0xffffff, 'strobe', 2.4, w, 0.5 + i * 0.07);
-  });
+  // estroboscópicas en la punta del mástil de cada ala, sobre su remate: están sobre el eje de giro beta, así que van
+  // en la celosía (un solo conjunto de puntos para todas)
+  wingZs.forEach((zc, k) => [1, -1].forEach((sg, j) => lamp(V3(sg * (2.2 + wingL + 1.69), 0, zc), 0xffffff, 'strobe', 2.4, alpha, 0.5 + (k * 2 + j) * 0.07)));
   lamp(V3(0, 0, A0 - 4.69), 0xff3020, 'pulse', 1.6, alpha, 0.3);   // baliza roja sobre la bocina del alimentador
   const lampMat = new THREE.ShaderMaterial({
     uniforms: { uProj: { value: 800 } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
@@ -1064,7 +1119,7 @@ void main() {
 }`,
   });
   const lampFields: { list: { kind: LampKind; phase: number }[]; on: THREE.BufferAttribute }[] = [];
-  const bufV = new THREE.Vector2();
+  const bufV4 = new THREE.Vector4();
   for (const [parent, list] of lampDefs) {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(list.flatMap(l => [l.p.x, l.p.y, l.p.z]), 3));
@@ -1073,7 +1128,7 @@ void main() {
     const on = new THREE.Float32BufferAttribute(new Float32Array(list.length).fill(1), 1); on.setUsage(THREE.DynamicDrawUsage); g.setAttribute('aOn', on);
     const pts = new THREE.Points(g, lampMat); pts.renderOrder = 5;
     // tamaño en metros → píxeles con la proyección y el alto del destino de esta pasada (pantalla, espejo o cubo de entorno)
-    pts.onBeforeRender = (r, _s, cam) => { const rt = r.getRenderTarget(); const h = rt ? rt.height : r.getDrawingBufferSize(bufV).y; lampMat.uniforms.uProj.value = h * cam.projectionMatrix.elements[5] * 0.5; };
+    pts.onBeforeRender = (r, _s, cam) => { const h = r.getCurrentViewport(bufV4).w; lampMat.uniforms.uProj.value = h * cam.projectionMatrix.elements[5] * 0.5; };
     parent.add(pts); lampFields.push({ list, on });
   }
 
@@ -1086,7 +1141,8 @@ void main() {
   let alphaA = 0, betaA = 0;
   // escotilla principal: 0 cerrada … 1 abierta (100°); abre en 6 s tras 6 s de verificación, cierra en 4 s al desacoplar
   let hatchDocked = false, hatchSince = 0, hatchK = 0, hatchLast = 0;
-  const tmp = new THREE.Vector3();
+  const tmp = new THREE.Vector3(), fineC = new THREE.Vector3();
+  let wingBeta = 0;
   return {
     group,
     update(t: number, now: number, sun: THREE.Vector3 | null) {
@@ -1106,7 +1162,9 @@ void main() {
         hatchK = want > hatchK ? Math.min(1, hatchK + dtR / 6) : Math.max(0, hatchK - dtR / 4);
         const e = hatchK * hatchK * (3 - 2 * hatchK);
         hatchPivot.rotation.y = -1.75 * e; }
-      for (const w of wings) w.rotation.x = betaA;
+      for (const w of wings) { w.rotation.x = betaA; w.visible = !PERF.wingInstancing; }
+      if (Math.abs(betaA - wingBeta) > 1e-6) { setWings(betaA); wingBeta = betaA; }
+      for (const im of wingInst) im.visible = PERF.wingInstancing;
       for (const f of lampFields) {
         const a = f.on.array as Float32Array; let changed = false;
         f.list.forEach((l, i) => {
@@ -1120,6 +1178,16 @@ void main() {
       if (docked !== hatchDocked) { hatchDocked = docked; hatchSince = now; }
     },
     setNear(near: boolean) { if (spots[0].visible !== near) for (const s of spots) s.visible = near; },
+    setViewer(cam: THREE.Vector3, pxPerRad: number) {
+      // una pieza fina mide a lo sumo 2·FINE_R: se ve si a la distancia de su malla (a la superficie de su esfera) daría ≥ 1,5 px
+      const reach = (2 * FINE_R * pxPerRad) / 1.5;
+      for (const m of FINE) {
+        const bs = m.geometry.boundingSphere!;
+        fineC.copy(bs.center).applyMatrix4(m.matrixWorld);
+        const d = fineC.distanceTo(cam) - bs.radius * m.matrixWorld.getMaxScaleOnAxis();
+        m.visible = d < reach || !PERF.fineLod;
+      }
+    },
     setEnv(env: THREE.Texture, k: number) {
       for (const m of allMats) {
         const st = m as THREE.MeshStandardMaterial;

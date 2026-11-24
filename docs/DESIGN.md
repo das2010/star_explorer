@@ -565,6 +565,21 @@ La superficie de cada estrella se calcula por píxel según su tipo espectral, c
 
 ### 10.2c Rendimiento del render
 
+**Cinco olas de optimización sin pérdida visible.** Cada una tiene un interruptor en `render/perf.ts` (`PERF`), expuesto en desarrollo como `window.__perf` para medirla en la misma sesión.
+
+`dev/bench.js` es el banco de medición:
+* Dibuja n cuadros seguidos y espera a la GPU en cada uno (`gl.finish`), así no depende de la cadencia de requestAnimationFrame, que el navegador reduce en paneles en segundo plano.
+* Tiene escenas fijas: Umbral en cabina y por fuera, Selene por fuera, la Tierra desde la órbita y desde la cabina, y la Luna de cerca.
+* Tiene un A/B que alterna apagado/encendido.
+
+En este equipo el tiempo de GPU es ruidoso (la comparte el resto de la aplicación), así que cada ola se juzga sobre todo por las llamadas de dibujo y los triángulos, que son deterministas, y por las rondas pareadas.
+
+1. **Piezas finas de las estaciones por distancia.** Lo que mide menos de 30 cm (pernos, trabas, zócalos, patas de asideros) va a mallas aparte por material. Se ocultan donde medirían menos de 1,5 px, según la distancia a su malla, el campo visual y la resolución reales. Selene a 420 m: 314 → 278 llamadas y 1 335 k → 1 151 k triángulos.
+2. **Alas solares instanciadas.** Todas las alas de un lado son la misma geometría con otra posición y el mismo ángulo beta: una `InstancedMesh` por material y lado. Las estroboscópicas de las puntas están sobre el eje de giro, así que pasan a la celosía en un solo conjunto de puntos. Selene: 262 → 226 llamadas.
+3. **Esferas por tamaño en pantalla.** Planetas, lunas, atmósferas y estrellas eligen entre 16, 32, 64, 112 y 160 segmentos: el más chico cuyo error de silueta, r·(1 − cos π/N), queda por debajo de 0,25 px. Las geometrías se comparten en caché. Un planeta de pocos píxeles pasa de 25 600 triángulos a ≈ 500.
+4. **Sombras y entorno cuando cambian.** El mapa de sombras se rehace si cambia su firma: la dirección del sol en el marco de la nave (tolerancia ≈ 0,03°), el encuadre, o la pose de una pieza que proyecta sombra (1 mm, ≈ 0,2°). La comparación es contra el último mapa, así que los movimientos lentos, como la antena que sigue a casa, se acumulan. Hay un repaso cada 60 cuadros. Antes se rehacía cada 2 cuadros afuera y cada 4 en la cabina. El mapa de entorno (6 caras de toda la escena) se rehace si la nave se movió más del 0,3 % de la distancia al cuerpo más cercano (o 20 m), si el sol giró más de 0,5° o al cambiar de sistema; si no, cada 30 s (antes, cada 2,5 s). Llamadas: Umbral por fuera 258 → 208, en cabina 247 → 210.
+5. **Pendiente de la Luna precalculada.** Al cargar la elevación se calcula un mapa de pendientes (este y norte, con 1/cos(lat), en 8 bits hasta ±0,5). El sombreador lo lee una vez en vez de leer cuatro veces la elevación: de cerca son 16 lecturas de textura menos por píxel. La imagen difiere en 0,9/255 de media.
+
 * **Fusión de geometría estática por material** (`merge.ts`): exterior de la nave (406 → 51 mallas), cabina (231 → 117: quedan aparte todos los controles, pantallas, lámparas y partes animadas que referencia el modelo) y estación (≈ 47 llamadas).
 * **Llamadas de dibujo por cuadro** (medidas con `renderer.info`):
 
@@ -634,7 +649,12 @@ La superficie de cada estrella se calcula por píxel según su tipo espectral, c
   * Baja en proporción a lo que falta (raíz del cociente, a lo sumo 20 % por paso). Si después los cuadros no mejoran al menos 7 %, el cuello era otro (CPU, compositor): vuelve a la anterior y no baja por 20 s.
   * Con los cuadros a tiempo prueba +5 % cada 1,5 s; tras una bajada espera 8 s.
   * Una escala que se probó y no se sostuvo no se reintenta por 30 s, y el doble cada vez (hasta 4 min): la resolución no sube y baja sin parar.
-  * El lienzo se redimensiona al principio del cuadro, antes de dibujar. Redimensionar lo borra: hacerlo después de dibujar dejaba ese cuadro en negro, un parpadeo en cada cambio de escala.
+  * **Sin redimensionar el lienzo** (`PERF.viewportScale`). Redimensionarlo reasigna el búfer del navegador (con MSAA y esténcil), y cada cambio de escala costaba de 130 a 200 ms: un tirón cada vez que el regulador subía o bajaba. Ahora el lienzo queda a tamaño completo:
+    * la imagen se dibuja en un rectángulo reducido abajo a la izquierda del búfer (viewport);
+    * al final se copia esa zona a una textura (con MSAA, el navegador la resuelve al leerla) y se estira a toda la pantalla con un cuadro y filtro bilineal, como antes estiraba el navegador al lienzo chico;
+    * los colores ya están mapeados, así que se copian tal cual; a 100 % no se copia nada.
+
+    Lo que convierte medidas en píxeles usa la escala efectiva: el tamaño de las estrellas y partículas, el alto en px de la cabina, el recorte del vidrio visto desde afuera, y las lámparas de la estación y el halo del anillo (que leen el viewport actual). Medido con cambios de escala seguidos: el cuadro del cambio pasó de 129–185 ms a 8–28 ms, lo mismo que un cuadro normal, y la imagen es la misma.
   * Estrellas y partículas se dimensionan con la resolución efectiva. El contador de rendimiento muestra la escala cuando es menor que 100 %.
 
 ### 10.3 Objetivo y piloto IA (`sim/aipilot.ts`)

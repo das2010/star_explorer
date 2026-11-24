@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import catalogJson from './data/catalog.json';
 import type { Catalog } from './universe/universe.ts';
 import { Simulation } from './sim/simulation.ts';
+import { PERF } from './render/perf.ts';
 import { CockpitScene } from './render/scene.ts';
 import { Cockpit } from './render/cockpit/cockpit.ts';
 import { technicalLines } from './render/cockpit/instruments.ts';
@@ -94,7 +95,7 @@ panels.audioToggle = () => { audio.start(); panels.prefs.sound = !panels.prefs.s
 const settings = new SettingsMenu({ panels, audio, applyPrefs, gfxInfo: () => ({ ...scene.bufferSize(), fov: scene.baseFov, msaaActive: msaaBoot }), onToggle: open => { cockpit.settingsOpen = open; if (open) { keys.clear(); focusConsole(null); } } });
 panels.onSettings = () => settings.toggle();
 panels.sonifyToggle = () => { audio.sonifyParticles = !audio.sonifyParticles; sim.say('info', `Sonificación del detector de partículas ${audio.sonifyParticles ? 'activada' : 'desactivada'} (cuentas convertidas en clics).`); };
-if (import.meta.env.DEV) Object.assign(window, { __se: () => sim, __pn: () => panels, __ck: () => cockpit, __sc: () => scene, __au: () => audio });
+if (import.meta.env.DEV) Object.assign(window, { __perf: PERF, __se: () => sim, __pn: () => panels, __ck: () => cockpit, __sc: () => scene, __au: () => audio });
 
 // ── consulta de consolas y pantallas ──
 let started = false;

@@ -1,6 +1,7 @@
 // Ventana de la cabina (Three.js). Muestra lo que la LUZ permite ver: cuerpos visibles por su magnitud aparente
 // o tamaño angular, en su posición retardada. Etiquetas y marcadores salen del modelo (HUD), no de acá.
 import * as THREE from 'three';
+import { PERF } from './perf.ts';
 import type { Simulation } from '../sim/simulation.ts';
 import type { Vec3 } from '../core/vec3.ts';
 import { sub, len, norm, scale, v3, add } from '../core/vec3.ts';
@@ -91,6 +92,14 @@ export class CockpitScene {
   private pmrem: THREE.PMREMGenerator | null = null;
   private envRT: THREE.WebGLRenderTarget | null = null;
   private envT = -1e9;
+  private envPos: { x: number; y: number; z: number } | null = null;
+  private envSys = '';
+  private envSun: THREE.Vector3 | null = null;
+  /** Distancia al cuerpo (no estrella) visible más cercano en este cuadro: escala de lo que cambia el entorno al moverse. */
+  private nearBodyD = Infinity;
+  private shadowCasters: THREE.Object3D[] | null = null;
+  private shadowKey: number[] = [];
+  private shadowCur: number[] = [];
   /** Dirección a la estrella (mundo) en el cuadro actual; null en tránsito o en eclipse. */
   private sunWorld: THREE.Vector3 | null = null;
   /** Modelos de las estaciones (Umbral, Selene), creados la primera vez que se ven. */
@@ -189,8 +198,60 @@ export class CockpitScene {
   private commitScale() {
     if (!this.scalePending) return;
     this.scalePending = false;
+    if (PERF.viewportScale) {
+      // el lienzo no cambia: sólo la escala efectiva (viewport, tamaño de los puntos, alto en px de la cabina)
+      if (this.renderer.getPixelRatio() !== this.basePR) { this.renderer.setPixelRatio(this.basePR); this.renderer.setSize(this.vw, this.vh, false); }
+      this.vpScale = this.dynScale;
+      this.pointScale();
+      this.onResize();
+      return;
+    }
+    this.vpScale = 1;
     this.renderer.setPixelRatio(this.basePR * this.dynScale);
     this.resize(this.vw, this.vh);
+  }
+  /** Escala efectiva de la imagen dentro del búfer (resolución dinámica por viewport; 1 = búfer completo). */
+  private vpScale = 1;
+  private upTex: THREE.FramebufferTexture | null = null;
+  private upScene: THREE.Scene | null = null;
+  private upCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  private upMat: THREE.ShaderMaterial | null = null;
+  private tmpV2 = new THREE.Vector2();
+  /** Estrellas y partículas: tamaño en píxeles del búfer, proporcional a la resolución efectiva. */
+  private pointScale() {
+    const pr = this.renderer.getPixelRatio() * this.vpScale;
+    if (this.stars) (this.stars.material as THREE.ShaderMaterial).uniforms.uScale.value = pr;
+    this.fx.setPixelRatio(pr);
+    this.tunnel.setPixelRatio(pr);
+  }
+  /**
+   * Estira la imagen dibujada en el rectángulo reducido (abajo a la izquierda del búfer) a toda la pantalla: copia de la
+   * zona (con MSAA el navegador la resuelve al leerla) y un cuadro de pantalla completa con filtro bilineal, como hacía
+   * el navegador al estirar un lienzo chico. Los colores ya están mapeados: se copian tal cual.
+   */
+  private upscale() {
+    const r = this.renderer, buf = r.getDrawingBufferSize(this.tmpV2);
+    const w = Math.max(1, Math.round(buf.x * this.vpScale)), h = Math.max(1, Math.round(buf.y * this.vpScale));
+    if (!this.upTex || this.upTex.image.width !== w || this.upTex.image.height !== h) {
+      this.upTex?.dispose();
+      this.upTex = new THREE.FramebufferTexture(w, h);
+      this.upTex.minFilter = THREE.LinearFilter; this.upTex.magFilter = THREE.LinearFilter;
+      if (!this.upMat) {
+        this.upMat = new THREE.ShaderMaterial({
+          uniforms: { uTex: { value: null } }, depthTest: false, depthWrite: false, toneMapped: false,
+          vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+          fragmentShader: 'uniform sampler2D uTex; varying vec2 vUv; void main(){ gl_FragColor = texture2D(uTex, vUv); }',
+        });
+        this.upScene = new THREE.Scene();
+        const q = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.upMat); q.frustumCulled = false; this.upScene.add(q);
+      }
+      this.upMat.uniforms.uTex.value = this.upTex;
+    }
+    r.copyFramebufferToTexture(this.upTex, null);
+    r.setViewport(0, 0, this.vw, this.vh);
+    const auto = r.autoClear; r.autoClear = false;
+    r.render(this.upScene!, this.upCam);
+    r.autoClear = auto;
   }
 
   resize(w: number, h: number) {
@@ -201,11 +262,7 @@ export class CockpitScene {
     this.baseFov = Math.min(110, Math.max(40, Math.min(88, Math.max(66, 2 * Math.atan(Math.tan(32 * Math.PI / 180) / (w / h)) * 180 / Math.PI)) * this.fovScale));
     if (wasBase) this.fovDeg = this.baseFov;
     this.camera.updateProjectionMatrix();
-    // estrellas y partículas: tamaño en píxeles del búfer, proporcional a la resolución efectiva
-    const pr = this.renderer.getPixelRatio();
-    if (this.stars) (this.stars.material as THREE.ShaderMaterial).uniforms.uScale.value = pr;
-    this.fx.setPixelRatio(pr);
-    this.tunnel.setPixelRatio(pr);
+    this.pointScale();
     this.onResize();
   }
 
@@ -242,13 +299,14 @@ export class CockpitScene {
   }
 
   /** Tamaño real del búfer de render (px). */
-  bufferSize() { const v = this.renderer.getDrawingBufferSize(new THREE.Vector2()); return { w: v.x, h: v.y }; }
+  bufferSize() { const v = this.renderer.getDrawingBufferSize(new THREE.Vector2()); return { w: Math.round(v.x * this.vpScale), h: Math.round(v.y * this.vpScale) }; }
 
   /** Ajustes gráficos (se aplican en caliente, salvo el suavizado MSAA que exige recrear el contexto). */
   setGraphics(o: { renderScale: number; shadows: number; exposure: number; glow: boolean; fovScale: number; particles: number }) {
     this.renderScale = o.renderScale;
     this.basePR = Math.min(2.5, Math.min(2, window.devicePixelRatio) * o.renderScale);
-    this.renderer.setPixelRatio(this.basePR * this.dynScale);
+    this.renderer.setPixelRatio(PERF.viewportScale ? this.basePR : this.basePR * this.dynScale);
+    this.pointScale();
     const sl = this.sunLight, want = o.shadows > 0;
     sl.castShadow = want;
     if (want && sl.shadow.mapSize.x !== o.shadows) { sl.shadow.mapSize.set(o.shadows, o.shadows); sl.shadow.map?.dispose(); sl.shadow.map = null; }
@@ -458,6 +516,7 @@ export class CockpitScene {
     this.sunLight.color.setRGB(...blackbodyRGB(sys.star.teff ?? 5000));
     const vpH = this.renderer.domElement.height || 800;
     const pxPerRad = vpH / (this.fovDeg * Math.PI / 180);
+    this.nearBodyD = Infinity;
     for (const b of sys.order) {
       const ret = retardedState(sys, b.id, s.r, t);
       const rel = sub(ret.r, s.r);
@@ -476,6 +535,7 @@ export class CockpitScene {
         if (k > shine.k) shine = { k, dir: toB, col: shineColor(b) };   // el color real de su superficie (paleta)
       }
       if (!visible) continue;
+      if (b.kind !== 'star') this.nearBodyD = Math.min(this.nearBodyD, Math.max(1, d - b.radius));
       const o = this.bodyMesh(b);
       o.visible = true;
       o.position.copy(this.toScene(rel));
@@ -484,6 +544,8 @@ export class CockpitScene {
       else o.scale.setScalar(Math.max(b.radius * k, (d * k) * 0.0015 / pxPerRad * 2));
       const pv = this.planetVis.get(b.id);
       if (pv) this.bigBodyPx = Math.max(this.bigBodyPx, angPx);
+      // subdivisión de la esfera según su tamaño en pantalla (al menos el tamaño mínimo con que se dibuja)
+      pv?.setLod(Math.max(3, angPx)); this.starVis.get(b.id)?.setLod(Math.max(3, angPx));
       if (pv && b.parent) {
         // orientación: polo (+Y) perpendicular al plano orbital, meridiano 0 (+X) hacia el padre en los acoplados por
         // marea; los que rotan giran con su período (las bandas de los gaseosos se ven pasar)
@@ -523,6 +585,8 @@ export class CockpitScene {
         stM.update(t, performance.now() / 1000, sunL);
         stM.setNear(d < 400);
         stM.setDocked(s.docked === b.id, performance.now() / 1000);
+        o.updateMatrixWorld(true);
+        stM.setViewer(this.camera.position, vpH / (this.camera.fov * Math.PI / 180));
       }
       if (b.id === 'ambar' && this.plume) {
         const phase = Math.acos(Math.max(-1, Math.min(1, (sd.x * -rel.x + sd.y * -rel.y + sd.z * -rel.z) / d)));
@@ -611,12 +675,45 @@ export class CockpitScene {
     }
   }
 
+  /** Firma de lo que determina el mapa de sombras: dirección del sol en el marco de la nave, encuadre y pose local de
+   *  cada pieza que proyecta sombra (de la nave y de la cabina). Si no cambió, el mapa anterior sigue valiendo. */
+  private shadowChanged(): boolean {
+    if (!this.shadowCasters) {
+      const list: THREE.Object3D[] = [];
+      for (const root of [this.shipMesh, this.cockpit.rig]) root.traverse(o => { if ((o as THREE.Mesh).isMesh && o.castShadow) for (let p: THREE.Object3D | null = o; p && p !== root; p = p.parent) if (!list.includes(p)) list.push(p); });
+      this.shadowCasters = list;
+    }
+    // se compara con el estado del último mapa (no con el cuadro anterior): los movimientos lentos se acumulan hasta
+    // pasar la tolerancia. Tolerancias: 1 mm, ≈ 0,2° en las piezas, ≈ 0,03° en el sol
+    const k = this.shadowKey, cur = this.shadowCur; let i = 0, changed = false;
+    const put = (v: number, tol: number) => { if (i >= k.length || Math.abs(k[i] - v) > tol) changed = true; cur[i++] = v; };
+    const sl = this.cockpit.sunDirLocal, cam = this.sunLight.shadow.camera as THREE.OrthographicCamera;
+    put(sl ? sl.x : 9, 5e-4); put(sl ? sl.y : 9, 5e-4); put(sl ? sl.z : 9, 5e-4);
+    put(cam.right, 1e-6); put(this.external ? 1 : 0, 0);
+    if (this.external) { put(this.extS.target.x, 1e-3); put(this.extS.target.y, 1e-3); put(this.extS.target.z, 1e-3); }
+    for (const o of this.shadowCasters) {
+      put(o.position.x, 1e-3); put(o.position.y, 1e-3); put(o.position.z, 1e-3);
+      put(o.quaternion.x, 2e-3); put(o.quaternion.y, 2e-3); put(o.quaternion.z, 2e-3); put(o.quaternion.w, 2e-3);
+      put(o.visible ? 1 : 0, 0);
+    }
+    if (i !== k.length) changed = true;
+    if (changed) { k.length = i; for (let j = 0; j < i; j++) k[j] = cur[j]; }
+    return changed;
+  }
+
   /** Mapa de entorno visto desde la nave (sin la nave): los metales, el vidrio y la MLI reflejan el planeta, la
-   *  estrella y el cielo reales. Barato (cubo de 128 px) y espaciado: el cielo cambia despacio. */
+   *  estrella y el cielo reales. Barato (cubo de 128 px) y espaciado: el cielo cambia despacio. Con PERF.lazyShadowEnv
+   *  se rehace sólo cuando cambia lo que refleja: la nave se movió más de 0,3 % de la distancia al cuerpo más cercano
+   *  (o 20 m), el sol giró más de 0,5° o pasó a otro sistema; si no, cada 30 s (cada pasada son 6 caras de toda la escena). */
   private updateEnv(sim: Simulation) {
     const now = performance.now() / 1000;
-    if (now - this.envT < 2.5 && this.envRT) return;
+    if (PERF.lazyShadowEnv && this.envRT) {
+      const s = sim.ship, moved = this.envPos ? len(sub(s.r, this.envPos)) : Infinity;
+      const sunTurn = this.sunWorld && this.envSun ? this.sunWorld.angleTo(this.envSun) : 0;
+      if (s.systemId === this.envSys && moved < Math.max(20, 0.003 * this.nearBodyD) && sunTurn < 0.0087 && now - this.envT < 30) return;
+    } else if (now - this.envT < 2.5 && this.envRT) return;
     this.envT = now;
+    this.envPos = { ...sim.ship.r }; this.envSys = sim.ship.systemId; this.envSun = this.sunWorld?.clone() ?? null;
     this.pmrem ??= new THREE.PMREMGenerator(this.renderer);
     const hide: THREE.Object3D[] = [this.shipMesh, this.exterior.jets, this.fx.group, this.sunHalo, this.cockpit.hud.group, ...this.flare.map(f => f.s)];
     const was = hide.map(o => o.visible);
@@ -659,7 +756,10 @@ export class CockpitScene {
   private finish(dtReal: number) {
     this.commitScale();
     this.gpuBegin();
+    const scaled = this.vpScale < 0.999;
+    if (scaled) this.renderer.setViewport(0, 0, this.vw * this.vpScale, this.vh * this.vpScale);
     this.passes();
+    if (scaled) this.upscale();
     this.gpuEnd();
     this.regulate(dtReal);
   }
@@ -736,7 +836,11 @@ export class CockpitScene {
     // sombras: si la nave casi no gira, el sol no se mueve respecto de la cabina y el mapa anterior sigue valiendo; se
     // recalculan cada 4 cuadros en la cabina (sólo se mueven la palanca y el mando) y cada 2 afuera (radiadores, chorros)
     this.frameNo++;
-    const shadowNow = this.frameNo % (this.external ? 2 : 4) === 0 || this.shipSpin > 0.004 || this.shadowDirty;
+    // con PERF.lazyShadowEnv: sólo cuando cambia algo que proyecta o recibe la sombra (el sol respecto de la nave, el
+    // encuadre, la pose de una pieza que proyecta: palancas, radiadores, antena), con un repaso cada 60 cuadros
+    const shadowNow = PERF.lazyShadowEnv
+      ? this.shipSpin > 0.004 || this.shadowDirty || this.shadowChanged() || this.frameNo % 60 === 0
+      : this.frameNo % (this.external ? 2 : 4) === 0 || this.shipSpin > 0.004 || this.shadowDirty;
     this.shadowDirty = false;
     if (this.external && shadowNow) r.shadowMap.needsUpdate = true;
     r.render(this.scene, this.camera);
@@ -746,7 +850,8 @@ export class CockpitScene {
       // esténcil antes de sombrear; la tijera sí descarta antes (el interior pasa de ~7 ms a casi nada lejos de la cabina)
       const box = this.glassScreenBox();
       if (!box) { this.camera.layers.set(0); return; }
-      r.setScissor(box.x, box.y, box.w, box.h); r.setScissorTest(true);
+      const k = this.vpScale;   // con resolución dinámica por viewport, la imagen ocupa el rectángulo reducido
+      r.setScissor(box.x * k, box.y * k, box.w * k, box.h * k); r.setScissorTest(true);
       // de cerca, el interior de la cabina se ve a través de los vidrios (misma geometría que ve el piloto): se dibuja
       // con la profundidad del exterior (el casco lo tapa) y sin espejos, reflejos ni simbología; el vidrio va al final
       if (this.extS.dist < 45) {

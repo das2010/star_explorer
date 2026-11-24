@@ -8,6 +8,7 @@
 // · Enanas marrones: bandas de nubes, como un gigante gaseoso que brilla rojo oscuro.
 // La semilla es la de la estrella: cada una tiene su propio patrón de manchas y su nivel de actividad.
 import * as THREE from 'three';
+import { sphereLod } from './planets.ts';
 import type { BodyDef } from '../universe/system.ts';
 import { stellarFromSpectral, blackbodyRGB } from '../universe/stellar.ts';
 
@@ -113,7 +114,7 @@ void main(){
 
 function seedOf(id: string) { let h = 2166136261; for (let i = 0; i < id.length; i++) { h ^= id.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
 
-export interface StarVisual { mesh: THREE.Mesh; update(t: number): void }
+export interface StarVisual { mesh: THREE.Mesh; update(t: number): void; setLod(diamPx: number): void }
 
 /** Parámetros visibles de una estrella según su tipo (temperatura, clase) y su semilla. */
 export function starLook(b: BodyDef) {
@@ -145,6 +146,6 @@ export function buildStar(b: BodyDef): StarVisual {
     uGran: { value: L.gran }, uGranScale: { value: L.granScale }, uSpots: { value: L.spots }, uSpotLat: { value: L.spotLat }, uSpotSize: { value: L.spotSize },
     uFaculae: { value: L.faculae }, uBands: { value: L.bands }, uSeed: { value: L.seed }, uTime: { value: 0 },
   };
-  const mesh = new THREE.Mesh(new THREE.SphereGeometry(1, 96, 48), new THREE.ShaderMaterial({ uniforms, vertexShader: VERT, fragmentShader: FRAG }));
-  return { mesh, update(t) { uniforms.uTime.value = (t / (L.rotDays * 86400)) % 1000; } };
+  const mesh = new THREE.Mesh(sphereLod(1, 4000, 112), new THREE.ShaderMaterial({ uniforms, vertexShader: VERT, fragmentShader: FRAG }));
+  return { mesh, update(t) { uniforms.uTime.value = (t / (L.rotDays * 86400)) % 1000; }, setLod(px) { const g = sphereLod(1, px, 112); if (mesh.geometry !== g) mesh.geometry = g; } };
 }

@@ -2,6 +2,7 @@
 // tiene detalle a cualquier distancia (también con el telescopio) y no cuesta CPU ni memoria de texturas.
 // Marco del objeto: +Y = polo de rotación; +X = meridiano 0 (cara hacia el cuerpo padre en los acoplados por marea).
 import * as THREE from 'three';
+import { PERF } from './perf.ts';
 import type { BodyDef } from '../universe/system.ts';
 
 type Kind = 0 | 1 | 2;   // 0 rocoso · 1 helado · 2 gaseoso
@@ -319,13 +320,14 @@ uniform float uCraters, uCaps, uBands, uContrast, uStorms, uLineae, uSouth, uBum
 uniform vec3 uSun; uniform vec3 uSunCol; uniform vec3 uFillDir; uniform vec3 uFillCol;
 uniform vec3 uAtmo; uniform float uAtmoK;
 uniform float uOcean, uClouds, uGlow; uniform vec3 uOceanCol, uCloudCol, uSunObj;
-uniform float uMaps; uniform sampler2D uDay, uLights, uWater, uClouds2, uTopo; uniform float uRkm, uTop;
+uniform float uMaps; uniform sampler2D uDay, uLights, uWater, uClouds2, uTopo, uSlope; uniform float uRkm, uTop, uSlopeOn;
 varying vec3 vObj; varying vec3 vNw; varying vec3 vPw; varying float vScale; varying vec3 vEastW; varying vec3 vNorthW;
 ${NOISE}
 ${RING_GLSL}
 ${ATMO_GLSL}
 // mapa equirectangular (+Y polo, +X meridiano 0, este hacia −Z: el sentido en que gira el cuerpo). Las derivadas de la
 // longitud se toman de la coordenada que no salta en ±180° (si no, la costura elige el mip más chico: una línea)
+const float SLOPE_MAX = 0.5;   // pendiente máxima representable en el mapa de pendientes (rad/rad)
 vec2 mapUV(vec3 p){ return vec2(atan(-p.z, p.x) / 6.2831853 + 0.5, 0.5 + asin(clamp(p.y, -1.0, 1.0)) / 3.1415927); }
 vec4 mapTex(sampler2D t, vec2 uv){
   float u2 = fract(uv.x + 0.5) - 0.5;
@@ -479,12 +481,18 @@ void main(){
       float topoKm = mapTexHQ(uTopo, uv, wT).r * 20.0 - 9.0;
       // pendiente por diferencias centrales en el mapa (un píxel a cada lado): normal suave en cada píxel de pantalla.
       // Con las derivadas de pantalla (constantes en bloques de 2 × 2) la luz rasante mostraba escalones
-      { const float EU = 1.0 / 1440.0, EV = 1.0 / 720.0;
+      if (uSlopeOn > 0.5) {
+        // rendimiento: la pendiente viene precalculada (moonSlopeTexture) en una lectura, no en cuatro
+        vec2 gg = (mapTexHQ(uSlope, uv, wT).rg - 0.5) * 2.0 * SLOPE_MAX;
+        mapPert = -(gg.x * normalize(vEastW) + gg.y * normalize(vNorthW)) * uBump;
+      } else {
+        const float EU = 1.0 / 1440.0, EV = 1.0 / 720.0;
         float hE = mapTexHQ(uTopo, uv + vec2(EU, 0.0), wT).r, hW = mapTexHQ(uTopo, uv - vec2(EU, 0.0), wT).r;
         float hN = mapTexHQ(uTopo, uv + vec2(0.0, EV), wT).r, hS = mapTexHQ(uTopo, uv - vec2(0.0, EV), wT).r;
         float gE = (hE - hW) * 20.0 / uRkm / (4.0 * 3.14159265 * EU * max(0.05, cos(lat)));
         float gN = (hN - hS) * 20.0 / uRkm / (2.0 * 3.14159265 * EV);
-        mapPert = -(gE * normalize(vEastW) + gN * normalize(vNorthW)) * uBump; }
+        mapPert = -(gE * normalize(vEastW) + gN * normalize(vNorthW)) * uBump;
+      }
       hHor = topoKm / uRkm;
       h = hProc * 0.35 * wM;   // sólo el detalle procedural va por derivadas de pantalla (de cerca)
     } else if (uMaps > 0.5) {
@@ -746,8 +754,28 @@ export function shineColor(b: BodyDef): [number, number, number] {
   return c;
 }
 
+/**
+ * Rendimiento: esferas con la subdivisión que pide su tamaño en pantalla. El error de la silueta de un polígono de N lados
+ * inscripto es r·(1 − cos(π/N)): se elige el N más chico de la escala que lo deja por debajo de 0,25 px (un planeta de
+ * 20 px no necesita 25 600 triángulos). Arriba de ≈ 2 000 px se usa siempre la esfera más densa (la profundidad
+ * logarítmica se calcula por vértice y, de cerca, necesita la malla fina). Geometrías compartidas en caché.
+ */
+const LOD_STEPS = [16, 32, 64, 112, 160];
+const lodCache = new Map<string, THREE.SphereGeometry>();
+export function sphereLod(radius: number, diamPx: number, maxSeg: number): THREE.SphereGeometry {
+  const r = Math.max(1, diamPx / 2);
+  const need = PERF.planetLod ? Math.PI / Math.acos(Math.max(-1, 1 - 0.25 / r)) : maxSeg;
+  const seg = !PERF.planetLod ? maxSeg : Math.min(maxSeg, LOD_STEPS.find(s => s >= need) ?? maxSeg);
+  const key = `${radius}:${seg}`;
+  let g = lodCache.get(key);
+  if (!g) { g = new THREE.SphereGeometry(radius, seg, Math.max(8, seg >> 1)); lodCache.set(key, g); }
+  return g;
+}
+
 export interface PlanetVisual {
   mesh: THREE.Mesh;
+  /** Tamaño en pantalla (diámetro, px): elige la subdivisión de la esfera y de su atmósfera. */
+  setLod(diamPx: number): void;
   /** sunDir: dirección del cuerpo a su estrella (mundo) · sunCol: color×intensidad · fill: luz del planeta padre (lunas). */
   update(sunDir: THREE.Vector3, sunCol: THREE.Color, t: number, fillDir?: THREE.Vector3, fillCol?: THREE.Color): void;
 }
@@ -769,6 +797,42 @@ function mapTexture(file: string, srgb: boolean): THREE.Texture {
   return t;
 }
 
+/**
+ * Mapa de pendientes de la Luna (este, norte), calculado una vez al cargar la elevación: diferencias centrales de un
+ * píxel a cada lado, en radios por radián, con el factor 1/cos(lat) de la longitud. Codificado en 8 bits alrededor de
+ * 0,5 hasta ±SLOPE_MAX (0,5: ≈ 27°; pasos de 0,004). El sombreador lo lee una vez en vez de leer cuatro veces la
+ * elevación (con interpolación cúbica de cerca, 16 lecturas menos por píxel).
+ */
+const SLOPE_MAX = 0.5;
+let slopeTex: THREE.DataTexture | null = null;
+function moonSlopeTexture(rKm: number): THREE.DataTexture {
+  if (slopeTex) return slopeTex;
+  const W = 1440, H = 720, data = new Uint8Array(W * H * 4).fill(128);
+  const t = slopeTex = new THREE.DataTexture(data, W, H, THREE.RGBAFormat);
+  t.wrapS = THREE.RepeatWrapping; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.anisotropy = 8;
+  const img = new Image();
+  img.onload = () => {
+    const c = document.createElement('canvas'); c.width = W; c.height = H;
+    const x = c.getContext('2d', { willReadFrequently: true })!; x.drawImage(img, 0, 0, W, H);
+    const px = x.getImageData(0, 0, W, H).data;
+    const h = (i: number, j: number) => px[((Math.min(H - 1, Math.max(0, j))) * W + ((i + W) % W)) * 4] / 255 * 20;   // km
+    const dLon = 2 * (2 * Math.PI / W), dLat = 2 * (Math.PI / H);
+    for (let j = 0; j < H; j++) {
+      const lat = Math.PI / 2 - (j + 0.5) * Math.PI / H, cl = Math.max(0.05, Math.cos(lat));
+      const row = (H - 1 - j) * W;   // la fila 0 de la imagen es el norte; en la textura (sin voltear), v = 1
+      for (let i = 0; i < W; i++) {
+        const gE = (h(i + 1, j) - h(i - 1, j)) / rKm / (dLon * cl), gN = (h(i, j - 1) - h(i, j + 1)) / rKm / dLat;
+        const o = (row + i) * 4;
+        data[o] = Math.round(Math.min(1, Math.max(0, gE / SLOPE_MAX * 0.5 + 0.5)) * 255);
+        data[o + 1] = Math.round(Math.min(1, Math.max(0, gN / SLOPE_MAX * 0.5 + 0.5)) * 255);
+      }
+    }
+    t.needsUpdate = true;
+  };
+  img.src = `${import.meta.env?.BASE_URL ?? '/'}textures/moon-elevation.png`;
+  return t;
+}
+
 export function buildPlanet(b: BodyDef): PlanetVisual {
   const L = lookFor(b);
   const earth = L.maps === 'earth', moon = L.maps === 'moon';
@@ -784,10 +848,12 @@ export function buildPlanet(b: BodyDef): PlanetVisual {
     uLights: { value: earth ? mapTexture('earth-lights.jpg', false) : BLANK }, uWater: { value: earth ? mapTexture('earth-water.png', false) : BLANK },
     uClouds2: { value: earth ? mapTexture('earth-clouds.jpg', false) : BLANK }, uTopo: { value: earth ? mapTexture('earth-topology.png', false) : moon ? mapTexture('moon-elevation.png', false) : BLANK },
     uRkm: { value: b.radius / 1e3 }, uTop: { value: 1 + 100e3 / b.radius },
+    uSlope: { value: moon ? moonSlopeTexture(b.radius / 1e3) : BLANK }, uSlopeOn: { value: moon ? 1 : 0 },
     uRingIn: { value: L.rings?.inner ?? 0 }, uRingOut: { value: L.rings?.outer ?? 0 }, uRingK: { value: L.rings?.k ?? 0 }, uRingStyle: { value: L.rings?.style ?? 0 },
   };
   const mat = new THREE.ShaderMaterial({ uniforms, vertexShader: VERT, fragmentShader: FRAG });
-  const mesh = new THREE.Mesh(new THREE.SphereGeometry(1, 160, 80), mat);
+  const mesh = new THREE.Mesh(sphereLod(1, 4000, 160), mat);
+  const lods: [THREE.Mesh, number, number][] = [[mesh, 1, 160]];   // malla, radio, subdivisión máxima
   let atmoU: { uColor: { value: THREE.Color }; uK: { value: number }; uSun: { value: THREE.Vector3 } } | null = null;
   let scatU: { uCamObj: { value: THREE.Vector3 }; uSunObj: { value: THREE.Vector3 }; uSunI: { value: THREE.Color }; uRkm: { value: number }; uTop: { value: number } } | null = null;
   if (earth) {
@@ -796,14 +862,15 @@ export function buildPlanet(b: BodyDef): PlanetVisual {
     scatU = { uCamObj: { value: new THREE.Vector3(0, 0, 5) }, uSunObj: uniforms.uSunObj, uSunI: { value: new THREE.Color(1, 1, 1) }, uRkm: { value: b.radius / 1e3 }, uTop: { value: top } };
     const am = new THREE.ShaderMaterial({ uniforms: scatU, vertexShader: VERT, fragmentShader: ATMO_SCAT_FRAG, transparent: true, depthWrite: false,
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor });
-    const atmo = new THREE.Mesh(new THREE.SphereGeometry(top, 128, 64), am);
+    const atmo = new THREE.Mesh(sphereLod(top, 4000, 112), am); lods.push([atmo, top, 112]);
     const cam = scatU.uCamObj.value;
     atmo.onBeforeRender = (_r, _s, camera) => { cam.copy(camera.position); atmo.worldToLocal(cam); };
     mesh.add(atmo);
   } else if (L.atmo) {
     atmoU = { uColor: { value: new THREE.Color(...L.atmo) }, uK: { value: L.atmoK }, uSun: { value: new THREE.Vector3(1, 0, 0) } };
     const am = new THREE.ShaderMaterial({ uniforms: atmoU, vertexShader: VERT, fragmentShader: ATMO_FRAG, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
-    const atmo = new THREE.Mesh(new THREE.SphereGeometry(L.kind === 2 ? 1.025 : 1.012, 96, 48), am);
+    const ar = L.kind === 2 ? 1.025 : 1.012;
+    const atmo = new THREE.Mesh(sphereLod(ar, 4000, 112), am); lods.push([atmo, ar, 112]);
     mesh.add(atmo);
   }
   let ringU: Record<string, { value: unknown }> | null = null;
@@ -824,10 +891,17 @@ export function buildPlanet(b: BodyDef): PlanetVisual {
   }
   const rotP = b.surface.rotationPeriod;
   const qInv = new THREE.Quaternion();
+  let lodPx = -1, lodFlag = PERF.planetLod;
   return {
     mesh,
+    setLod(diamPx: number) {
+      if (PERF.planetLod === lodFlag && Math.abs(diamPx - lodPx) < Math.max(2, lodPx * 0.1)) return;   // sólo al cambiar de verdad
+      lodPx = diamPx; lodFlag = PERF.planetLod;
+      for (const [m, r, mx] of lods) { const g = sphereLod(r, diamPx, mx); if (m.geometry !== g) m.geometry = g; }
+    },
     update(sunDir, sunCol, t, fillDir, fillCol) {
       uniforms.uSun.value.copy(sunDir);
+      if (moon) uniforms.uSlopeOn.value = PERF.moonNormalMap ? 1 : 0;
       uniforms.uSunCol.value.copy(sunCol);
       // el sol en el marco del cuerpo (sombras de los anillos); la orientación ya está puesta en este cuadro
       uniforms.uSunObj.value.copy(sunDir).applyQuaternion(qInv.copy(mesh.quaternion).invert());

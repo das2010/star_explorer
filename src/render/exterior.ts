@@ -762,8 +762,8 @@ export function buildShipExterior(): ShipExterior {
     });
     const pts = new THREE.Mesh(g, mat);
     pts.frustumCulled = false;
-    const vb = new THREE.Vector2();
-    pts.onBeforeRender = (rnd) => { rnd.getDrawingBufferSize(vb); mat.uniforms.uVP.value.set(vb.x * 0.5, vb.y * 0.5); };
+    const vb = new THREE.Vector4();
+    pts.onBeforeRender = (rnd) => { rnd.getCurrentViewport(vb); mat.uniforms.uVP.value.set(vb.z * 0.5, vb.w * 0.5); };
     ringGroup.add(pts); haloMesh = pts;
     return mat;
   })();
