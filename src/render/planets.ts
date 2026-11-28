@@ -3,6 +3,7 @@
 // Marco del objeto: +Y = polo de rotación; +X = meridiano 0 (cara hacia el cuerpo padre en los acoplados por marea).
 import * as THREE from 'three';
 import { PERF } from './perf.ts';
+import { BODY_MAPS } from './bodyMaps.ts';
 import type { BodyDef } from '../universe/system.ts';
 
 type Kind = 0 | 1 | 2;   // 0 rocoso · 1 helado · 2 gaseoso
@@ -112,6 +113,8 @@ function designedLook(lk: { type: string; teq?: number; seed: number }, base: Lo
       const pal = pick([[0xe9dcb5, 0xd8c391], [0xd8c49a, 0xb89a62], [0xcac6be, 0xa8a29a], [0xe6c294, 0xc4905a], [0xd4d8b8, 0xaab088]]);
       return { ...L, kind: 2, c: [jit(pal[0], r, 0.03, 0.2), jit(pal[1], r, 0.03), jit(pal[0], r, 0.02, 0.1, 0.06), jit(pal[1], r)], bands: 3 + Math.floor(5 * r()), contrast: 0.15 + 0.3 * r(), storms: 0, bump: 0, atmo: jit(pal[0], r), atmoK: 0.9 };
     }
+    case 'titan':     // bruma de tolinas: naranja parduzco casi sin rasgos, polo norte algo más oscuro y capa azulada en el limbo
+      return { ...L, kind: 2, c: [hex(0xd2964a), hex(0xbf8236), hex(0xe2ab62), hex(0xa36a2a)], bands: 3, contrast: 0.12, storms: 0, bump: 0, atmo: hex(0xd8a868), atmoK: 0.95 };
     case 'jupiter':   // zonas crema, cinturones pardo anaranjados, festones azulados y la Gran Mancha Roja
       return { ...L, kind: 2, c: [hex(0xd6c4a2), hex(0x94603e), hex(0xece2cc), hex(0xb04a2a)], bands: 22, contrast: 0.85, storms: 4, grs: true, bump: 0, atmo: hex(0xf2e2c4), atmoK: 0.5 };
     case 'saturn':    // oro pálido con bandas finas de poco contraste; anillos A, B y C con la división de Cassini
@@ -321,6 +324,7 @@ uniform vec3 uSun; uniform vec3 uSunCol; uniform vec3 uFillDir; uniform vec3 uFi
 uniform vec3 uAtmo; uniform float uAtmoK;
 uniform float uOcean, uClouds, uGlow; uniform vec3 uOceanCol, uCloudCol, uSunObj;
 uniform float uMaps; uniform sampler2D uDay, uLights, uWater, uClouds2, uTopo, uSlope; uniform float uRkm, uTop, uSlopeOn;
+uniform float uMapK, uTopoMin, uTopoSpan, uTopoOn, uPartial; uniform vec2 uTopoTexel;
 varying vec3 vObj; varying vec3 vNw; varying vec3 vPw; varying float vScale; varying vec3 vEastW; varying vec3 vNorthW;
 ${NOISE}
 ${RING_GLSL}
@@ -410,6 +414,7 @@ void main(){
     col *= mix(1.0, 0.72, smoothstep(0.75, 1.0, abs(p.y)));
     col = mix(col, mix(uC1, vec3(0.55, 0.62, 0.72), 0.5), smoothstep(0.8, 0.97, abs(p.y)) * 0.35);
     if (uGlow > 0.0) emit = uGlow * vec3(0.55, 0.13, 0.04) * (0.35 + 0.65 * (1.0 - zone)) * 0.5;
+    if (uMaps > 1.5) col = mapTexHQ(uDay, mapUV(p), 1.0 - smoothstep(0.0008, 0.0025, length(fwidth(p)))).rgb * uMapK;   // nubes reales (Júpiter, Cassini)
   } else {
     // sólidos: regiones claras y oscuras de gran escala, relieve fractal y cráteres en tres escalas (altura en radios)
     float big = fbm(sp * 1.6, 4);
@@ -421,11 +426,12 @@ void main(){
     // detalle fino que aparece sólo cuando la pantalla lo resuelve (cerca o con el telescopio): cráteres chicos y rugosidad
     float px = length(fwidth(p));
     float wD = 1.0 - smoothstep(0.0006, 0.0025, px);   // sólo cuando un píxel es más chico que los detalles (sin ruido de muestreo)
-    float fineCol = 0.0;
+    float fineCol = 0.0, hFine = 0.0;
     if (wD > 0.001) {
       vec3 c4 = craters(sp + 11.0, 90.0, 0.2 * uCraters, 0.0);
       float fine = fbm(sp * 120.0, 2);
-      h += wD * (fine * 0.0006 + c4.x / 90.0 * 0.6 * uCraters);
+      hFine = wD * (fine * 0.0006 + c4.x / 90.0 * 0.6 * uCraters);
+      h += hFine;
       fineCol = wD * (fine * 0.05 + c4.y * 0.25 * uCraters);
     }
     col = mix(uC2, uC0, smoothstep(-0.35, 0.25, big));
@@ -472,29 +478,38 @@ void main(){
       vec2 uv = mapUV(p);
       float wM = 1.0 - smoothstep(0.0006, 0.002, length(fwidth(p)));
       float hProc = h;
-      // el mapa está normalizado para verse: el regolito real refleja ≈ 12 % (tierras altas ≈ 15 %, mares ≈ 7 %)
-      col = mapTexHQ(uDay, uv, wM).rgb * 0.62;
+      // el mapa está normalizado para verse: uMapK lo lleva a la reflectancia real (Luna ≈ 12 %; Encélado, casi todo)
+      vec4 mc = mapTexHQ(uDay, uv, wM);
+      vec3 procCol = col;
+      col = mc.rgb * uMapK;
+      // cobertura parcial (Voyager sólo vio el hemisferio sur de Tritón y de las lunas de Urano): el resto, procedural
+      float cov = uPartial > 0.5 ? smoothstep(0.2, 0.8, mc.a) : 1.0;
+      col = mix(procCol, col, cov);
       if (wM > 0.01) col *= mix(1.0, 0.86 + 0.28 * (fbm(p * 900.0, 4) * 0.5 + 0.5), wM);
       // la elevación tiene menos píxeles (1440 × 720): se agranda antes que el color y pasa a cúbica antes (reducida, la
       // cúbica sin mipmaps produce aliasing: escalones en el terminador)
       float wT = 1.0 - smoothstep(0.0025, 0.006, length(fwidth(p)));
-      float topoKm = mapTexHQ(uTopo, uv, wT).r * 20.0 - 9.0;
+      float topoKm = uTopoOn > 0.5 ? mapTexHQ(uTopo, uv, wT).r * uTopoSpan + uTopoMin : 0.0;
       // pendiente por diferencias centrales en el mapa (un píxel a cada lado): normal suave en cada píxel de pantalla.
       // Con las derivadas de pantalla (constantes en bloques de 2 × 2) la luz rasante mostraba escalones
-      if (uSlopeOn > 0.5) {
+      if (uTopoOn < 0.5) {
+        // sin mapa de elevación: el relieve de las fotos (la luz quedó en el mosaico) y sólo el detalle fino procedural
+        mapPert = vec3(0.0);
+      } else if (uSlopeOn > 0.5) {
         // rendimiento: la pendiente viene precalculada (moonSlopeTexture) en una lectura, no en cuatro
         vec2 gg = (mapTexHQ(uSlope, uv, wT).rg - 0.5) * 2.0 * SLOPE_MAX;
         mapPert = -(gg.x * normalize(vEastW) + gg.y * normalize(vNorthW)) * uBump;
       } else {
-        const float EU = 1.0 / 1440.0, EV = 1.0 / 720.0;
+        float EU = uTopoTexel.x, EV = uTopoTexel.y;
         float hE = mapTexHQ(uTopo, uv + vec2(EU, 0.0), wT).r, hW = mapTexHQ(uTopo, uv - vec2(EU, 0.0), wT).r;
         float hN = mapTexHQ(uTopo, uv + vec2(0.0, EV), wT).r, hS = mapTexHQ(uTopo, uv - vec2(0.0, EV), wT).r;
-        float gE = (hE - hW) * 20.0 / uRkm / (4.0 * 3.14159265 * EU * max(0.05, cos(lat)));
-        float gN = (hN - hS) * 20.0 / uRkm / (2.0 * 3.14159265 * EV);
+        float gE = (hE - hW) * uTopoSpan / uRkm / (4.0 * 3.14159265 * EU * max(0.05, cos(lat)));
+        float gN = (hN - hS) * uTopoSpan / uRkm / (2.0 * 3.14159265 * EV);
         mapPert = -(gE * normalize(vEastW) + gN * normalize(vNorthW)) * uBump;
       }
       hHor = topoKm / uRkm;
-      h = hProc * 0.35 * wM;   // sólo el detalle procedural va por derivadas de pantalla (de cerca)
+      // sólo el detalle procedural va por derivadas de pantalla (de cerca); donde falta el mapa, el relieve procedural
+      h = mix(hProc, uTopoOn > 0.5 ? hProc * 0.35 * wM : hFine, cov);
     } else if (uMaps > 0.5) {
       // mapas reales: color del día, máscara de agua y luces nocturnas; el relieve fino sólo en tierra
       vec2 uv = mapUV(p);
@@ -804,18 +819,20 @@ function mapTexture(file: string, srgb: boolean): THREE.Texture {
  * elevación (con interpolación cúbica de cerca, 16 lecturas menos por píxel).
  */
 const SLOPE_MAX = 0.5;
-let slopeTex: THREE.DataTexture | null = null;
-function moonSlopeTexture(rKm: number): THREE.DataTexture {
-  if (slopeTex) return slopeTex;
-  const W = 1440, H = 720, data = new Uint8Array(W * H * 4).fill(128);
-  const t = slopeTex = new THREE.DataTexture(data, W, H, THREE.RGBAFormat);
+const slopeCache = new Map<string, THREE.DataTexture>();
+function slopeTexture(file: string, rKm: number, span: number, W: number, H: number): THREE.DataTexture {
+  const hit = slopeCache.get(file);
+  if (hit) return hit;
+  const data = new Uint8Array(W * H * 4).fill(128);
+  const t = new THREE.DataTexture(data, W, H, THREE.RGBAFormat);
+  slopeCache.set(file, t);
   t.wrapS = THREE.RepeatWrapping; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.anisotropy = 8;
   const img = new Image();
   img.onload = () => {
     const c = document.createElement('canvas'); c.width = W; c.height = H;
     const x = c.getContext('2d', { willReadFrequently: true })!; x.drawImage(img, 0, 0, W, H);
     const px = x.getImageData(0, 0, W, H).data;
-    const h = (i: number, j: number) => px[((Math.min(H - 1, Math.max(0, j))) * W + ((i + W) % W)) * 4] / 255 * 20;   // km
+    const h = (i: number, j: number) => px[((Math.min(H - 1, Math.max(0, j))) * W + ((i + W) % W)) * 4] / 255 * span;   // km
     const dLon = 2 * (2 * Math.PI / W), dLat = 2 * (Math.PI / H);
     for (let j = 0; j < H; j++) {
       const lat = Math.PI / 2 - (j + 0.5) * Math.PI / H, cl = Math.max(0.05, Math.cos(lat));
@@ -829,13 +846,15 @@ function moonSlopeTexture(rKm: number): THREE.DataTexture {
     }
     t.needsUpdate = true;
   };
-  img.src = `${import.meta.env?.BASE_URL ?? '/'}textures/moon-elevation.png`;
+  img.src = `${import.meta.env?.BASE_URL ?? '/'}textures/${file}`;
   return t;
 }
 
 export function buildPlanet(b: BodyDef): PlanetVisual {
   const L = lookFor(b);
-  const earth = L.maps === 'earth', moon = L.maps === 'moon';
+  const earth = L.maps === 'earth', bm = earth ? undefined : BODY_MAPS[b.id], moon = !!bm;
+  if (bm && !bm.partial) L.caps = 2;   // los casquetes, si los hay, ya están en el mapa (Marte)
+  const topo = bm?.topo;
   const uniforms = {
     uKind: { value: L.kind }, uC0: { value: new THREE.Vector3(...L.c[0]) }, uC1: { value: new THREE.Vector3(...L.c[1]) }, uC2: { value: new THREE.Vector3(...L.c[2]) }, uC3: { value: new THREE.Vector3(...L.c[3]) },
     uCraters: { value: L.craters }, uCaps: { value: L.caps }, uBands: { value: L.bands }, uContrast: { value: L.contrast }, uStorms: { value: L.storms },
@@ -844,11 +863,14 @@ export function buildPlanet(b: BodyDef): PlanetVisual {
     uAtmo: { value: new THREE.Vector3(...(L.atmo ?? [0, 0, 0])) }, uAtmoK: { value: L.atmo ? L.atmoK : 0 },
     uOcean: { value: L.ocean }, uOceanCol: { value: new THREE.Vector3(...L.oceanCol) }, uClouds: { value: L.clouds }, uCloudCol: { value: new THREE.Vector3(...L.cloudCol) },
     uGrs: { value: L.grs ? 1 : 0 }, uGlow: { value: L.glow }, uSunObj: { value: new THREE.Vector3(1, 0, 0) },
-    uMaps: { value: earth ? 1 : moon ? 2 : 0 }, uDay: { value: earth ? mapTexture('earth-blue-marble.jpg', true) : moon ? mapTexture('moon-color.jpg', true) : BLANK },
+    uMaps: { value: earth ? 1 : moon ? 2 : 0 }, uDay: { value: earth ? mapTexture('earth-blue-marble.jpg', true) : bm ? mapTexture(bm.file, true) : BLANK },
+    uMapK: { value: bm?.k ?? 1 }, uPartial: { value: bm?.partial ? 1 : 0 },
+    uTopoOn: { value: topo ? 1 : 0 }, uTopoMin: { value: topo?.min ?? 0 }, uTopoSpan: { value: topo?.span ?? 1 },
+    uTopoTexel: { value: new THREE.Vector2(1 / (topo?.w ?? 1440), 1 / (topo?.h ?? 720)) },
     uLights: { value: earth ? mapTexture('earth-lights.jpg', false) : BLANK }, uWater: { value: earth ? mapTexture('earth-water.png', false) : BLANK },
-    uClouds2: { value: earth ? mapTexture('earth-clouds.jpg', false) : BLANK }, uTopo: { value: earth ? mapTexture('earth-topology.png', false) : moon ? mapTexture('moon-elevation.png', false) : BLANK },
+    uClouds2: { value: earth ? mapTexture('earth-clouds.jpg', false) : BLANK }, uTopo: { value: earth ? mapTexture('earth-topology.png', false) : topo ? mapTexture(topo.file, false) : BLANK },
     uRkm: { value: b.radius / 1e3 }, uTop: { value: 1 + 100e3 / b.radius },
-    uSlope: { value: moon ? moonSlopeTexture(b.radius / 1e3) : BLANK }, uSlopeOn: { value: moon ? 1 : 0 },
+    uSlope: { value: topo ? slopeTexture(topo.file, b.radius / 1e3, topo.span, topo.w, topo.h) : BLANK }, uSlopeOn: { value: topo ? 1 : 0 },
     uRingIn: { value: L.rings?.inner ?? 0 }, uRingOut: { value: L.rings?.outer ?? 0 }, uRingK: { value: L.rings?.k ?? 0 }, uRingStyle: { value: L.rings?.style ?? 0 },
   };
   const mat = new THREE.ShaderMaterial({ uniforms, vertexShader: VERT, fragmentShader: FRAG });
@@ -901,7 +923,7 @@ export function buildPlanet(b: BodyDef): PlanetVisual {
     },
     update(sunDir, sunCol, t, fillDir, fillCol) {
       uniforms.uSun.value.copy(sunDir);
-      if (moon) uniforms.uSlopeOn.value = PERF.moonNormalMap ? 1 : 0;
+      if (topo) uniforms.uSlopeOn.value = PERF.moonNormalMap ? 1 : 0;
       uniforms.uSunCol.value.copy(sunCol);
       // el sol en el marco del cuerpo (sombras de los anillos); la orientación ya está puesta en este cuadro
       uniforms.uSunObj.value.copy(sunDir).applyQuaternion(qInv.copy(mesh.quaternion).invert());

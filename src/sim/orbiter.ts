@@ -9,8 +9,9 @@
 import type { Vec3 } from '../core/vec3.ts';
 import { v3, sub, add, scale, len, norm, cross, dot } from '../core/vec3.ts';
 import { fmtDuration } from '../core/units.ts';
-import { planRendezvous, planIntercept, modelReference, modelSoi, inertialToOrbital, solveWarp } from '../nav/planner.ts';
+import { planRendezvous, planIntercept, modelReference, modelSoi, inertialToOrbital, orbitalToInertial, solveWarp } from '../nav/planner.ts';
 import { orbitSummary, propagate, timeToTrueAnomaly } from '../physics/kepler.ts';
+import { lambert } from '../physics/lambert.ts';
 import { burnDuration } from '../ship/autopilot.ts';
 import { shipMass } from '../ship/ship.ts';
 import { MAIN_VE } from '../ship/config.ts';
@@ -37,7 +38,14 @@ export interface OrbitState {
   verifies?: number;        // verificaciones de la órbita final (observación del objetivo antes de dar por terminada)
   tArrive: number; tof: number; tcm: number;
   fixes: number;            // correcciones dentro de la esfera
+  depPlan?: TransferWindow | null;   // ventana de salida planificada desde la órbita de estacionamiento
+  depLeave?: number;                 // de una luna a otro planeta: hora de salida de la luna (perigeo alineado)
   nextT?: number;           // próxima decisión (cadencia adaptativa: en crucero no hace falta decidir cada segundo)
+  /** Guiado del encendido en curso (los largos barren un buen arco de la órbita: un vector fijo erraría el blanco):
+   *  lambert, rehace en cada decisión el arco hasta el mismo punto y la misma hora de llegada; hyper, la hipérbola de
+   *  salida con el mismo exceso (vector) respecto de `body`. */
+  guide?: { kind: 'lambert'; stage: string; tArrive: number; aim: Vec3 } | { kind: 'hyper'; body: string; mu: number; vInf: Vec3 }
+    | { kind: 'energy'; body: string; mu: number; eps: number; dirO: Vec3; vInf?: Vec3; need0?: number } | null;
   /** Próximo hito previsto (llegada, apoastro o periastro donde enciende) para el ETA de los paneles. */
   etaT?: number; etaWhat?: string;
 }
@@ -47,7 +55,27 @@ export function orbitRadiusFor(sim: Simulation, id: string): number {
   const tr = sim.kb.tracks.get(id);
   const R = tr?.radius?.v ?? 1e6;
   const gas = (tr?.mass?.v ?? 0) > 5e25;
-  return gas ? 3 * R : tr?.kind === 'moon' ? R * 1.6 + 100e3 : R * 1.6 + 200e3;
+  const r = gas ? 3 * R : tr?.kind === 'moon' ? R * 1.6 + 100e3 : R * 1.6 + 200e3;
+  // dentro de un tercio de la esfera de Hill: más afuera la marea del padre deforma la órbita en pocas vueltas (una luna
+  // chica muy adentro del pozo de un gigante puede no tener ninguna órbita estable, como Fobos)
+  const h = hillRadius(sim, id);
+  return Number.isFinite(h) ? Math.min(r, 0.33 * h) : r;
+}
+
+/** Perigeo bajo para encender una salida con efecto Oberth: 1,1 radios + 300 km, y por fuera de los anillos si los tiene
+ *  (los de Saturno llegan a 2,27 radios: pasar por adentro sería atravesarlos). */
+export function lowPerigee(sim: Simulation, id: string): number {
+  const R = sim.kb.tracks.get(id)?.radius?.v ?? 0, sid = sim.kb.tracks.get(id)?.systemId;
+  const rings = sid ? sim.u.sys(sid).byId.get(id)?.surface.rings : undefined;
+  return Math.max(1.1 * R + 300e3, rings ? 1.05 * rings.outer : 0);
+}
+
+/** Radio de la esfera de Hill de un cuerpo respecto de su padre (∞ si no se sabe o el padre es la estrella). */
+export function hillRadius(sim: Simulation, id: string): number {
+  const kb = sim.kb, tr = kb.tracks.get(id), par = tr?.parent ? kb.tracks.get(tr.parent) : null;
+  if (!tr?.mass || !par || par.kind === 'star' || !par.mass) return Infinity;
+  const p = kb.predict(id, sim.t), q = kb.predict(par.id, sim.t);
+  return p && q ? len(sub(p.r, q.r)) * Math.cbrt(tr.mass.v / (3 * par.mass.v)) : Infinity;
 }
 
 /** Cadena de cuerpos desde el objetivo hasta la estrella: [objetivo, padre, abuelo…]. */
@@ -156,22 +184,110 @@ function moonDeparture(sim: Simulation, moonId: string, muMoon: number, planetId
   const guess = len(g0);
   const sum = orbitSummary(rel, muMoon);
   const span = sum.bound && Number.isFinite(sum.T) ? Math.min(sum.T, 3 * 86400) : 6 * 3600;
-  let best: { tB: number; dv: Vec3; vInf: number } | null = null;
+  return bestHyperBurn(rel, muMoon, Rm, t0, t0 + 300, span, tb => vInfAt(tb, guess));
+}
+
+type HyperBurn = { tB: number; dv: Vec3; vInf: number; vInfVec: Vec3 };
+
+/**
+ * El instante (entre tFrom y tFrom + span, sobre la órbita actual propagada) en que un solo encendido deja la nave en la
+ * hipérbola de salida con el exceso `vInfAt(t)`, con el menor Δv. Descarta hipérbolas que todavía tienen el periastro
+ * por delante y pasan a menos de 1,08 radios del cuerpo.
+ */
+function bestHyperBurn(rel: { r: Vec3; v: Vec3 }, mu: number, R: number, t0: number, tFrom: number, span: number, vInfAt: (tb: number) => Vec3 | null): HyperBurn | null {
+  let best: HyperBurn | null = null;
   const tryAt = (tb: number) => {
-    const st = propagate(rel, muMoon, tb - t0), vi = vInfAt(tb, guess);
-    const vReq = vi ? hyperbolaThrough(st.r, vi, muMoon) : null;
+    const st = propagate(rel, mu, tb - t0), vi = vInfAt(tb);
+    const vReq = vi ? hyperbolaThrough(st.r, vi, mu) : null;
     if (!vReq || !vi) return;
-    // una hipérbola que todavía tiene el periastro por delante no puede pasar rozando la superficie
-    if (dot(st.r, vReq) < 0 && orbitSummary({ r: st.r, v: vReq }, muMoon).rp < 1.08 * Rm + 20e3) return;
+    if (dot(st.r, vReq) < 0 && orbitSummary({ r: st.r, v: vReq }, mu).rp < 1.08 * R + 20e3) return;
     const dv = sub(vReq, st.v);
-    if (!best || len(dv) < len(best.dv)) best = { tB: tb, dv, vInf: len(vi) };
+    if (!best || len(dv) < len(best.dv)) best = { tB: tb, dv, vInf: len(vi), vInfVec: vi };
   };
   const N = 120, step = span / N;
-  for (let i = 0; i <= N; i++) tryAt(t0 + 300 + i * step);
+  for (let i = 0; i <= N; i++) tryAt(tFrom + i * step);
   if (!best) return null;
-  const c = (best as { tB: number }).tB;
-  for (let i = -20; i <= 20; i++) tryAt(Math.max(t0 + 300, c + (i / 20) * step));
-  return best as { tB: number; dv: Vec3; vInf: number } | null;
+  const c = (best as HyperBurn).tB;
+  for (let i = -20; i <= 20; i++) tryAt(Math.max(tFrom, c + (i / 20) * step));
+  return best;
+}
+
+export interface TransferWindow { from: string; to: string; t1: number; t2: number; vInf1: Vec3; vInf2: number; dep: number; cap: number }
+
+/**
+ * Ventana de transferencia entre dos cuerpos que orbitan el mismo padre (de la Tierra a Marte alrededor del Sol, de una
+ * luna a otra alrededor de su planeta), como se planifica una misión real con cónicas encadenadas: arco de Lambert
+ * entre las posiciones de los dos cuerpos, barriendo el día de salida (varias oportunidades, de tres a cinco años) y el tiempo de
+ * vuelo, y el costo de cada punto del «porkchop» con el efecto Oberth en las dos puntas: salida con un encendido desde la
+ * órbita de estacionamiento (√(v∞² + v_esc²) − v, más el giro de plano si la asíntota sale de ella) y captura en el
+ * periastro buscado. Δv en m/s.
+ */
+export function transferWindow(sim: Simulation, from: string, to: string, park: { r: Vec3; v: Vec3 }, rT: number, rA: number): TransferWindow | null {
+  const kb = sim.kb, t0 = sim.t;
+  const fT = kb.tracks.get(from), tT = kb.tracks.get(to), par = fT?.parent;
+  if (!fT || !tT || !par || tT.parent !== par) return null;
+  const pT = kb.tracks.get(par)!;
+  const muPar = 6.674e-11 * (pT.kind === 'star' ? kb.starMass.get(sim.ship.systemId)?.v ?? 0 : pT.mass?.v ?? 0);
+  const muFrom = 6.674e-11 * (fT.mass?.v ?? 0), muTo = 6.674e-11 * (tT.mass?.v ?? 0);
+  // en una órbita elíptica se enciende en el periastro, donde la nave va más rápido (efecto Oberth)
+  const ps = orbitSummary(park, muFrom), hPark = norm(cross(park.r, park.v));
+  const rPark = ps.bound ? ps.rp : len(park.r), vPark = ps.bound ? Math.sqrt(muFrom * (2 / ps.rp - 1 / ps.a)) : len(park.v);
+  const relAt = (id: string, tt: number) => {
+    const a = kb.predict(id, tt), b = kb.predict(par, tt);
+    return a && b ? { r: sub(a.r, b.r), v: sub(a.v, b.v) } : null;
+  };
+  const f0 = relAt(from, t0), g0 = relAt(to, t0);
+  if (!f0 || !g0 || !(muPar > 0)) return null;
+  const P1 = orbitSummary(f0, muPar).T, P2 = orbitSummary(g0, muPar).T;
+  const syn = Number.isFinite(P1) && Number.isFinite(P2) && Math.abs(1 / P1 - 1 / P2) > 1e-14 ? 1 / Math.abs(1 / P1 - 1 / P2) : 365.25 * 86400;
+  // varias oportunidades: las ventanas cambian de una a otra (órbitas excéntricas e inclinadas; Venus repite cada 8
+  // años); al menos tres años o un período sinódico y algo (Tierra–Marte: 2,1 años), con una penalización por esperar
+  const YR = 365.25 * 86400, horizon = Math.min(Math.max(1.1 * syn, 3 * YR), 5 * YR);
+  const aH = (len(f0.r) + len(g0.r)) / 2, tH = Math.PI * Math.sqrt(aH ** 3 / muPar);
+  const Rpar = pT.radius?.v ?? 0;
+  const vCapT = Math.sqrt(muTo * (2 / rT - 2 / (rT + rA)));
+  // salida desde la órbita de estacionamiento: si la asíntota sale del plano de esa órbita (declinación δ), el encendido
+  // también gira el plano (en una misión real se elige el plano al lanzar; acá la nave ya está en órbita)
+  const depCost = (vi: Vec3) => {
+    const vp = Math.sqrt(dot(vi, vi) + (2 * muFrom) / rPark), sd = Math.min(1, Math.abs(dot(norm(vi), hPark)));
+    return Math.sqrt(vp * vp + vPark * vPark - 2 * vp * vPark * Math.sqrt(1 - sd * sd));
+  };
+  const capCost = (vi: number) => Math.sqrt(vi * vi + (2 * muTo) / rT) - vCapT;
+  const normal = cross(f0.r, f0.v);
+  let best: (TransferWindow & { cost: number }) | null = null;
+  const tryOne = (t1: number, tof: number) => {
+    if (tof <= 0) return;
+    const a = relAt(from, t1), b = relAt(to, t1 + tof);
+    if (!a || !b) return;
+    const sol = lambert(a.r, b.r, tof, muPar, normal);
+    if (!sol) return;
+    if (orbitSummary({ r: a.r, v: sol.v1 }, muPar).rp < Rpar * 1.15) return;
+    const vi1 = sub(sol.v1, a.v), vi2 = len(sub(b.v, sol.v2));
+    const dep = depCost(vi1), cap = capCost(vi2);
+    // penalización por duración (≈ 30 m/s por año de espera y de vuelo): una ventana más lejana sólo si ahorra de verdad
+    const cost = dep + cap + 1e-6 * (t1 + tof - t0);
+    if (!best || cost < best.cost) best = { from, to, t1, t2: t1 + tof, vInf1: vi1, vInf2: vi2, dep, cap, cost };
+  };
+  const NI = Math.ceil(horizon / (8 * 86400));   // un día de salida cada ~8 días: las ventanas duran semanas
+  for (let i = 0; i <= NI; i++) for (let j = 0; j <= 40; j++) tryOne(t0 + 3600 + horizon * (i / NI), tH * (0.4 + 1.2 * (j / 40)));
+  if (!best) return null;
+  let st1 = horizon / NI, stof = (tH * 1.2) / 40;
+  for (let it = 0; it < 40; it++) {
+    const c = best as TransferWindow & { cost: number };
+    for (const [d1, d2] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) tryOne(Math.max(t0 + 3600, c.t1 + d1 * st1), c.t2 - c.t1 + d2 * stof);
+    if (best === c) { st1 /= 2; stof /= 2; }
+  }
+  return best;
+}
+
+/** Órbita buscada alrededor del cuerpo de una etapa: periastro rT y apoastro rA (elíptica en los gigantes). */
+function stageOrbit(sim: Simulation, o: OrbitState, stage: string, goal: string): { rT: number; rA: number } {
+  const kb = sim.kb;
+  const pg = kb.predict(goal, sim.t), ps = kb.predict(stage, sim.t);
+  const rT = stage === goal ? orbitRadiusFor(sim, goal) : Math.max(orbitRadiusFor(sim, stage), pg && ps ? 0.8 * len(sub(pg.r, ps.r)) : 0);
+  const gasSt = (kb.tracks.get(stage)?.mass?.v ?? 0) > 5e25, soiSt = modelSoi(kb, kb.tracks.get(stage)!, sim.t);
+  const rA = stage === goal && (gasSt || o.ellip) ? Math.max(rT, Math.min(0.3 * soiSt, 25 * rT)) : rT;
+  return { rT, rA };
 }
 
 export function startOrbit(sim: Simulation) {
@@ -204,6 +320,44 @@ export function tickOrbit(sim: Simulation) {
     return sim.t < burn.tStart ? `Encendido de ${what} en ${fmtDuration(burn.tStart - sim.t)} (${dv.toFixed(0)} m/s).` : `Encendiendo (${what}): faltan ${dv.toFixed(0)} m/s, ≈ ${fmtDuration(burnDuration(s, dv))}.`;
   };
   if (burn) ap.point = sim.t > burn.tStart - 900 ? 'node' : 'hold';
+  if (!burn) o.guide = null;
+  else if (o.guide && sim.t >= burn.tStart) {
+    // guiado en lazo cerrado: el Δv que falta es el de ahora hasta el mismo blanco, no el vector calculado antes
+    const g = o.guide;
+    let dv: Vec3 | null = null;
+    if (g.kind === 'lambert') {
+      const pi = planIntercept(kb, sid, g.stage, est.r, est.v, sim.t, sim.t, g.tArrive, g.aim);
+      if (pi.ok) dv = pi.dv1;
+    } else if (g.kind === 'energy') {
+      // dirección fija en el marco orbital local (la del encendido planificado: prógrado, normal, radial) y corte al
+      // llegar a la energía del arco: así se vuela un encendido largo centrado en su nodo
+      const pb = kb.predict(g.body, sim.t);
+      if (pb) {
+        const rel = { r: sub(est.r, pb.r), v: sub(est.v, pb.v) }, v = len(rel.v), vT2 = 2 * (g.eps + g.mu / len(rel.r));
+        const dir = norm(orbitalToInertial(g.dirO, rel.r, rel.v)), along = Math.max(0.3, dot(dir, norm(rel.v)));
+        const need = vT2 > 0 ? Math.sqrt(vT2) - v : 0;
+        dv = need > 0 ? scale(dir, need / along) : v3();
+        // fase terminal de una salida hiperbólica: con la mitad de la energía ya ganada, el resto se guía en lazo cerrado
+        // hacia la asíntota planificada (la hipérbola que pasa por acá con ese exceso), como el guiado terminal de un
+        // lanzador; la dirección fija en el marco orbital sola deja la asíntota corrida varios grados si gira el plano
+        g.need0 ??= need;
+        if (g.vInf && need < 0.5 * g.need0) {
+          const vh = hyperbolaThrough(rel.r, g.vInf, g.mu), d2 = vh ? sub(vh, rel.v) : null;
+          if (d2 && len(d2) < (2 * Math.max(0, need)) / along + 30) dv = d2;
+        }
+      }
+    } else {
+      const pb = kb.predict(g.body, sim.t);
+      const rel = pb ? { r: sub(est.r, pb.r), v: sub(est.v, pb.v) } : null;
+      const vReq = rel ? hyperbolaThrough(rel.r, g.vInf, g.mu) : null;
+      if (rel && vReq) dv = sub(vReq, rel.v);
+    }
+    if (dv) {
+      // fin: lo que falta es poco o ya apunta para atrás respecto del empuje en curso
+      if (len(dv) < 0.3 || dot(dv, burn.dvRemaining) <= 0) { burn.active = false; burn.dvRemaining = v3(); ap.point = 'hold'; ap.holdQ = null; o.guide = null; }
+      else burn.dvRemaining = dv;
+    }
+  }
   if (!burn && sim.t < (o.nextT ?? 0)) return;
   const wait = (dt: number) => { o.nextT = sim.t + dt; };
   const near = !burn ? stationTooClose(sim) : null;
@@ -272,19 +426,158 @@ export function tickOrbit(sim: Simulation) {
     const rel = { r: sub(est.r, ref.p), v: sub(est.v, ref.v) }, r = len(rel.r), sum = orbitSummary(rel, ref.mu);
     const soi = modelSoi(kb, kb.tracks.get(ref.id)!, sim.t);
     if (!sum.bound || sum.ra > 1.2 * soi) { ai.note = `Saliendo de la esfera de ${ref.name}: ${fmtKm(r)} de ${fmtKm(soi)}.`; wait(120); return; }
-    // una luna de un cuerpo del camino: salida dirigida, con el periastro alrededor del planeta donde se lo busca
+    // hacia otro cuerpo del mismo padre (de la Tierra a Marte, de una luna a otra): ventana de transferencia y un solo
+    // encendido desde la órbita de estacionamiento, en el punto que deja la asíntota de salida sobre el arco planificado
     const par = kb.tracks.get(ref.id)?.parent;
-    if (par && chain.includes(par) && kb.tracks.get(par)?.kind !== 'star') {
+    const next = par && chain.includes(par) ? chain[chain.indexOf(par) - 1] : undefined;
+    if (par && next) {
+      const nextName = kb.tracks.get(next)?.name ?? next;
+      const { rT: rTn, rA: rAn } = stageOrbit(sim, o, next, goal);
+      if (!o.depPlan || o.depPlan.from !== ref.id || o.depPlan.to !== next || o.depPlan.t1 < sim.t - 6 * 3600) {
+        const w = transferWindow(sim, ref.id, next, rel, rTn, rAn);
+        if (!w) { ai.note = `Sin ventana de transferencia hacia ${nextName}.`; wait(3600); return; }
+        if (w.dep + w.cap > dvAvailable(sim)) {
+          ai.active = false; ai.orbit = null; ap.burn = null; sim.maneuvers = [];
+          sim.say('aviso', `Piloto IA: la mejor ventana hacia ${nextName} pide ≈ ${((w.dep + w.cap) / 1000).toFixed(1)} km/s (salida ${(w.dep / 1000).toFixed(1)}, captura ${(w.cap / 1000).toFixed(1)}) y el LH₂ a bordo da ≈ ${(dvAvailable(sim) / 1000).toFixed(1)} km/s. No la intento.`);
+          return;
+        }
+        o.depPlan = w;
+        sim.say('asistente', `Piloto IA: ventana hacia ${nextName}: salida en ${fmtDuration(w.t1 - sim.t)}, vuelo de ${fmtDuration(w.t2 - w.t1)}. Encendido de ≈ ${w.dep.toFixed(0)} m/s desde la órbita de ${ref.name} (sale de su esfera a ${(len(w.vInf1) / 1000).toFixed(2)} km/s), llegada a ${(w.vInf2 / 1000).toFixed(2)} km/s y captura de ≈ ${w.cap.toFixed(0)} m/s.`);
+      }
+      const dp = o.depPlan, Tp = Number.isFinite(sum.T) ? sum.T : 6 * 3600;
+      // órbita muy elíptica (recién llegada de la luna): el perigeo, donde se va a encender, se mueve miles de km con la
+      // atracción de la luna que se aleja; mientras falta, se corrige con un encendido tangencial chico (cerca del apogeo
+      // cuesta poco), como las correcciones de una misión real antes de una maniobra en el perigeo
+      const Rb = kb.tracks.get(ref.id)?.radius?.v ?? 0, rpWant = lowPerigee(sim, ref.id);
+      if (sum.bound && sum.e > 0.5 && dp.t1 - sim.t > 1.5 * 86400 && (sum.rp < 1.05 * Rb + 150e3 || Math.abs(sum.rp - rpWant) > 0.25 * rpWant)) {
+        const rh = norm(rel.r), vr = dot(rel.v, rh), th = norm(cross(norm(cross(rel.r, rel.v)), rh));
+        let lo = 0, hi = 2 * len(rel.v) + 100;
+        for (let k = 0; k < 60; k++) { const m = (lo + hi) / 2; if (orbitSummary({ r: rel.r, v: add(scale(rh, vr), scale(th, m)) }, ref.mu).rp < rpWant) lo = m; else hi = m; }
+        const dvC = sub(add(scale(rh, vr), scale(th, (lo + hi) / 2)), rel.v);
+        if (len(dvC) > 0.5 && len(dvC) < 400 && len(dvC) < dvAvailable(sim)) {
+          ap.burn = { active: true, dvRemaining: dvC, tStart: sim.t + 120, label: `ajuste del perigeo de ${ref.name}` };
+          o.guide = null;
+          sim.say('asistente', `Piloto IA: el perigeo de ${ref.name} quedó a ${fmtKm(sum.rp - Rb)} de altitud (la gravedad de la luna al alejarse); lo llevo a ${fmtKm(rpWant - Rb)} con ${len(dvC).toFixed(1)} m/s antes de la salida hacia ${nextName}.`);
+          return;
+        }
+      }
+      if (dp.t1 - sim.t > Math.min(Tp + 1800, 1.5 * 86400)) {
+        ap.point = 'hold';
+        wait(Math.max(60, Math.min(6 * 3600, dp.t1 - sim.t - Math.min(Tp + 1800, 1.5 * 86400))));
+        o.etaT = dp.t1; o.etaWhat = `ventana de salida hacia ${nextName}`;
+        ai.note = `En órbita de ${ref.name}, esperando la ventana hacia ${nextName}: encendido en ${fmtDuration(dp.t1 - sim.t)}.`;
+        return;
+      }
+      // cerca de la ventana: el exceso exacto con el modelo de ahora y el punto de la órbita donde encender
+      const relAt = (id: string, tt: number) => { const a = kb.predict(id, tt), b = kb.predict(par, tt); return a && b ? { r: sub(a.r, b.r), v: sub(a.v, b.v) } : null; };
+      const pt = kb.tracks.get(par)!, muPar = 6.674e-11 * (pt.kind === 'star' ? kb.starMass.get(sid)?.v ?? 0 : pt.mass?.v ?? 0);
+      const a1 = relAt(ref.id, dp.t1), b2 = relAt(next, dp.t2);
+      const sol = a1 && b2 ? lambert(a1.r, b2.r, dp.t2 - dp.t1, muPar, cross(a1.r, a1.v)) : null;
+      const vInf = sol && a1 ? sub(sol.v1, a1.v) : dp.vInf1;
+      const hb = bestHyperBurn(rel, ref.mu, kb.tracks.get(ref.id)?.radius?.v ?? 0, sim.t, Math.max(sim.t + 300, dp.t1 - Tp / 2), Tp, () => vInf);
+      if (hb && len(hb.dv) <= dvAvailable(sim) && len(hb.dv) <= 1.3 * dp.dep + 150) {
+        const dur = burnDuration(s, len(hb.dv));
+        ap.burn = { active: true, dvRemaining: hb.dv, tStart: hb.tB - dur / 2, label: `salida de ${ref.name} hacia ${nextName}` };
+        const st = propagate(rel, ref.mu, hb.tB - sim.t);
+        const dirH = norm(inertialToOrbital(hb.dv, st.r, st.v));
+        o.guide = dur > 120 && dirH.x > 0.8 ? { kind: 'energy', body: ref.id, mu: ref.mu, eps: len(vInf) ** 2 / 2, dirO: dirH, vInf } : { kind: 'hyper', body: ref.id, mu: ref.mu, vInf };
+        o.etaT = hb.tB; o.etaWhat = `encendido de salida hacia ${nextName}`;
+        sim.say('asistente', `Piloto IA: encendido de salida hacia ${nextName} en ${fmtDuration(hb.tB - sim.t)}: ${len(hb.dv).toFixed(0)} m/s (≈ ${fmtDuration(dur)} de motor, centrado en el punto de la órbita que deja la asíntota sobre el arco).`);
+        return;
+      }
+      // sin un encendido posible desde esta órbita: no se sale a ciegas (una salida prógrada cualquiera gasta el LH₂
+      // sin rumbo); se lo dice y se devuelve el mando
+      ai.active = false; ai.orbit = null; ap.burn = null; sim.maneuvers = [];
+      sim.say('aviso', `Piloto IA: desde esta órbita la salida hacia ${nextName} pide ${hb ? `${len(hb.dv).toFixed(0)} m/s (planificada: ${dp.dep.toFixed(0)})` : 'un encendido imposible'} y el LH₂ da ≈ ${dvAvailable(sim).toFixed(0)} m/s. No la intento.`);
+      return;
+    }
+    // una luna del cuerpo buscado: salida dirigida, con el periastro alrededor del planeta donde se lo busca
+    if (par && !next && chain.includes(par) && kb.tracks.get(par)?.kind !== 'star') {
       const pg = kb.predict(goal, sim.t), pp = kb.predict(par, sim.t);
       const rTP = par === goal ? orbitRadiusFor(sim, goal) : Math.max(orbitRadiusFor(sim, par), pg && pp ? 0.8 * len(sub(pg.r, pp.r)) : 0);
       const dep = moonDeparture(sim, ref.id, ref.mu, par, rTP, rel);
       if (dep && len(dep.dv) <= dvAvailable(sim)) {
         const dur = burnDuration(s, len(dep.dv));
         ap.burn = { active: true, dvRemaining: dep.dv, tStart: dep.tB - dur / 2, label: `salida de ${ref.name}` };
+        const stD = propagate(rel, ref.mu, dep.tB - sim.t);
+        const dirM = norm(inertialToOrbital(dep.dv, stD.r, stD.v));
+        o.guide = dur > 120 && dirM.x > 0.8 ? { kind: 'energy', body: ref.id, mu: ref.mu, eps: dep.vInf ** 2 / 2, dirO: dirM, vInf: dep.vInfVec } : { kind: 'hyper', body: ref.id, mu: ref.mu, vInf: dep.vInfVec };
         o.etaT = dep.tB; o.etaWhat = `encendido de salida de ${ref.name}`;
         const parName = kb.tracks.get(par)?.name ?? par, parR = kb.tracks.get(par)?.radius?.v ?? 0;
         sim.say('asistente', `Piloto IA: salida de ${ref.name} hacia ${parName}: ${len(dep.dv).toFixed(0)} m/s en ${fmtDuration(dep.tB - sim.t)}, para dejar su esfera a ${dep.vInf.toFixed(0)} m/s contra su movimiento y caer hasta ${fmtKm(rTP - parR)} de altitud sobre ${parName}.`);
         return;
+      }
+    }
+    // de una luna a otro planeta (de Selene a Venus): se sale de la luna hacia un perigeo bajo de su planeta y la salida
+    // hacia el otro planeta se enciende en ese perigeo, a ~10 km/s: por el efecto Oberth unos cientos de m/s dan el
+    // mismo exceso que kilómetros por segundo desde lejos (es la ruta que se estudia para salir de la órbita lunar).
+    // La ventana se planifica antes y la salida de la luna se programa para pasar por el perigeo en ese momento.
+    const gp = par ? kb.tracks.get(par)?.parent : undefined;
+    const nextG = par && gp && chain.includes(gp) ? chain[chain.indexOf(gp) - 1] : undefined;
+    if (par && nextG) {
+      const parT = kb.tracks.get(par)!, muP = 6.674e-11 * (parT.mass?.v ?? 0), Rp = parT.radius?.v ?? 0;
+      const pm = kb.predict(ref.id, sim.t), pp = kb.predict(par, sim.t);
+      const nextName = kb.tracks.get(nextG)?.name ?? nextG, parName = parT.name;
+      if (pm && pp && muP > 0) {
+        const RM = sub(pm.r, pp.r), VM = sub(pm.v, pp.v), rM = len(RM), rpLow = lowPerigee(sim, par);
+        const tH = norm(sub(VM, scale(norm(RM), dot(VM, norm(RM)))));
+        const vpLow = Math.sqrt(muP * (2 * rM) / (rpLow * (rpLow + rM)));
+        const halfT = Math.PI * Math.sqrt(((rpLow + rM) / 2) ** 3 / muP);
+        if (!o.depPlan || o.depPlan.from !== par || o.depPlan.to !== nextG || (o.depPlan.t1 < sim.t + halfT && !o.depLeave)) {
+          // órbita supuesta tras salir de la luna: apogeo a su distancia y perigeo bajo, en su plano
+          const park = { r: scale(norm(RM), -rpLow), v: scale(tH, -vpLow) };
+          const { rT: rTg, rA: rAg } = stageOrbit(sim, o, nextG, goal);
+          const w = transferWindow(sim, par, nextG, park, rTg, rAg);
+          const vApo = Math.sqrt(muP * (2 * rpLow) / (rM * (rpLow + rM)));
+          const esc = Math.sqrt(Math.max(0, (len(VM) - vApo) ** 2 + (2 * ref.mu) / r)) - len(rel.v);
+          if (!w || esc + w.dep + w.cap > dvAvailable(sim)) {
+            ai.active = false; ai.orbit = null; ap.burn = null; sim.maneuvers = [];
+            sim.say('aviso', w ? `Piloto IA: ir a ${nextName} desde ${ref.name} pide ≈ ${((esc + w.dep + w.cap) / 1000).toFixed(1)} km/s (salir de ${ref.name} hacia un perigeo bajo ${(esc / 1000).toFixed(2)}, salida hacia ${nextName} en ese perigeo ${(w.dep / 1000).toFixed(2)}, captura ${(w.cap / 1000).toFixed(2)}) y el LH₂ a bordo da ≈ ${(dvAvailable(sim) / 1000).toFixed(1)} km/s. No lo intento.` : `Piloto IA: no encuentro una ventana hacia ${nextName}.`);
+            return;
+          }
+          o.depPlan = w;
+          sim.say('asistente', `Piloto IA: ruta a ${nextName} por el perigeo de ${parName}: salgo de ${ref.name} (≈ ${esc.toFixed(0)} m/s) para pasar a ${fmtKm(rpLow - Rp)} de ${parName} en ${fmtDuration(w.t1 - sim.t)} y ahí enciendo ≈ ${w.dep.toFixed(0)} m/s hacia ${nextName} (vuelo de ${fmtDuration(w.t2 - w.t1)}, llegada a ${(w.vInf2 / 1000).toFixed(2)} km/s, captura de ≈ ${w.cap.toFixed(0)} m/s). Total ≈ ${((esc + w.dep + w.cap) / 1000).toFixed(1)} km/s de ${(dvAvailable(sim) / 1000).toFixed(1)}.`);
+        }
+        // la línea de ápsides queda fijada por dónde está la luna al salir (perigeo del lado opuesto); para que el encendido
+        // en el perigeo deje la asíntota planificada, el perigeo tiene que estar ν∞ antes de ella (proyectada al plano de la
+        // órbita de la luna). La luna da la vuelta en un mes: se elige el día, cerca de la ventana, en que se alinean.
+        const dp = o.depPlan;
+        if (!o.depLeave || Math.abs(o.depLeave - (dp.t1 - halfT)) > 20 * 86400) {
+          const nM = norm(cross(RM, VM)), vi = len(dp.vInf1), sh = norm(dp.vInf1);
+          const sp = norm(sub(sh, scale(nM, dot(sh, nM))));
+          const nuInf = Math.acos(-1 / (1 + (rpLow * vi * vi) / muP));
+          const pHat = sub(scale(sp, Math.cos(nuInf)), scale(cross(nM, sp), Math.sin(nuInf)));
+          let bestL = dp.t1 - halfT, bestC = -2;
+          for (let k = -96; k <= 96; k++) {
+            const tl = dp.t1 - halfT + k * 6 * 3600;
+            if (tl < sim.t + 3600) continue;
+            const a = kb.predict(ref.id, tl), b = kb.predict(par, tl);
+            if (!a || !b) continue;
+            const c = dot(norm(sub(a.r, b.r)), scale(pHat, -1)) - Math.abs(k) * 1e-4;
+            if (c > bestC) { bestC = c; bestL = tl; }
+          }
+          o.depLeave = bestL;
+          // la ventana se corre a la nueva hora del perigeo (misma llegada): el exceso se recalcula al armar la salida
+          o.depPlan = { ...dp, t1: bestL + halfT };
+        }
+        const leave = o.depLeave;
+        if (leave - sim.t > Math.max(6 * 3600, sum.T)) {
+          ap.point = 'hold';
+          wait(Math.max(60, Math.min(6 * 3600, leave - sim.t - Math.max(6 * 3600, sum.T))));
+          o.etaT = leave; o.etaWhat = `salida de ${ref.name} hacia el perigeo de ${parName}`;
+          ai.note = `En órbita de ${ref.name}, esperando para salir hacia el perigeo de ${parName} (ventana a ${nextName}): en ${fmtDuration(leave - sim.t)}.`;
+          return;
+        }
+        const dep = moonDeparture(sim, ref.id, ref.mu, par, rpLow, rel);
+        if (dep && len(dep.dv) <= dvAvailable(sim)) {
+          const dur = burnDuration(s, len(dep.dv)), stD = propagate(rel, ref.mu, dep.tB - sim.t);
+          ap.burn = { active: true, dvRemaining: dep.dv, tStart: dep.tB - dur / 2, label: `salida de ${ref.name}` };
+          const dirD = norm(inertialToOrbital(dep.dv, stD.r, stD.v));
+          o.guide = dur > 120 && dirD.x > 0.8 ? { kind: 'energy', body: ref.id, mu: ref.mu, eps: dep.vInf ** 2 / 2, dirO: dirD, vInf: dep.vInfVec } : { kind: 'hyper', body: ref.id, mu: ref.mu, vInf: dep.vInfVec };
+          o.etaT = dep.tB; o.etaWhat = `salida de ${ref.name} hacia el perigeo de ${parName}`;
+          sim.say('asistente', `Piloto IA: salida de ${ref.name} hacia el perigeo de ${parName}: ${len(dep.dv).toFixed(0)} m/s en ${fmtDuration(dep.tB - sim.t)}.`);
+          return;
+        }
       }
     }
     const vNeed = 1.12 * Math.sqrt((2 * ref.mu) / r), dv = Math.max(5, vNeed - len(rel.v));
@@ -297,13 +590,13 @@ export function tickOrbit(sim: Simulation) {
   const stage = ref.id === goal ? goal : chain[chain.indexOf(ref.id) - 1];
   if (o.stage !== stage) {
     o.stage = stage; o.tArrive = 0; o.tcm = 0; o.fixes = 0; o.approachObs = false;
-    // etapa intermedia (el planeta de una luna): órbita a ≈ 0,8 de la distancia de la luna, para el encuentro después
-    const pg = kb.predict(goal, sim.t), ps = kb.predict(stage, sim.t);
-    o.rT = stage === goal ? orbitRadiusFor(sim, goal) : Math.max(orbitRadiusFor(sim, stage), pg && ps ? 0.8 * len(sub(pg.r, ps.r)) : 0);
-    // en un gigante gaseoso la captura es elíptica (periastro bajo, apoastro lejano), como las misiones reales: circularizar
-    // alrededor de un gigante cuesta ~10 km/s; la elíptica, una fracción
-    const gasSt = (kb.tracks.get(stage)?.mass?.v ?? 0) > 5e25, soiSt = modelSoi(kb, kb.tracks.get(stage)!, sim.t);
-    o.rA = stage === goal && (gasSt || o.ellip) ? Math.max(o.rT, Math.min(0.3 * soiSt, 25 * o.rT)) : o.rT;
+    // etapa intermedia (el planeta de una luna): órbita a ≈ 0,8 de la distancia de la luna, para el encuentro después;
+    // en un gigante gaseoso la captura es elíptica (periastro bajo, apoastro lejano), como las misiones reales:
+    // circularizar alrededor de un gigante cuesta ~10 km/s; la elíptica, una fracción
+    ({ rT: o.rT, rA: o.rA } = stageOrbit(sim, o, stage, goal));
+    // recién salida de la órbita de estacionamiento por una ventana planificada: se sigue ese arco (con sus correcciones)
+    const dp = o.depPlan;
+    if (dp && dp.to === stage && dp.t2 > sim.t) { o.tArrive = dp.t2; o.tof = dp.t2 - dp.t1; o.etaT = dp.t2; o.etaWhat = `llegada a ${kb.tracks.get(stage)?.name ?? stage}`; }
   }
   const stName = kb.tracks.get(stage)?.name ?? stage;
   const stR = kb.tracks.get(stage)?.radius?.v ?? 0;
@@ -494,6 +787,13 @@ export function tickOrbit(sim: Simulation) {
     if (!sh) return;
     sim.maneuvers = [];
     sim.armBurn(sim.addManeuver(p.t1, inertialToOrbital(pi.dv1, sh.r, sh.v), pi.refId));
+    // encendido largo y casi prógrado (salida de la órbita de estacionamiento): prógrado hasta la energía del arco, como
+    // una inyección translunar real (la dirección fina la corrige la corrección a mitad de camino). Rehacer el arco de
+    // Lambert en cada segundo también llega, pero dirige el empuje de costado y pierde ≈ 25 % contra ≈ 6 %.
+    const longBurn = burnDuration(s, len(pi.dv1)) > 120 && norm(inertialToOrbital(pi.dv1, sh.r, sh.v)).x > 0.8;
+    o.guide = longBurn
+      ? { kind: 'energy', body: ref.id, mu: ref.mu, eps: len(add(sh.v, pi.dv1)) ** 2 / 2 - ref.mu / len(sh.r), dirO: norm(inertialToOrbital(pi.dv1, sh.r, sh.v)) }
+      : { kind: 'lambert', stage, tArrive: p.t2, aim: aimFor(vInf) };
     o.tArrive = p.t2; o.tof = p.t2 - p.t1; o.tcm = 0; o.etaT = p.t2; o.etaWhat = `llegada a ${stName}`;
     const vPeri = Math.sqrt(len(vInf) ** 2 + (2 * muSt) / o.rT);
     // ¿alcanza el LH₂? (Δv disponible con la ecuación del cohete, dejando 10 % de reserva)
@@ -511,7 +811,10 @@ export function tickOrbit(sim: Simulation) {
   phase(sim, 'transferencia');
   const tRem = o.tArrive - sim.t;
   // correcciones a mitad de camino, con la misma llegada y el mismo apuntado (el error de encendido se acumula)
-  if ((o.tcm === 0 && tRem < 0.5 * o.tof && tRem > 4 * 3600) || (o.tcm === 1 && tRem < 0.15 * o.tof && tRem > 2 * 3600)) {
+  // en los viajes largos, como las misiones reales, una primera corrección a los pocos días de la salida (el error del
+  // encendido crece con la distancia) y después a mitad de camino y cerca de la llegada
+  const tcmAt = o.tof > 20 * 86400 ? [0.95, 0.5, 0.15] : [0.5, 0.15];
+  if (o.tcm < tcmAt.length && tRem < tcmAt[o.tcm] * o.tof && tRem > 2 * 3600) {
     o.tcm++;
     const pp = kb.predict(stage, o.tArrive), pr = kb.predict(ref.id, o.tArrive);
     const sh0 = { r: sub(est.r, ref.p), v: sub(est.v, ref.v) };
@@ -520,7 +823,7 @@ export function tickOrbit(sim: Simulation) {
     const pi = planIntercept(kb, sid, stage, est.r, est.v, sim.t, sim.t + 300, o.tArrive, aimFor(vInf));
     if (pi.ok && len(pi.dv1) > 0.3) {
       const sh = sim.shipStateAt(pi.refId, sim.t + 300);
-      if (sh) { sim.maneuvers = []; sim.armBurn(sim.addManeuver(sim.t + 300, inertialToOrbital(pi.dv1, sh.r, sh.v), pi.refId)); sim.say('asistente', `Piloto IA: corrección de trayectoria hacia ${stName}: ${len(pi.dv1).toFixed(1)} m/s.`); }
+      if (sh) { sim.maneuvers = []; sim.armBurn(sim.addManeuver(sim.t + 300, inertialToOrbital(pi.dv1, sh.r, sh.v), pi.refId)); o.guide = { kind: 'lambert', stage, tArrive: o.tArrive, aim: aimFor(vInf) }; sim.say('asistente', `Piloto IA: corrección de trayectoria hacia ${stName}: ${len(pi.dv1).toFixed(1)} m/s.`); }
     }
     return;
   }

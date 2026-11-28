@@ -9,6 +9,8 @@ import { C, G, DEG, HOUR, LY } from '../core/units.ts';
 import { Universe } from '../universe/universe.ts';
 import type { Catalog } from '../universe/universe.ts';
 import { buildScenario } from '../universe/scenario.ts';
+import { legacySolElements } from '../universe/procedural.ts';
+import { orbitRadiusFor } from './orbiter.ts';
 import { gravAccel, nearestSurface } from '../universe/system.ts';
 import type { ShipState, Controls, Actuation, InstrumentId } from '../ship/ship.ts';
 import { newShip, actuate, stepAttitude, stepSystems, shipMass, zeroControls, thrustAccelInertial } from '../ship/ship.ts';
@@ -122,6 +124,30 @@ export class Simulation {
     this.mission = newMission();
     this.kb.ship = { systemId: hs.systemId, err: v3(), errV: v3(), sigR: 5, sigV: 0.005, fixTime: 0 };
     this.say('mision', `${hs.name}, ${hs.place}. La Golondrina está acoplada al puerto cenital.`);
+  }
+
+  /**
+   * Viaje libre: la nave en la órbita circular estándar de un planeta o una luna del sistema solar (la que usa el piloto IA
+   * para ese cuerpo), en el plano de la órbita del cuerpo, con los tanques llenos y sin los pasos guiados de la
+   * expedición. Los cuerpos están donde los pone la fecha de la partida. False si el cuerpo no admite una órbita estable.
+   */
+  startInOrbit(id: string): boolean {
+    const sid = this.ship.systemId, sys = this.u.sys(sid), b = sys.byId.get(id);
+    if (!b || !b.parent || !b.elements || (b.kind !== 'planet' && b.kind !== 'moon')) return false;
+    const r = orbitRadiusFor(this, id);
+    if (r < 1.05 * b.radius + 10e3) return false;
+    const st = sys.stateOf(id, this.t), ps = sys.stateOf(b.parent, this.t);
+    const n = norm(cross(sub(st.r, ps.r), sub(st.v, ps.v)));
+    const x = norm(cross(n, Math.abs(n.z) < 0.9 ? v3(0, 0, 1) : v3(1, 0, 0))), y = norm(cross(n, x));
+    const s = this.ship;
+    s.docked = null; s.radDeployed = true; s.lh2 = SHIP.lh2Max; s.n2h4 = SHIP.hydrazineMax;
+    s.r = add(st.r, scale(x, r)); s.v = add(st.v, scale(y, Math.sqrt((G * b.mass) / r))); s.w = v3();
+    s.q = qLookAt(y, n);
+    this.targetId = null; this.refId = null;
+    this.mission.free = b.name;
+    this.log = [];
+    this.say('mision', `La Golondrina en órbita de ${b.name}: ${fmtKm(r - b.radius)} de altitud, tanques llenos. Viaje libre: elegí un destino (Tab o la consola NAV) y encargale el viaje al piloto IA (tecla Y); la ruta depende de dónde están hoy los cuerpos.`);
+    return true;
   }
 
   /** Estación de partida. */
@@ -325,6 +351,8 @@ export class Simulation {
     const s = this.ship;
     const t0 = this.t;
     tickAi(this);
+    // sin LH₂ un encendido no termina nunca (y mantendría frenada la aceleración temporal): se cancela y se avisa
+    if (this.ap.burn?.active && t0 >= this.ap.burn.tStart && s.lh2 <= 1) { this.ap.burn = null; this.ap.point = 'hold'; this.ap.holdQ = null; this.say('alarma', 'Sin LH₂: el motor principal no enciende y la maniobra quedó incompleta.'); }
     // maniobras encadenadas (p. ej. el frenado de un encuentro): el asistente las arma 30 min antes
     if (!this.ap.burn?.active && !s.docked && s.systemId !== 'transito') {
       const nx = this.maneuvers.find(m => m.auto && !m.armed && m.t - t0 < 1800);
@@ -1255,12 +1283,56 @@ export class Simulation {
   save(): string {
     const kbTracks = [...this.kb.tracks.values()].map(tr => ({ ...tr, x: tr.x ? Array.from(tr.x) : null, P: tr.P ? { n: 6, m: 6, d: Array.from(tr.P.d) } : null }));
     return JSON.stringify({
-      v: 1, homeId: this.homeId, t: this.t, warpIdx: this.warpIdx, ship: this.ship, warp: this.warp, generated: this.u.generated,
+      v: 2, homeId: this.homeId, t: this.t, warpIdx: this.warpIdx, ship: this.ship, warp: this.warp, generated: this.u.generated,
       kb: { tracks: kbTracks, starMass: [...this.kb.starMass], ship: this.kb.ship, log: this.kb.log, planeNormal: [...this.kb.planeNormal] },
       ap: this.ap, ai: this.ai, rng: this.rng.save(), science: this.science, mission: this.mission, maneuvers: this.maneuvers, maneuverId: this.maneuverId,
       obs: this.obs, probes: this.probes, drone: this.drone, log: this.log, targetId: this.targetId, refId: this.refId, settings: this.settings,
       flags: this.flags, petrelRecovered: this.petrelRecovered, dopriH: this.dopriH, lastRef: this.lastRef, lastIllum: this.lastIllum, lastDustAlarm: this.lastDustAlarm, lastTension: this.lastTension,
     }, (_k, v) => (v === Infinity ? 'Infinity' : v === -Infinity ? '-Infinity' : v));
+  }
+
+  /**
+   * Partidas guardadas antes de que los planetas del Sol tuvieran sus órbitas reales: lo que estaba cerca de un planeta
+   * (la nave en vuelo, la salida planificada de un pliegue hacia el Sol) se traslada con él, a la misma posición y
+   * velocidad relativas; el modelo de navegación toma las efemérides nuevas; y un plan del piloto IA dentro del sistema
+   * solar se descarta (se calculó con los planetas en otro lugar).
+   */
+  private migrateSolOrbits() {
+    const sid = this.u.ensureCatalogSystem('sol');
+    if (!sid) return;
+    const sys = this.u.sys(sid), old = legacySolElements(sys.def);
+    const planets = [...old.keys()];
+    const oldState = (id: string, t: number) => { const s0 = stateAt(old.get(id)!, t); return { r: qRotate(sys.def.plane, s0.r), v: qRotate(sys.def.plane, s0.v) }; };
+    /** Planeta cuya esfera (con margen) contenía el punto con las órbitas viejas, y su estado viejo y nuevo. */
+    const nearPlanet = (x: Vec3, t: number) => {
+      for (const id of planets) {
+        const o = oldState(id, t);
+        if (len(sub(x, o.r)) < 1.5 * sys.soiRadius(id)) return { o, n: sys.stateOf(id, t) };
+      }
+      return null;
+    };
+    const s = this.ship;
+    let moved = false;
+    if (s.systemId === sid && !s.docked) {
+      const np = nearPlanet(s.r, this.t);
+      if (np) { s.r = add(np.n.r, sub(s.r, np.o.r)); s.v = add(np.n.v, sub(s.v, np.o.v)); moved = true; }
+    }
+    const tr = this.warp.transit;
+    if (tr && tr.plan.destSystem === sid) {
+      for (const k of ['exit', 'altExit'] as const) {
+        const x = tr.plan[k];
+        const np = x ? nearPlanet(x, tr.tArrive) : null;
+        if (x && np) tr.plan[k] = add(np.n.r, sub(x, np.o.r));
+      }
+    }
+    // modelo: las pistas de los planetas se rehacen con las efemérides nuevas (las de la Luna y Selene son relativas a la
+    // Tierra y siguen valiendo)
+    for (const id of planets) this.kb.tracks.delete(id);
+    if (s.systemId === sid || tr?.plan.destSystem === sid) {
+      if (this.ai.active) { this.ai = newAiPilot(); this.ap.trans = 'off'; this.ap.point = 'hold'; this.ap.holdQ = null; }
+      this.ap.burn = null; this.maneuvers = [];
+      this.say('aviso', `Los planetas del Sistema Solar tienen ahora sus órbitas reales${moved ? ': la nave se trasladó con el planeta junto al que estaba' : ''}. Un plan del piloto IA o una maniobra programada en este sistema se descartaron; hay que volver a pedirlos.`);
+    }
   }
 
   static load(json: string, catalog: Catalog | null = null): Simulation {
@@ -1276,6 +1348,7 @@ export class Simulation {
     sim.kb.tracks.clear();
     for (const tr of d.kb.tracks) sim.kb.tracks.set(tr.id, { ...tr, x: tr.x ? Float64Array.from(tr.x) : null, P: tr.P ? { n: 6, m: 6, d: Float64Array.from(tr.P.d) } : null });
     sim.kb.starMass = new Map(d.kb.starMass); sim.kb.ship = d.kb.ship; sim.kb.log = d.kb.log; sim.kb.planeNormal = new Map(d.kb.planeNormal);
+    if ((d.v ?? 1) < 2 && catalog) sim.migrateSolOrbits();
     if (catalog) addSolEphemerides(sim.kb, sim.u, sim.t);   // partidas guardadas antes de que existieran
     if (sim.petrelRecovered) {
       const sys = sim.u.sys('gj784');

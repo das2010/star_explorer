@@ -55,6 +55,8 @@ export interface ShipNav {
 export interface PredictedPos { r: Vec3; v: Vec3; sigma: number; sigAlong: number; sigCross: number; age: number }
 
 const Q_POS = 1e-6; // ruido de proceso (m²/s³) mínimo, cubre perturbaciones no modeladas
+/** Procedencia de las pistas del sistema solar (efemérides conocidas desde antes de partir). */
+export const SOL_EPHEMERIS = 'Efemérides del sistema solar';
 
 export class KnowledgeBase {
   tracks = new Map<string, Track>();
@@ -132,7 +134,9 @@ export class KnowledgeBase {
       for (let i = 0; i < 6; i++) Phi.d[i * 6 + j] = (yp[i] - x1[i]) / h;
     }
     let P1 = mul(mul(Phi, tr.P), T(Phi));
-    const q = Q_POS * Math.abs(dt);
+    // las efemérides del sistema solar son las de la humanidad (errores de km en décadas): sin el ruido de proceso de un
+    // cuerpo medido por la nave, que en un año inflaría la σ de Venus a ≈ 100 000 km y obligaría a medirlo sin fin
+    const q = (tr.provenance === SOL_EPHEMERIS ? 1e-14 : Q_POS) * Math.abs(dt);
     for (let i = 0; i < 3; i++) { P1.d[i * 6 + i] += q * dt * dt / 3; P1.d[(i + 3) * 6 + i + 3] += q; }
     P1 = symmetrize(P1);
     return { x: x1, P: P1 };

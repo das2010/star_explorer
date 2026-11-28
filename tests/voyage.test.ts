@@ -145,3 +145,57 @@ test('Partida desde Selene (órbita lunar): acoplada al puerto, balizas propias,
   // la partida por omisión sigue siendo Umbral
   assert.equal(new Simulation(catalog, 7).homeId, 'umbral');
 });
+
+test('Planetas del Sol con órbitas reales; una partida guardada con las órbitas viejas se traslada con la Tierra', async () => {
+  const { legacySolElements } = await import('../src/universe/procedural.ts');
+  const { stateAt, orbitSummary } = await import('../src/physics/kepler.ts');
+  const { qRotate } = await import('../src/core/quat.ts');
+  const sim = new Simulation(catalog, 7, 'selene');
+  const sys = sim.u.sys('sol');
+  // inclinación real de Marte respecto de la Tierra: 1,85°
+  const h = (id: string) => { const e = stateAt(sys.byId.get(id)!.elements!, 0); return norm({ x: e.r.y * e.v.z - e.r.z * e.v.y, y: e.r.z * e.v.x - e.r.x * e.v.z, z: e.r.x * e.v.y - e.r.y * e.v.x }); };
+  const hm = h('sol-e'), he = h('sol-d');
+  assert.ok(Math.abs(Math.acos(hm.x * he.x + hm.y * he.y + hm.z * he.z) * 57.2958 - 1.85) < 0.05, 'Marte, 1,85° de la eclíptica');
+  // nave en órbita terrestre de 10 000 km de radio, guardada como si fuera de antes, con la Tierra en su órbita vieja
+  const E = sys.stateOf('sol-d', sim.t), r = 1e7, mu = 6.674e-11 * sys.byId.get('sol-d')!.mass;
+  sim.ship.docked = null; sim.ship.radDeployed = true;
+  sim.ship.r = add(E.r, { x: r, y: 0, z: 0 }); sim.ship.v = add(E.v, { x: 0, y: Math.sqrt(mu / r), z: 0 });
+  const oldE = stateAt(legacySolElements(sys.def).get('sol-d')!, sim.t);
+  const oR = qRotate(sys.def.plane, oldE.r), oV = qRotate(sys.def.plane, oldE.v);
+  const d = JSON.parse(sim.save());
+  d.v = 1;
+  d.ship.r = add(oR, sub(sim.ship.r, E.r)); d.ship.v = add(oV, sub(sim.ship.v, E.v));
+  const back = Simulation.load(JSON.stringify(d), catalog);
+  const E2 = back.u.sys('sol').stateOf('sol-d', back.t);
+  const o = orbitSummary({ r: sub(back.ship.r, E2.r), v: sub(back.ship.v, E2.v) }, mu);
+  assert.ok(Math.abs(o.rp - r) < 1 && Math.abs(o.ra - r) < 1, `la órbita terrestre se conserva: ${(o.rp / 1e3).toFixed(1)} × ${(o.ra / 1e3).toFixed(1)} km`);
+  // y el modelo predice la Tierra nueva
+  const p = back.kb.predict('sol-d', back.t)!;
+  assert.ok(len(sub(p.r, E2.r)) < 1e3, 'el modelo de navegación tiene la Tierra en su lugar');
+  assert.ok(back.log.some(l => l.text.includes('órbitas reales')), 'avisa del cambio');
+});
+
+test('Viaje libre: partir en órbita de un planeta o una luna real del sistema solar', async () => {
+  const { orbitSummary } = await import('../src/physics/kepler.ts');
+  const sim = new Simulation(catalog, 7, 'selene');
+  const sys = sim.u.sys('sol');
+  const moons = sys.order.filter(b => b.kind === 'moon').map(b => b.name);
+  for (const m of ['Luna', 'Fobos', 'Ío', 'Europa', 'Ganimedes', 'Calisto', 'Titán', 'Encélado', 'Titania', 'Tritón']) assert.ok(moons.includes(m), `falta ${m}`);
+  // Urano gira de costado (y al revés): sus lunas a ≈ 98° de la eclíptica; Tritón, retrógrada
+  assert.ok(Math.abs(sys.byId.get('titania')!.elements!.i * 57.2958 - 97.8) < 1.5, 'Titania a 98°');
+  assert.ok(sys.byId.get('triton')!.elements!.i * 57.2958 > 120, 'Tritón retrógrada');
+  // Fobos: esfera de Hill de unos km, sin órbita estable
+  assert.equal(sim.startInOrbit('fobos'), false);
+  assert.ok(sim.startInOrbit('titan'));
+  assert.equal(sim.ship.docked, null);
+  assert.equal(sim.mission.free, 'Titán');
+  const T = sys.stateOf('titan', sim.t), b = sys.byId.get('titan')!;
+  const o = orbitSummary({ r: sub(sim.ship.r, T.r), v: sub(sim.ship.v, T.v) }, 6.674e-11 * b.mass);
+  assert.ok(o.e < 1e-3 && Math.abs((o.rp - b.radius) / 1e3 - 1645) < 5, `órbita de ${((o.rp - b.radius) / 1e3).toFixed(0)} km`);
+  // se guarda y se carga como viaje libre, y la órbita sigue estable un día
+  const back = Simulation.load(sim.save(), catalog);
+  assert.equal(back.mission.free, 'Titán');
+  for (let i = 0; i < 20; i++) { back.warpIdx = 6; back.advance(0.1); }
+  const T2 = sys.stateOf('titan', back.t), o2 = orbitSummary({ r: sub(back.ship.r, T2.r), v: sub(back.ship.v, T2.v) }, 6.674e-11 * b.mass);
+  assert.ok(Math.abs(o2.rp - o.rp) < 50e3, `perigeo estable tras ${(back.t / 3600).toFixed(1)} h: ${((o2.rp - b.radius) / 1e3).toFixed(0)} km`);
+});

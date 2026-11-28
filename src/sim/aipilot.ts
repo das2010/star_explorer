@@ -12,7 +12,7 @@ import { burnDuration } from '../ship/autopilot.ts';
 import type { Simulation } from './simulation.ts';
 import { stationDef } from '../universe/stations.ts';
 import { tickVoyage } from './voyage.ts';
-import { tickOrbit, startOrbit, dvAvailable } from './orbiter.ts';
+import { tickOrbit, startOrbit, dvAvailable, hillRadius } from './orbiter.ts';
 import type { OrbitState } from './orbiter.ts';
 import type { VoyageState } from './voyage.ts';
 import { fmtKm } from './simulation.ts';
@@ -66,6 +66,8 @@ export function gotoBlocker(sim: Simulation, id: string | null): string | null {
   if (tr.kind !== 'station' && tr.kind !== 'probe') {
     if (sim.settings.aiOrbitInsert === false) return `${tr.name} es un cuerpo masivo: el piloto puede orientarse hacia él, pero la inserción en órbita se planifica en NAV (o activala para la IA en Ajustes → Juego).`;
     if (!tr.parent || !sim.kb.predict(id, sim.t)) return `${tr.name} todavía no tiene órbita en el modelo: observalo primero.`;
+    const R = tr.radius?.v ?? 0, h = hillRadius(sim, id);
+    if (R > 0 && 0.33 * h < 1.05 * R + 10e3) return `${tr.name} es chico y está muy adentro del pozo de ${sim.kb.tracks.get(tr.parent)?.name ?? 'su planeta'}: su esfera de Hill llega a ${fmtKm(h - R)} sobre la superficie y la marea no deja ninguna órbita estable a su alrededor (como Fobos). El piloto puede orientarse hacia él, no orbitarlo.`;
     return null;
   }
   if (!tr.parent || !tr.x) return `${tr.name} todavía no tiene órbita determinada: observalo primero.`;
@@ -395,7 +397,7 @@ export function aiTrip(sim: Simulation): AiTrip | null {
   else if (ai.goal === 'orbit') {
     // el hito que el orbitador calculó en su última decisión, mientras siga siendo el de esta fase (o se esté midiendo)
     const o = ai.orbit, ph = ai.phase;
-    if (o?.etaT && o.etaT > t && (ph === 'transferencia' || ph === 'llegada' || ph === 'captura' || ph === 'observar')) { eta = o.etaT - t; etaWhat = o.etaWhat ?? etaWhat; }
+    if (o?.etaT && o.etaT > t && (ph === 'salida' || ph === 'transferencia' || ph === 'llegada' || ph === 'captura' || ph === 'observar')) { eta = o.etaT - t; etaWhat = o.etaWhat ?? etaWhat; }
   }
   else if ((ai.phase === 'transferencia' || ai.phase === 'acercamiento') && tArr > t) { eta = tArr - t; etaWhat = ai.phase === 'transferencia' ? 'llegada al final de la transferencia' : 'frenado al final del salto'; }
   else if (ai.phase === 'estacion') etaWhat = 'en estación';

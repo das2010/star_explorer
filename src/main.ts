@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import catalogJson from './data/catalog.json';
 import type { Catalog } from './universe/universe.ts';
 import { Simulation } from './sim/simulation.ts';
+import { orbitRadiusFor } from './sim/orbiter.ts';
 import { PERF } from './render/perf.ts';
 import { STATIONS } from './universe/stations.ts';
 import { CockpitScene } from './render/scene.ts';
@@ -395,15 +396,36 @@ const STARTS: Record<string, { h2: string; p1: string; p2: string }> = {
     p1: 'La <b>Estación Selene</b> es una estación científica autopropulsada en órbita de la Luna: radar, telescopio y laboratorios, y un reactor con motores eléctricos para cambiar de órbita o volver a la Tierra. Es también el puerto de partida hacia las estrellas cercanas. La sonda automática <b>Petrel</b> llegó a GJ 784, una enana roja a 20 años luz, y su último mensaje hablaba de un gigante gaseoso, dos lunas y <i>calor inexplicable</i> en una de ellas. Después, silencio.',
     p2: 'El pliegue de la <b>Golondrina</b> alcanza 12 años luz por salto: hacen falta escalas y semanas. El motor sólo une puntos de igual potencial gravitatorio y conserva tu velocidad relativa; volver a la Luna, que está en otro nivel de energía que el resto del universo conocido, es el último desafío.',
   },
+  cuerpo: {
+    h2: 'VIAJE LIBRE · SISTEMA SOLAR',
+    p1: 'La <b>Golondrina</b> empieza en órbita del planeta o la luna que elijas, con los tanques llenos y sin guion: vos elegís el destino y el piloto IA planifica el viaje. Los planetas tienen sus órbitas reales y las lunas principales también; están donde los pone la fecha de la partida.',
+    p2: 'La mecánica orbital manda: una ventana de lanzamiento puede estar a meses o años, y un destino puede pedir más Δv del que lleva la nave (≈ 4 km/s). Las lunas chicas muy adentro del pozo de su planeta (Fobos, Deimos, Mimas) no tienen órbita estable a su alrededor.',
+  },
 };
 let startAt = 'umbral';
+/** Cuerpos del sistema solar desde los que se puede partir: cada planeta seguido de sus lunas; las que no admiten una
+ *  órbita estable (esfera de Hill demasiado chica) quedan deshabilitadas, con el motivo. */
+function bodyOptions(): string {
+  const sid = sim.u.catalog ? sim.u.ensureCatalogSystem('sol') : null;
+  if (!sid) return '<option disabled>Sin catálogo estelar</option>';
+  const sys = sim.u.sys(sid);
+  const opt = (id: string, name: string, indent: boolean) => {
+    const b = sys.byId.get(id)!, ok = orbitRadiusFor(sim, id) >= 1.05 * b.radius + 10e3;
+    return `<option value="${id}"${ok ? '' : ' disabled'}${id === 'sol-d' ? ' selected' : ''}>${indent ? '\u00a0\u00a0\u00a0' : ''}${name}${ok ? '' : ' — sin órbita estable'}</option>`;
+  };
+  return sys.order.filter(b => b.kind === 'planet').map(p => {
+    const moons = sys.order.filter(m => m.kind === 'moon' && m.parent === p.id);
+    return opt(p.id, p.name, false) + moons.map(m => opt(m.id, m.name, true)).join('');
+  }).join('');
+}
 intro.innerHTML = `<div class="card">
   <h1>STAR - EXPLORER</h1><h2 id="intro-h2">${STARTS.umbral.h2}</h2>
-  <div class="row"><span class="lbl">Partir de</span><button class="on" id="st-umbral">Estación Umbral · órbita de Ceniza (HR 7703)</button><button id="st-selene">Estación Selene · órbita de la Luna (Sol)</button></div>
+  <div class="row"><span class="lbl">Partir de</span><button class="on" id="st-umbral">Estación Umbral · órbita de Ceniza (HR 7703)</button><button id="st-selene">Estación Selene · órbita de la Luna (Sol)</button><button id="st-cuerpo">Planeta o luna (Sistema Solar)</button>
+    <select id="st-body" style="display:none" title="Cuerpo de partida: la nave empieza en su órbita estándar">${bodyOptions()}</select></div>
   <p id="intro-p1">${STARTS.umbral.p1}</p>
   <p id="intro-p2">${STARTS.umbral.p2}</p>
   <div class="keys"><b>W/S A/D Q/E</b> rotar · <b>H/N J/L I/K</b> trasladar (RCS)<br><b>Shift/Ctrl</b> acelerador · <b>Z/X</b> máximo/corte<br><b>T</b> mantener actitud · <b>R</b> anular rotación<br><b>Tab</b> o clic en el cielo: objetivo · <b>Y</b> piloto IA<br><b>, . /</b> aceleración temporal<br><b>Arrastrar</b> con el ratón: mirar · <b>rueda</b>: inclinarse · <b>Esc</b> al frente<br><b>1–4</b> consolas: navegación, sistemas, ciencia, bitácora<br><b>Clic</b> en teclas, pulsadores y pantallas · <b>C</b> vista libre · <b>V</b> exterior · <b>M</b> modo técnico</div>
-  <p class="note">Estrellas: catálogo real (SIMBAD vía Imperial). Planetas, lunas, estación y sonda: generados para esta misión. El motor de pliegue es ficción; sus reglas están en docs/DESIGN.md.</p>
+  <p class="note">Estrellas: catálogo real (SIMBAD vía Imperial). Sistema Solar: planetas y lunas principales con sus órbitas reales. Los demás planetas y lunas, las estaciones y la sonda: generados para esta misión. El motor de pliegue es ficción; sus reglas están en docs/DESIGN.md.</p>
   <div class="row"><button class="big on" id="start-a">Tomar el mando — modo Asistido</button><button class="big" id="start-e">Modo Experto</button></div></div>`;
 const pickStart = (id: string) => {
   startAt = id;
@@ -411,11 +433,16 @@ const pickStart = (id: string) => {
   document.getElementById('intro-h2')!.innerHTML = STARTS[id].h2;
   document.getElementById('intro-p1')!.innerHTML = STARTS[id].p1;
   document.getElementById('intro-p2')!.innerHTML = STARTS[id].p2;
+  (document.getElementById('st-body') as HTMLSelectElement).style.display = id === 'cuerpo' ? '' : 'none';
 };
 for (const k of Object.keys(STARTS)) document.getElementById(`st-${k}`)!.onclick = () => pickStart(k);
 const begin = (assisted: boolean) => {
   // la partida por omisión ya está creada (Umbral); otra estación de partida crea una nueva
-  if (startAt !== sim.homeId) { sim = new Simulation(catalog, 7703, startAt); panels.sim = sim; }
+  if (startAt === 'cuerpo') {
+    // viaje libre: desde el sistema solar (la casa es Selene), con la nave trasladada a la órbita del cuerpo elegido
+    sim = new Simulation(catalog, 7703, 'selene'); panels.sim = sim;
+    sim.startInOrbit((document.getElementById('st-body') as HTMLSelectElement).value);
+  } else if (startAt !== sim.homeId) { sim = new Simulation(catalog, 7703, startAt); panels.sim = sim; }
   sim.settings.assisted = assisted; intro.style.display = 'none'; started = true;
   audio.start(); cockpit.boot(performance.now() / 1000); panels.render(true);
 };

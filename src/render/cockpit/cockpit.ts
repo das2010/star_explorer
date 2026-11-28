@@ -74,7 +74,7 @@ export class Cockpit {
 
   computeGuide(sim: Simulation): { id: string; where: 'key' | 'control' | 'console'; text: string; sel?: string } | null {
     const m = sim.mission, s = sim.ship;
-    if (!sim.settings.assisted || m.finished || !this.started) return null;
+    if (!sim.settings.assisted || m.finished || m.free || !this.started) return null;
     const step = STEPS[m.idx].id;
     const todo = (id: string) => m.done[id] === undefined;
     switch (step) {

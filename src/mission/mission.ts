@@ -14,6 +14,8 @@ export interface MissionState {
   done: Record<string, number>;     // id de paso/tarea → t de cumplimiento
   finished: boolean;
   optional: Record<string, number>;
+  /** Viaje libre desde un planeta o una luna (nombre del cuerpo de partida): sin los pasos guiados de la expedición. */
+  free?: string;
 }
 
 export const STEPS: MissionStep[] = [
@@ -93,7 +95,7 @@ export function stepText(step: MissionStep, sim: Simulation): { brief: string; h
 }
 
 export function updateMission(m: MissionState, sim: Simulation) {
-  if (m.finished) return;
+  if (m.finished || m.free) return;
   const s = sim.ship;
   const t = sim.t;
   const mark = (id: string) => { if (m.done[id] === undefined) m.done[id] = t; };

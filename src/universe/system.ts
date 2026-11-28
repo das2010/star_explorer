@@ -23,6 +23,9 @@ export interface Surface {
   rings?: { inner: number; outer: number; opticalDepth: number; style?: 'saturn' | 'uranus' | 'bright' | 'dark' };   // radios en m
   rotationPeriod?: number;
   obliquity?: number;
+  /** Eje de giro (unitario, marco del plano del sistema): el sentido en que gira el cuerpo. Si está, manda sobre la
+   *  oblicuidad (los planetas del Sol, con los polos de la IAU; los retrógrados, Venus y Urano, hacia el sur). */
+  pole?: { x: number; y: number; z: number };
   tidallyLocked?: boolean;
   rtgPower?: number;        // W térmicos (sondas)
   crossSection?: number;    // m² (objetos artificiales)

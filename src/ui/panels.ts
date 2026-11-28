@@ -821,11 +821,14 @@ export class Panels {
         ${cur ? `<div class="note">${esc(stepText(st, s).brief)}</div>${s.settings.assisted ? `<div class="note cy">Sugerencia: ${esc(stepText(st, s).hint)}</div>` : ''}` : ''}
         ${cur && st.tasks ? st.tasks.map(t => `<div class="note">${m.done[t.id] !== undefined ? '☑' : '☐'} ${esc(t.text)}</div>`).join('') : ''}</div>`;
     }).join('');
-    const debrief = m.finished ? this.debrief() : '';
+    const debrief = m.finished && !m.free ? this.debrief() : '';
     const lvl: Record<string, string> = { alarma: 'bad', aviso: 'warnc', ciencia: 'vio', mision: '', asistente: 'cy', info: 'dim' };
     const log = s.log.slice(-40).reverse().map(l => `<div class="logl ${lvl[l.level] ?? ''}"><span class="dim">${fmtDuration(l.t)}</span> ${esc(l.text)}</div>`).join('');
-    return `${debrief}<h3>Expedición Golondrina — ${s.homeId === 'umbral' ? 'HR 7703 → GJ 784 → HR 7703' : `${esc(s.home.short)} (Sol) → GJ 784 → ${esc(s.home.short)}`}</h3>${steps}
-      <h3>Opcional</h3><div class="hyp ${m.optional.petrel !== undefined ? 'apoyada' : ''}">Rescatar la Petrel y su registrador ${m.optional.petrel !== undefined ? '<span class="ok">✓</span>' : ''}<div class="note">Su RTG debería seguir tibio: el infrarrojo puede encontrarla aunque no transmita.</div></div>
+    const mission = m.free
+      ? `<h3>Viaje libre — desde ${esc(m.free)}</h3><div class="hyp debilitada"><b>Sin pasos guiados</b><div class="note">Elegí un destino (Tab, un clic en el cielo o la lista de NAV) y encargale el viaje al piloto IA (tecla Y, o los botones de NAV). La ruta, la ventana y el costo dependen de dónde están hoy los cuerpos del sistema: si no alcanza el LH₂, el piloto lo dice antes de gastar nada.</div></div>`
+      : `<h3>Expedición Golondrina — ${s.homeId === 'umbral' ? 'HR 7703 → GJ 784 → HR 7703' : `${esc(s.home.short)} (Sol) → GJ 784 → ${esc(s.home.short)}`}</h3>${steps}
+      <h3>Opcional</h3><div class="hyp ${m.optional.petrel !== undefined ? 'apoyada' : ''}">Rescatar la Petrel y su registrador ${m.optional.petrel !== undefined ? '<span class="ok">✓</span>' : ''}<div class="note">Su RTG debería seguir tibio: el infrarrojo puede encontrarla aunque no transmita.</div></div>`;
+    return `${debrief}${mission}
       <h3>Registro de a bordo</h3><div class="logbox">${log}</div>
       <h3>Ajustes y controles</h3>
       <div class="row"><button data-act="settings">⚙ Abrir ajustes</button><span class="note">También con el pulsador ⚙ AJUSTES del tablero (a la derecha de la alarma) o la tecla O.</span></div>

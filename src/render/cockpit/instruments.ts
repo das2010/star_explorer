@@ -426,7 +426,7 @@ export function drawMission(scr: Screen, sim: Simulation, nowReal: number, lastM
     txt(x, '[4]', W * 0.98, H * 0.68, H * 0.42, COL.amberDim, 'right', SANS, 600);
     return;
   }
-  const t = m.finished ? 'EXPEDICIÓN COMPLETADA' : step.title.replace(/^\d+ · /, `${m.idx + 1}/${STEPS.length} · `);
+  const t = m.free ? `VIAJE LIBRE DESDE ${m.free.toUpperCase()} · destino + piloto IA (Y)` : m.finished ? 'EXPEDICIÓN COMPLETADA' : step.title.replace(/^\d+ · /, `${m.idx + 1}/${STEPS.length} · `);
   x.font = `600 ${Math.round(H * 0.46)}px ${SANS}`;
   txt(x, fitText(x, t, W * 0.8), W * 0.02, H * 0.68, H * 0.46, COL.amber, 'left', SANS, 600);
   txt(x, '[4]', W * 0.98, H * 0.68, H * 0.42, COL.amberDim, 'right', SANS, 600);

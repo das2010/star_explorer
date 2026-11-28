@@ -9,7 +9,7 @@ import { STATIONS } from '../universe/stations.ts';
 import { PORT_Z } from './station.ts';
 import type { Simulation } from '../sim/simulation.ts';
 import type { Vec3 } from '../core/vec3.ts';
-import { sub, len, norm, scale, v3, add } from '../core/vec3.ts';
+import { sub, len, norm, scale, v3, add, cross } from '../core/vec3.ts';
 import { qRotate } from '../core/quat.ts';
 import type { BodyDef } from '../universe/system.ts';
 import { stellarFromSpectral, blackbodyRGB, absMag } from '../universe/stellar.ts';
@@ -632,9 +632,16 @@ export class CockpitScene {
         // marea; los que rotan giran con su período (las bandas de los gaseosos se ven pasar)
         const pp = sys.posOf(b.parent, ret.tEmit); const dirP = norm(sub(pp, ret.r));
         // polo: perpendicular al plano orbital, inclinado por la oblicuidad (fija en el espacio: las estaciones)
+        // el eje real si se conoce (planetas del Sol, polos de la IAU); los acoplados por marea, el eje de su órbita (así el
+        // meridiano 0 mira al planeta y el hemisferio delantero queda a 90° O, como en los mapas reales)
         const Y = new THREE.Vector3(0, 0, 1);
         const obl = b.surface.obliquity ?? 0;
-        if (obl) Y.applyAxisAngle(new THREE.Vector3(1, 0, 0), obl);
+        if (b.surface.pole) { const pw = qRotate(sys.def.plane, b.surface.pole); Y.set(pw.x, pw.y, pw.z); }
+        else if (b.surface.tidallyLocked) {
+          const sb = sys.stateOf(b.id, ret.tEmit), sp = sys.stateOf(b.parent, ret.tEmit);
+          const h = cross(sub(sb.r, sp.r), sub(sb.v, sp.v)); const hl = len(h);
+          if (hl > 0) Y.set(h.x / hl, h.y / hl, h.z / hl);
+        } else if (obl) Y.applyAxisAngle(new THREE.Vector3(1, 0, 0), obl);
         const X = new THREE.Vector3(dirP.x, dirP.y, dirP.z); X.addScaledVector(Y, -X.dot(Y)); if (X.lengthSq() < 1e-8) X.set(1, 0, 0).addScaledVector(Y, -Y.x); X.normalize();
         const rp = b.surface.rotationPeriod;
         if (rp && !b.surface.tidallyLocked) X.applyAxisAngle(Y, ((t / rp) % 1) * Math.PI * 2);
