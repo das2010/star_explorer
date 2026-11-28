@@ -790,7 +790,7 @@ export function sphereLod(radius: number, diamPx: number, maxSeg: number): THREE
 export interface PlanetVisual {
   mesh: THREE.Mesh;
   /** Tamaño en pantalla (diámetro, px): elige la subdivisión de la esfera y de su atmósfera. */
-  setLod(diamPx: number): void;
+  setLod(diamPx: number, surfPx?: number): void;
   /** sunDir: dirección del cuerpo a su estrella (mundo) · sunCol: color×intensidad · fill: luz del planeta padre (lunas). */
   update(sunDir: THREE.Vector3, sunCol: THREE.Color, t: number, fillDir?: THREE.Vector3, fillCol?: THREE.Color): void;
 }
@@ -848,6 +848,52 @@ function slopeTexture(file: string, rKm: number, span: number, W: number, H: num
   };
   img.src = `${import.meta.env?.BASE_URL ?? '/'}textures/${file}`;
   return t;
+}
+
+/**
+ * Mapas máximos bajo demanda: la versión de resolución nativa (hasta 16384 × 8192, ≈ 0,7 GB de video con sus mipmaps)
+ * sólo para el cuerpo que se ve grande; al alejarse vuelve el mapa normal y se libera. A lo sumo dos a la vez. La imagen
+ * se decodifica fuera del hilo principal (ImageBitmap, ya volteada como espera el sombreador).
+ */
+let ultraOn = false;
+// criterio: cuántos píxeles de pantalla ocupa un texel del mapa normal en la superficie más cercana a la cámara (el
+// diámetro aparente no sirve: se satura cuando el cuerpo llena la pantalla). Se carga si un texel pasa de 1,2 px y se
+// suelta por debajo de 0,7 (histéresis)
+const ULTRA_MAX = 2, ULTRA_IN = 1.2, ULTRA_OUT = 0.7;
+interface UltraSlot { tex: THREE.Texture | null; loading: boolean; used: number; revert: () => void }
+const ultraSlots = new Map<string, UltraSlot>();
+const bitmapLoader = new THREE.ImageBitmapLoader().setOptions({ imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+function releaseUltra(file: string) {
+  const sl = ultraSlots.get(file);
+  if (!sl) return;
+  sl.revert();
+  if (sl.tex) { (sl.tex.image as ImageBitmap | undefined)?.close?.(); sl.tex.dispose(); }
+  ultraSlots.delete(file);
+}
+export function setUltraMaps(on: boolean) {
+  ultraOn = on;
+  if (!on) for (const f of [...ultraSlots.keys()]) releaseUltra(f);
+}
+function requestUltra(file: string, apply: (t: THREE.Texture) => void, revert: () => void) {
+  const now = performance.now();
+  const sl = ultraSlots.get(file);
+  if (sl) { sl.used = now; return; }
+  // lugar: se suelta el usado hace más tiempo
+  while (ultraSlots.size >= ULTRA_MAX) {
+    let old = '', ot = Infinity;
+    for (const [f, s] of ultraSlots) if (s.used < ot) { ot = s.used; old = f; }
+    releaseUltra(old);
+  }
+  const slot: UltraSlot = { tex: null, loading: true, used: now, revert };
+  ultraSlots.set(file, slot);
+  bitmapLoader.load(`${import.meta.env?.BASE_URL ?? '/'}textures/${file}`, bmp => {
+    if (ultraSlots.get(file) !== slot) { bmp.close(); return; }   // ya no hace falta
+    const t = new THREE.Texture(bmp);
+    t.flipY = false; t.colorSpace = THREE.SRGBColorSpace; t.wrapS = THREE.RepeatWrapping; t.anisotropy = 16;
+    t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.needsUpdate = true;
+    slot.tex = t; slot.loading = false;
+    apply(t);
+  }, undefined, () => { slot.loading = false; });
 }
 
 export function buildPlanet(b: BodyDef): PlanetVisual {
@@ -912,11 +958,21 @@ export function buildPlanet(b: BodyDef): PlanetVisual {
     mesh.add(rm);
   }
   const rotP = b.surface.rotationPeriod;
+  const normalDay = uniforms.uDay.value;
   const qInv = new THREE.Quaternion();
   let lodPx = -1, lodFlag = PERF.planetLod;
   return {
     mesh,
-    setLod(diamPx: number) {
+    setLod(diamPx: number, surfPx = 0) {
+      // mapa máximo: cerca y con la opción encendida; al alejarse (con histéresis) vuelve el normal. surfPx: píxeles por
+      // radián de superficie junto a la cámara (pxPorRad × R / altura); un texel del mapa normal abarca 2π/ancho radianes
+      if (bm?.ultra) {
+        const f = bm.ultra, have = ultraSlots.has(f);
+        const texelPx = surfPx * (2 * Math.PI) / ((normalDay.image as { width?: number } | null)?.width || 4096);
+        if (ultraOn && texelPx > ULTRA_IN) requestUltra(f, t => { uniforms.uDay.value = t; }, () => { uniforms.uDay.value = normalDay; });
+        else if (have && (!ultraOn || texelPx < ULTRA_OUT)) releaseUltra(f);
+        else if (have) ultraSlots.get(f)!.used = performance.now();
+      }
       if (PERF.planetLod === lodFlag && Math.abs(diamPx - lodPx) < Math.max(2, lodPx * 0.1)) return;   // sólo al cambiar de verdad
       lodPx = diamPx; lodFlag = PERF.planetLod;
       for (const [m, r, mx] of lods) { const g = sphereLod(r, diamPx, mx); if (m.geometry !== g) m.geometry = g; }

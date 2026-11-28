@@ -5,6 +5,7 @@ import type { Catalog } from './universe/universe.ts';
 import { Simulation } from './sim/simulation.ts';
 import { orbitRadiusFor } from './sim/orbiter.ts';
 import { PERF } from './render/perf.ts';
+import { setUltraMaps } from './render/planets.ts';
 import { STATIONS } from './universe/stations.ts';
 import { CockpitScene } from './render/scene.ts';
 import { Cockpit } from './render/cockpit/cockpit.ts';
@@ -85,6 +86,7 @@ const applyPrefs = () => {
   const P = panels.prefs;
   scene.setGraphics({ renderScale: P.renderScale, shadows: P.shadows, exposure: P.exposure, glow: P.glow, fovScale: P.fovScale, particles: P.particles });
   scene.setDynamic(P.dynRes ?? true, P.fpsCap > 0 ? P.fpsCap : 60, P.dynMin ?? 0.5);
+  setUltraMaps((P.planetMaps ?? 'normal') === 'max');
   cockpit.night = !!P.night; cockpit.dimLevel = P.screenDim ?? 5;
   cockpit.glassFx = P.glassFx; cockpit.reflections = P.reflections ?? 2; cockpit.particles = P.particles;
   cockpit.pxH = scene.bufferSize().h;

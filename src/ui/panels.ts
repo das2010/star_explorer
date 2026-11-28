@@ -48,6 +48,9 @@ export interface Prefs {
   night: boolean; screenDim: number;
   // gráficos
   gfxPreset: GfxPreset; renderScale: number; shadows: number; particles: number; glassFx: boolean; glow: boolean; reflections: number;
+  /** Mapas de planetas y lunas: «normal» (hasta 4096 px) o «max» (la resolución nativa, hasta 16384 px, para el cuerpo
+   *  cercano; pide una placa con memoria de sobra). */
+  planetMaps: 'normal' | 'max';
   exposure: number; fovScale: number; fpsCap: number; showFps: boolean; msaa: boolean;
   /** Resolución dinámica: baja la resolución sola cuando la placa de video no llega a la meta de cuadros. */
   dynRes: boolean;
@@ -55,11 +58,11 @@ export interface Prefs {
   dynMin: number;
 }
 /** Niveles de calidad: fijan resolución, sombras, partículas y efectos del cristal. */
-export const GFX_PRESETS: Record<Exclude<GfxPreset, 'custom'>, Pick<Prefs, 'renderScale' | 'shadows' | 'particles' | 'glassFx' | 'glow' | 'reflections'>> = {
-  baja: { renderScale: 0.6, shadows: 0, particles: 0.35, glassFx: false, glow: true, reflections: 1 },
-  media: { renderScale: 0.8, shadows: 1024, particles: 0.6, glassFx: true, glow: true, reflections: 1 },
-  alta: { renderScale: 1, shadows: 2048, particles: 1, glassFx: true, glow: true, reflections: 2 },
-  ultra: { renderScale: 1.25, shadows: 4096, particles: 1, glassFx: true, glow: true, reflections: 2 },
+export const GFX_PRESETS: Record<Exclude<GfxPreset, 'custom'>, Pick<Prefs, 'renderScale' | 'shadows' | 'particles' | 'glassFx' | 'glow' | 'reflections' | 'planetMaps'>> = {
+  baja: { renderScale: 0.6, shadows: 0, particles: 0.35, glassFx: false, glow: true, reflections: 1, planetMaps: 'normal' },
+  media: { renderScale: 0.8, shadows: 1024, particles: 0.6, glassFx: true, glow: true, reflections: 1, planetMaps: 'normal' },
+  alta: { renderScale: 1, shadows: 2048, particles: 1, glassFx: true, glow: true, reflections: 2, planetMaps: 'normal' },
+  ultra: { renderScale: 1.25, shadows: 4096, particles: 1, glassFx: true, glow: true, reflections: 2, planetMaps: 'max' },
 };
 
 export class Panels {

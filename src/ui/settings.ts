@@ -17,7 +17,7 @@ export interface SettingsDeps {
 }
 
 /** Claves gráficas que fija un nivel de calidad (al tocarlas a mano el nivel pasa a "personalizado"). */
-const PRESET_KEYS = ['renderScale', 'shadows', 'particles', 'glassFx', 'glow', 'reflections'] as const;
+const PRESET_KEYS = ['renderScale', 'shadows', 'particles', 'glassFx', 'glow', 'reflections', 'planetMaps'] as const;
 
 const pct = (v: number) => `${Math.round(v * 100)} %`;
 
@@ -98,6 +98,7 @@ export class SettingsMenu {
           <div class="set-row"><span class="lbl">Calidad</span>${this.seg('preset', p.gfxPreset, [['baja', 'Baja'], ['media', 'Media'], ['alta', 'Alta'], ['ultra', 'Ultra']])}${p.gfxPreset === 'custom' ? '<span class="val">personalizada</span>' : ''}</div>
           <div class="set-row"><span class="lbl">Resolución de render<small data-val="px">${this.pxTxt()}</small></span><input type="range" data-set="renderScale" min="0.5" max="1.5" step="0.05" value="${p.renderScale}" aria-label="Resolución de render"><span class="val" data-val="renderScale">${pct(p.renderScale)}</span></div>
           <div class="set-row"><span class="lbl">Sombras</span>${this.seg('shadows', String(p.shadows), [['0', 'No'], ['1024', 'Bajas'], ['2048', 'Altas'], ['4096', 'Ultra']])}</div>
+          <div class="set-row"><span class="lbl">Mapas de planetas<small>máximos: hasta 16384 px del cuerpo cercano (≈ 0,7 GB de video cada uno)</small></span>${this.seg('planetMaps', p.planetMaps ?? 'normal', [['normal', 'Normales'], ['max', 'Máximos']])}</div>
           <div class="set-row"><span class="lbl">Partículas</span>${this.seg('particles', p.particles <= 0 ? '0' : p.particles < 0.5 ? '0.35' : p.particles < 1 ? '0.6' : '1', [['0', 'No'], ['0.35', 'Pocas'], ['0.6', 'Medias'], ['1', 'Todas']])}</div>
           <p class="note sub">Reflejos: «Pantallas» muestra el reflejo del tablero sobre la visera; «Completos» suma espejos reales de la cabina en los vidrios delanteros (más exigente).</p>
           <p class="note sub">Partículas: polvo en suspensión de la cabina, chorros del RCS y estelas del pliegue.</p>
@@ -165,6 +166,7 @@ export class SettingsMenu {
       case 'technical': P.runAction('technical'); break;
       case 'preset': { const k = b!.dataset.v as Exclude<GfxPreset, 'custom'>; Object.assign(p, GFX_PRESETS[k]); p.gfxPreset = k; this.d.applyPrefs(); break; }
       case 'shadows': this.gfx('shadows', +b!.dataset.v!); break;
+      case 'planetMaps': this.gfx('planetMaps', b!.dataset.v === 'max' ? 'max' : 'normal'); break;
       case 'particles': this.gfx('particles', +b!.dataset.v!); break;
       case 'glassFx': this.gfx('glassFx', !p.glassFx); break;
       case 'glow': this.gfx('glow', !p.glow); break;

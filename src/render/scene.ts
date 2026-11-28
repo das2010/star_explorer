@@ -626,7 +626,7 @@ export class CockpitScene {
       const pv = this.planetVis.get(b.id);
       if (pv) this.bigBodyPx = Math.max(this.bigBodyPx, angPx);
       // subdivisión de la esfera según su tamaño en pantalla (al menos el tamaño mínimo con que se dibuja)
-      pv?.setLod(Math.max(3, angPx)); this.starVis.get(b.id)?.setLod(Math.max(3, angPx));
+      pv?.setLod(Math.max(3, angPx), pxPerRad * b.radius / Math.max(1, d - b.radius)); this.starVis.get(b.id)?.setLod(Math.max(3, angPx));
       if (pv && b.parent) {
         // orientación: polo (+Y) perpendicular al plano orbital, meridiano 0 (+X) hacia el padre en los acoplados por
         // marea; los que rotan giran con su período (las bandas de los gaseosos se ven pasar)
