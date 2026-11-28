@@ -1,6 +1,6 @@
 // Instrumentos de la cabina dibujados en texturas dinámicas. Leen sólo el MODELO (base de conocimiento),
 // la telemetría propia y el estado de los asistentes: nunca la verdad del universo.
-import { PHASE_LABEL } from '../../sim/aipilot.ts';
+import { PHASE_LABEL, aiTripLines } from '../../sim/aipilot.ts';
 import type { Simulation } from '../../sim/simulation.ts';
 import { fmtKm, WARP_LEVELS, DOCK_CONTACT } from '../../sim/simulation.ts';
 import type { Screen } from './model.ts';
@@ -443,7 +443,7 @@ export function drawChrono(scr: Screen, sim: Simulation) {
 // ── Texto técnico opcional (telemetría extensa) ─────────────────────────────────
 export function technicalLines(sim: Simulation): string[] {
   const s = sim.ship;
-  if (s.systemId === 'transito') return ['EN TRÁNSITO'];
+  if (s.systemId === 'transito') return ['EN TRÁNSITO', ...aiTripLines(sim)];
   const est = sim.shipEst();
   const ref = sim.reference();
   const lines: string[] = [];
@@ -456,6 +456,7 @@ export function technicalLines(sim: Simulation): string[] {
       lines.push(`ε ${fmt(e / 1e6, 3)} MJ/kg · μ ${(ref.mu / G).toExponential(3)} kg`);
     }
   }
+  lines.push(...aiTripLines(sim));
   lines.push(`ROT ${fmt(len(s.w) * 57.2958, 2)} °/s · ruedas ${fmt(s.tel.wheelSat * 100, 0)} % · acel ${fmt(s.tel.accel, 3)} m/s²`);
   lines.push(`POS ±${fmtKm(sim.kb.ship.sigR)} (estimada) · τ ${sim.u.tau(s.systemId, s.r, sim.t).toExponential(1)} s⁻²`);
   lines.push(`Masa ${fmt(shipMass(s) / 1e3, 2)} t · reactor ${fmt(s.reactorSet * 100, 0)} % · radiadores ${fmt(s.tel.radArea, 0)} m²`);

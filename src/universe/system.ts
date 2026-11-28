@@ -110,6 +110,33 @@ export class StarSystem {
     return this.gravList.map(b => ({ id: b.id, mu: G * b.mass, p: s.get(b.id)!.r, r: b.radius }));
   }
 
+  /**
+   * Corrección del marco para la dinámica de la nave. Los cuerpos van sobre rieles keplerianos anidados: la Tierra no se
+   * mueve por la atracción de la Luna, la Luna no siente la marea del Sol y la estrella no se mueve por los planetas. Con
+   * sólo Σ g(x), la nave sentiría de lleno esas atracciones que su cuerpo de referencia R no siente, como un campo
+   * espurio (≈ 3·10⁻⁵ m/s² cerca de la Tierra por la Luna, otro tanto cerca de la Luna por el Sol: km de deriva por día
+   * respecto de una estación). Se suma lo que R siente sobre sus rieles menos lo que sentiría de verdad:
+   *   a = Σ g(x) + [a_rieles(R) − Σ_{b≠R} g_b(R)]
+   * y el movimiento relativo a R queda el correcto: su atracción más las mareas reales de los demás cuerpos.
+   */
+  frameAccel(refId: string, t: number): Vec3 {
+    const s = this.states(t);
+    let ax = 0, ay = 0, az = 0;
+    for (let b = this.byId.get(refId); b && b.parent && b.elements; b = this.byId.get(b.parent)) {
+      const pb = s.get(b.id)!.r, pp = s.get(b.parent)!.r;
+      const dx = pb.x - pp.x, dy = pb.y - pp.y, dz = pb.z - pp.z, r2 = dx * dx + dy * dy + dz * dz, k = b.elements.mu / (r2 * Math.sqrt(r2));
+      ax -= dx * k; ay -= dy * k; az -= dz * k;
+    }
+    const pR = s.get(refId)!.r;
+    for (const b of this.gravList) {
+      if (b.id === refId) continue;
+      const pb = s.get(b.id)!.r;
+      const dx = pb.x - pR.x, dy = pb.y - pR.y, dz = pb.z - pR.z, r2 = dx * dx + dy * dy + dz * dz, k = (G * b.mass) / (r2 * Math.sqrt(r2));
+      ax -= dx * k; ay -= dy * k; az -= dz * k;
+    }
+    return { x: ax, y: ay, z: az };
+  }
+
   /** Esfera de influencia de Laplace de un cuerpo (∞ para la estrella). */
   soiRadius(id: string): number {
     const b = this.byId.get(id)!;

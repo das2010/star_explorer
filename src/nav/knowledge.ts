@@ -82,13 +82,16 @@ export class KnowledgeBase {
     tr.facts.push(f);
   }
 
-  /** μ del padre según el modelo. */
+  /** μ del movimiento relativo al padre según el modelo: G(M_padre + m). En el problema de dos cuerpos la masa propia
+   *  cuenta; sin ella, la Luna (1,2 % de la Tierra) tendría el período un 0,6 % largo y el modelo se correría unos
+   *  600 km por día (110 000 km en dos meses: la nave creía estar fuera de su esfera estando en órbita lunar). */
   muParent(tr: Track): number {
     if (!tr.parent) return 0;
     const p = this.tracks.get(tr.parent);
     if (!p) return 0;
-    if (p.kind === 'star') return G * (this.starMass.get(p.systemId)?.v ?? 0);
-    return G * (p.mass?.v ?? 0);
+    const own = tr.mass?.v ?? 0;
+    if (p.kind === 'star') return G * ((this.starMass.get(p.systemId)?.v ?? 0) + own);
+    return G * ((p.mass?.v ?? 0) + own);
   }
 
   /** Inicializa el EKF de un cuerpo con un estado y σ de posición/velocidad. */

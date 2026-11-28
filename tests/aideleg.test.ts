@@ -60,6 +60,22 @@ test('Desacople automático e inserción en órbita de Ceniza desde la estación
     `LH₂ gastado ${((lh0 - sim.ship.lh2) / 1e3).toFixed(1)} t`);
 });
 
+test('De Selene a la órbita de la Tierra: salida contra el movimiento de la Luna y frenado en el perigeo, en ≈ una semana', () => {
+  const sim = new Simulation(catalog, 41, 'selene');
+  sim.settings.aiUndock = true;
+  const lh0 = sim.ship.lh2;
+  sim.setTarget('sol-d'); engageAi(sim, 'goto');
+  assert.equal(sim.ai.goal, 'orbit');
+  const phases = run(sim, 20 * DAY);
+  assert.equal(sim.ai.active, false, `sigue activa: ${sim.ai.note}; fases ${[...phases].join(', ')}`);
+  assert.ok(sim.t < 10 * DAY, `tardó ${(sim.t / DAY).toFixed(1)} d (antes, con la salida prógrada, 80–150 d)`);
+  assert.ok(sim.log.some(l => l.text.includes('contra su movimiento')), 'salida dirigida de la Luna');
+  const o = trueOrbit(sim, 'sol-d');
+  assert.ok(o.bound && o.rp > 1.1 * o.R, `perigeo real ${((o.rp - o.R) / 1e3).toFixed(0)} km de altitud`);
+  assert.ok(o.ra < 4 * (1.6 * o.R + 200e3), `apogeo real ${((o.ra - o.R) / 1e3).toFixed(0)} km de altitud`);
+  assert.ok(lh0 - sim.ship.lh2 < 27000, `LH₂ gastado ${((lh0 - sim.ship.lh2) / 1e3).toFixed(1)} t`);
+});
+
 test('Destino compuesto: GJ 784 y la órbita de Cierzo, todo con la IA (salto, observación, salto corto y captura)', () => {
   const sim = new Simulation(catalog, 22);
   sim.settings.aiUndock = true; sim.settings.aiWarpConfirm = false;

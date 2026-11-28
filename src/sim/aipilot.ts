@@ -4,8 +4,10 @@
 import type { Vec3 } from '../core/vec3.ts';
 import { v3, sub, scale, len, norm, dot } from '../core/vec3.ts';
 import { qRotate } from '../core/quat.ts';
-import { fmtDuration, fmtSpeed } from '../core/units.ts';
+import { fmt, fmtDuration, fmtSpeed, LY } from '../core/units.ts';
 import { planIntercept, planHopCW, inertialToOrbital, modelReference } from '../nav/planner.ts';
+import { transitProgress, transitTime } from '../ship/warp.ts';
+import { starIdForSys } from '../universe/procedural.ts';
 import { burnDuration } from '../ship/autopilot.ts';
 import type { Simulation } from './simulation.ts';
 import { stationDef } from '../universe/stations.ts';
@@ -348,4 +350,64 @@ export function stationTooClose(sim: Simulation, minD = 500): { name: string; d:
     if (p) { const d = len(sub(p.r, est.r)); if (d < minD) return { name: tr.name, d }; }
   }
   return null;
+}
+
+/** Lo que falta del viaje que lleva el piloto IA. `eta`: segundos hasta `etaWhat` (null si todavía no se puede estimar). */
+export interface AiTrip { name: string; dist: number; ly: boolean; eta: number | null; etaWhat: string }
+
+/**
+ * Distancia al objetivo que trazó el piloto IA (según el modelo de navegación, como todo lo que él decide) y tiempo que
+ * falta: hasta el final del arco o del pliegue en curso, a la velocidad de cierre en la aproximación final, o la suma de
+ * los tránsitos que quedan en un viaje entre estrellas (más las escalas, que dependen de la carga y del enfriado).
+ */
+export function aiTrip(sim: Simulation): AiTrip | null {
+  const ai = sim.ai;
+  if (!ai.active || ai.goal === 'orient') return null;
+  const t = sim.t, tr = sim.warp.phase === 'transit' ? sim.warp.transit : null;
+  const trRem = tr ? Math.max(0, tr.tArrive - t) : 0, trDist = tr ? tr.distance * (1 - transitProgress(tr, t)) : 0;
+
+  if (ai.goal === 'voyage' && ai.voyage) {
+    const v = ai.voyage, stars = sim.u.catalog?.stars ?? [];
+    const pos = (id: string) => stars.find(s => s.id === id)?.p;
+    const gap = (a?: number[], b?: number[]) => a && b ? Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) * LY : 0;
+    const vEff = v.vEff || 400;
+    let d = 0, eta = 0;
+    if (tr) { d += trDist; eta += trRem; } else { const g = gap(pos(starIdForSys(sim.ship.systemId)), pos(v.route[v.leg])); d += g; eta += transitTime(g, vEff); }
+    for (let i = v.leg + 1; i < v.route.length; i++) { const g = gap(pos(v.route[i - 1]), pos(v.route[i])); d += g; eta += transitTime(g, vEff); }
+    const preps = v.route.length - v.leg - (tr ? 1 : 0);
+    return { name: v.names[v.names.length - 1], dist: d, ly: true, eta,
+      etaWhat: preps > 0 ? `en tránsito, más ${preps === 1 ? 'la preparación del salto' : `${preps} preparaciones de salto`}` : 'llegada' };
+  }
+
+  const id = ai.targetId;
+  if (!id) return null;
+  const name = sim.kb.tracks.get(id)?.name ?? id;
+  if (sim.ship.systemId === 'transito') return { name, dist: trDist, ly: false, eta: tr ? trRem : null, etaWhat: 'salida del pliegue' };
+  // lo mismo que usa el piloto: la navegación del cuadro (con lidar o balizas en alcance) o, si no, el modelo
+  const nt = sim.targetId === id ? sim.navCtx?.target : null;
+  const est = sim.shipEst(), p = nt ? null : sim.kb.predict(id, t);
+  if (!nt && !p) return { name, dist: NaN, ly: false, eta: null, etaWhat: 'sin predicción del objetivo' };
+  const rRel = nt ? nt.rRel : sub(p!.r, est.r), vRel = nt ? nt.vRel : sub(p!.v, est.v), d = len(rRel);
+  const closing = d > 0 ? -dot(vRel, rRel) / d : 0;   // > 0: acercándose
+  const tArr = ai.tArrive;
+  let eta: number | null = null, etaWhat = PHASE_LABEL[ai.phase].toLowerCase();
+  if (tr) { eta = trRem; etaWhat = 'salida del pliegue'; }
+  else if (ai.goal === 'orbit') {
+    // el hito que el orbitador calculó en su última decisión, mientras siga siendo el de esta fase (o se esté midiendo)
+    const o = ai.orbit, ph = ai.phase;
+    if (o?.etaT && o.etaT > t && (ph === 'transferencia' || ph === 'llegada' || ph === 'captura' || ph === 'observar')) { eta = o.etaT - t; etaWhat = o.etaWhat ?? etaWhat; }
+  }
+  else if ((ai.phase === 'transferencia' || ai.phase === 'acercamiento') && tArr > t) { eta = tArr - t; etaWhat = ai.phase === 'transferencia' ? 'llegada al final de la transferencia' : 'frenado al final del salto'; }
+  else if (ai.phase === 'estacion') etaWhat = 'en estación';
+  else if ((ai.phase === 'aproximacion' || ai.phase === 'igualar') && closing > 0.05) { eta = d / closing; etaWhat = 'a la velocidad de cierre actual'; }
+  return { name, dist: d, ly: false, eta, etaWhat };
+}
+
+/** Las dos líneas del viaje del piloto IA para los paneles de navegación (vacío si no lleva la nave a ningún lado). */
+export function aiTripLines(sim: Simulation): string[] {
+  const a = aiTrip(sim);
+  if (!a) return [];
+  const ly = a.dist / LY;
+  const dist = !Number.isFinite(a.dist) ? '—' : a.ly ? `${fmt(ly, ly < 10 ? 2 : 1)} ly` : fmtKm(a.dist);
+  return [`OBJ IA ${a.name}: ${dist}`, `ETA ${a.eta == null ? '—' : fmtDuration(a.eta)} · ${a.etaWhat}`];
 }

@@ -7,6 +7,7 @@ import { qRotate } from '../core/quat.ts';
 import { fmtSpeed } from '../core/units.ts';
 import { INSTRUMENTS } from '../sensors/instruments.ts';
 import { stationDef } from '../universe/stations.ts';
+import { aiTripLines } from '../sim/aipilot.ts';
 
 export function drawHud(ctx: CanvasRenderingContext2D, sim: Simulation, sc: CockpitScene, w: number, h: number) {
   ctx.clearRect(0, 0, w, h);
@@ -81,8 +82,6 @@ export function drawHud(ctx: CanvasRenderingContext2D, sim: Simulation, sc: Cock
   const node = sim.ap.burn?.active ? norm(sim.ap.burn.dvRemaining) : null;
   if (node) marker(ctx, sc, node, w, h, 'nodo', '#ffbf4d');
   // panel de vuelo (arriba a la izquierda)
-  ctx.fillStyle = 'rgba(4,8,12,.6)'; ctx.fillRect(22, 22, 300, 108);
-  ctx.fillStyle = '#c9d6e6';
   const lines: string[] = [];
   if (ref) {
     const vr = sub(est.v, ref.v);
@@ -95,6 +94,10 @@ export function drawHud(ctx: CanvasRenderingContext2D, sim: Simulation, sc: Cock
   }
   lines.push(`ROT ${(len(s.w) * 57.2958).toFixed(2)} °/s · ruedas ${(s.tel.wheelSat * 100).toFixed(0)} % · acel. ${(s.tel.accel).toFixed(3)} m/s²`);
   lines.push(`POS ±${fmtKm(sim.kb.ship.sigR)} (estimada) · τ ${sim.u.tau(s.systemId, s.r, sim.t).toExponential(1)} s⁻²`);
+  lines.push(...aiTripLines(sim));
+  const wPanel = Math.max(300, ...lines.map(l => ctx.measureText(l).width + 16));
+  ctx.fillStyle = 'rgba(4,8,12,.6)'; ctx.fillRect(22, 22, wPanel, 108 + Math.max(0, lines.length + (s.docked ? 1 : 0) - 5) * 17);
+  ctx.fillStyle = '#c9d6e6';
   lines.forEach((l, i) => ctx.fillText(l, 30, 40 + i * 17));
   if (s.docked) { ctx.fillStyle = '#59d8ff'; ctx.fillText(`ACOPLADA — umbilical de ${stationDef(s.docked)?.short ?? 'la estación'} conectado`, 30, 40 + lines.length * 17); }
 }

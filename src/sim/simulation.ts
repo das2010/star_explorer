@@ -332,6 +332,9 @@ export class Simulation {
     }
     // controles: piloto + asistentes
     const nav = this.navCtx ?? this.computeNav();
+    // el vector del encendido cambia dentro del cuadro (encendidos armados en este subpaso, guiado en lazo cerrado de la
+    // captura): la proa sigue el de ahora, no el del principio del cuadro (a ×100 000 un cuadro son casi 3 h)
+    if (this.ap.burn?.active && len(this.ap.burn.dvRemaining) > 1e-6) nav.nodeDir = norm(this.ap.burn.dvRemaining);
     let ctrl = autopilotControls(this.ap, s, this.pilot, nav, t0, h);
     if (s.docked) ctrl = zeroControls();
     else if (this.warp.phase === 'transit') ctrl = { ...ctrl, throttle: 0, trans: v3() };
@@ -360,10 +363,12 @@ export class Simulation {
     } else if (s.systemId !== 'transito') {
       const aT = thrustAccelInertial(s, act, mass);
       const sys = this.u.sys(s.systemId);
+      // referencia fija durante el paso: la corrección del marco (rieles keplerianos) es la de ese cuerpo
+      const refId = sys.referenceBody(s.r, t0).id;
       const f: Deriv = (tt, y, out) => {
-        const g = gravAccel(v3(y[0], y[1], y[2]), sys.gravBodies(tt));
+        const g = gravAccel(v3(y[0], y[1], y[2]), sys.gravBodies(tt)), c = sys.frameAccel(refId, tt);
         out[0] = y[3]; out[1] = y[4]; out[2] = y[5];
-        out[3] = g.x + aT.x; out[4] = g.y + aT.y; out[5] = g.z + aT.z;
+        out[3] = g.x + c.x + aT.x; out[4] = g.y + c.y + aT.y; out[5] = g.z + c.z + aT.z;
       };
       const y0 = Float64Array.from([s.r.x, s.r.y, s.r.z, s.v.x, s.v.y, s.v.z]);
       let y: Float64Array;
