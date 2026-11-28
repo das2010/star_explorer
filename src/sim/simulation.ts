@@ -259,23 +259,31 @@ export class Simulation {
 
   // ── Bucle principal ──────────────────────────────────────────────────────────
   maxWarpIdx(): number {
-    const thrusting = this.pilot.throttle > 0 || len(this.pilot.trans) > 0.01 || len(this.pilot.rot) > 0.01;
+    // topes: ×10 para pilotar a mano con el RCS, acoplar y formar el campo de pliegue; ×1000 para el viaje normal
+    // (encendidos del motor principal, órbitas bajas y cercanías de una estación); sin tope en el crucero lejos de todo
+    const X10 = WARP_LEVELS.indexOf(10), X1000 = WARP_LEVELS.indexOf(1000);
+    const manual = len(this.pilot.trans) > 0.01 || len(this.pilot.rot) > 0.01;
     const burnSoon = this.ap.burn && this.ap.burn.active && this.t > this.ap.burn.tStart - 120;
-    if (this.warp.phase === 'forming') return 3;
-    if (thrusting || burnSoon || this.ap.trans !== 'off') return 3;
+    if (this.warp.phase === 'forming' || manual || this.ap.trans !== 'off') return X10;
     if (this.ship.systemId !== 'transito' && !this.ship.docked) {
-      const ns = nearestSurface(this.ship.r, this.u.sys(this.ship.systemId).gravBodies(this.t));
-      if (ns.alt < 2e6) return 5;
       const tgt = stationDef(this.targetId)?.systemId === this.ship.systemId ? len(sub(this.portPos(this.t, this.targetId!), this.ship.r)) : Infinity;
-      if (tgt < 50e3) return 3;
+      if (tgt < 2e3) {
+        // a menos de 2 km del puerto: ×10 si se acerca (maniobras de acople); alejándose, nada que chocar
+        const st = this.u.sys(this.ship.systemId).stateOf(this.targetId!, this.t);
+        if (dot(sub(this.ship.r, this.portPos(this.t, this.targetId!)), sub(this.ship.v, st.v)) <= 0) return X10;
+      }
+      if (tgt < 50e3) return X1000;
+      const ns = nearestSurface(this.ship.r, this.u.sys(this.ship.systemId).gravBodies(this.t));
+      if (ns.alt < 2e6) return X1000;
     }
+    if (this.pilot.throttle > 0 || burnSoon) return X1000;
     return WARP_LEVELS.length - 1;
   }
 
   setWarp(idx: number) {
     const mx = this.maxWarpIdx();
     this.warpIdx = Math.max(0, Math.min(idx, mx));
-    if (idx > mx) this.say('aviso', `Aceleración temporal limitada a ×${WARP_LEVELS[mx]} (empuje, formación o proximidad).`);
+    if (idx > mx) this.say('aviso', `Aceleración temporal limitada a ×${WARP_LEVELS[mx]} (pilotaje a mano, acople, formación del campo, encendido o cercanía).`);
   }
 
   advance(realDt: number) {
@@ -299,7 +307,9 @@ export class Simulation {
     // un encendido armado para dentro de mucho no frena la aceleración temporal: los subpasos se acortan al acercarse
     const burnNear = !!this.ap.burn?.active && this.t > this.ap.burn.tStart - 300;
     const active = this.pilot.throttle > 0 || len(this.pilot.trans) > 0.01 || burnNear || this.ap.trans !== 'off' || this.warp.phase === 'forming';
-    if (active || w <= 10) return Math.min(0.1 * Math.max(1, w / 2), 0.25);
+    // con el motor encendido a ×1000 el paso llega a 1 s: el corte es exacto igual (el acelerador se dosifica por el Δv
+    // que falta en el paso) y la actitud va sobre rieles por encima de ×100
+    if (active || w <= 10) return Math.min(0.1 * Math.max(1, w / 2), w > 100 ? 1 : 0.25);
     if (this.ap.burn?.active) return Math.max(0.25, Math.min(this.coastStep(w), this.ap.burn.tStart - 300 - this.t));
     return this.coastStep(w);
   }

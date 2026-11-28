@@ -240,7 +240,10 @@ src/
 
 **Coordenadas.** Galácticas en años luz (float64) para estrellas; por sistema, metros con origen en la estrella y ejes alineados con los galácticos (= orientación MT). El render es relativo a la cámara (se resta en float64 antes de pasar a float32) y comprime distancias lejanas conservando el tamaño angular.
 
-**Tiempo.** Segundos MT desde la época de la campaña (float64). Aceleración hasta ×100 000 con sub-pasos; el empuje limita a ×100; la simulación corta el paso en los eventos detectados por la nave.
+**Tiempo.** Segundos MT desde la época de la campaña (float64). Aceleración hasta ×100 000 con sub-pasos; la simulación corta el paso en los eventos detectados por la nave. Topes:
+* ×10 para pilotar a mano con el RCS, para el acople (traslación automática o a menos de 2 km del puerto del objetivo) y mientras se forma el campo de pliegue;
+* ×1000 para el viaje normal: encendidos del motor principal (subpasos de hasta 1 s; el corte sigue exacto porque el acelerador se dosifica por el Δv que falta), a menos de 2000 km de una superficie y a menos de 50 km de la estación objetivo;
+* sin tope en el crucero lejos de todo.
 
 ## 11. Verificación
 
