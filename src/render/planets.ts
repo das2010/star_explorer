@@ -860,40 +860,45 @@ let ultraOn = false;
 // diámetro aparente no sirve: se satura cuando el cuerpo llena la pantalla). Se carga si un texel pasa de 1,2 px y se
 // suelta por debajo de 0,7 (histéresis)
 const ULTRA_MAX = 2, ULTRA_IN = 1.2, ULTRA_OUT = 0.7;
-interface UltraSlot { tex: THREE.Texture | null; loading: boolean; used: number; revert: () => void }
+/** Un cuerpo con sus mapas máximos: varias texturas (color y, donde hay, elevación, pendientes, agua, luces, nubes). */
+interface UltraSlot { tex: THREE.Texture[]; used: number; revert: () => void }
 const ultraSlots = new Map<string, UltraSlot>();
 const bitmapLoader = new THREE.ImageBitmapLoader().setOptions({ imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
-function releaseUltra(file: string) {
-  const sl = ultraSlots.get(file);
+function releaseUltra(id: string) {
+  const sl = ultraSlots.get(id);
   if (!sl) return;
   sl.revert();
-  if (sl.tex) { (sl.tex.image as ImageBitmap | undefined)?.close?.(); sl.tex.dispose(); }
-  ultraSlots.delete(file);
+  for (const t of sl.tex) { (t.image as ImageBitmap | undefined)?.close?.(); t.dispose(); }
+  ultraSlots.delete(id);
 }
 export function setUltraMaps(on: boolean) {
   ultraOn = on;
-  if (!on) for (const f of [...ultraSlots.keys()]) releaseUltra(f);
+  if (!on) for (const id of [...ultraSlots.keys()]) releaseUltra(id);
 }
-function requestUltra(file: string, apply: (t: THREE.Texture) => void, revert: () => void) {
+/** Pide los mapas máximos de un cuerpo (uniforme → archivo); cada uno se aplica en cuanto llega. Sólo el color va en sRGB. */
+function requestUltra(id: string, files: Record<string, string>, apply: (u: string, t: THREE.Texture) => void, revert: () => void) {
   const now = performance.now();
-  const sl = ultraSlots.get(file);
+  const sl = ultraSlots.get(id);
   if (sl) { sl.used = now; return; }
-  // lugar: se suelta el usado hace más tiempo
+  // lugar: se suelta el cuerpo usado hace más tiempo
   while (ultraSlots.size >= ULTRA_MAX) {
     let old = '', ot = Infinity;
-    for (const [f, s] of ultraSlots) if (s.used < ot) { ot = s.used; old = f; }
+    for (const [f, x] of ultraSlots) if (x.used < ot) { ot = x.used; old = f; }
     releaseUltra(old);
   }
-  const slot: UltraSlot = { tex: null, loading: true, used: now, revert };
-  ultraSlots.set(file, slot);
-  bitmapLoader.load(`${import.meta.env?.BASE_URL ?? '/'}textures/${file}`, bmp => {
-    if (ultraSlots.get(file) !== slot) { bmp.close(); return; }   // ya no hace falta
-    const t = new THREE.Texture(bmp);
-    t.flipY = false; t.colorSpace = THREE.SRGBColorSpace; t.wrapS = THREE.RepeatWrapping; t.anisotropy = 16;
-    t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.needsUpdate = true;
-    slot.tex = t; slot.loading = false;
-    apply(t);
-  }, undefined, () => { slot.loading = false; });
+  const slot: UltraSlot = { tex: [], used: now, revert };
+  ultraSlots.set(id, slot);
+  for (const [u, file] of Object.entries(files)) {
+    bitmapLoader.load(`${import.meta.env?.BASE_URL ?? '/'}textures/${file}`, bmp => {
+      if (ultraSlots.get(id) !== slot) { bmp.close(); return; }   // ya no hace falta
+      const t = new THREE.Texture(bmp);
+      t.flipY = false; t.colorSpace = u === 'uDay' ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+      t.wrapS = THREE.RepeatWrapping; t.anisotropy = 16;
+      t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.needsUpdate = true;
+      slot.tex.push(t);
+      apply(u, t);
+    });
+  }
 }
 
 export function buildPlanet(b: BodyDef): PlanetVisual {
@@ -958,7 +963,11 @@ export function buildPlanet(b: BodyDef): PlanetVisual {
     mesh.add(rm);
   }
   const rotP = b.surface.rotationPeriod;
-  const normalDay = uniforms.uDay.value;
+  // los mapas normales, para volver a ellos al soltar los máximos
+  const ultraFiles = BODY_MAPS[b.id]?.ultra;
+  const normals: Record<string, THREE.Texture> = {};
+  for (const u of Object.keys(ultraFiles ?? {})) normals[u] = (uniforms as unknown as Record<string, { value: THREE.Texture }>)[u].value;
+  const normalTexel = uniforms.uTopoTexel.value.clone();
   const qInv = new THREE.Quaternion();
   let lodPx = -1, lodFlag = PERF.planetLod;
   return {
@@ -966,12 +975,20 @@ export function buildPlanet(b: BodyDef): PlanetVisual {
     setLod(diamPx: number, surfPx = 0) {
       // mapa máximo: cerca y con la opción encendida; al alejarse (con histéresis) vuelve el normal. surfPx: píxeles por
       // radián de superficie junto a la cámara (pxPorRad × R / altura); un texel del mapa normal abarca 2π/ancho radianes
-      if (bm?.ultra) {
-        const f = bm.ultra, have = ultraSlots.has(f);
-        const texelPx = surfPx * (2 * Math.PI) / ((normalDay.image as { width?: number } | null)?.width || 4096);
-        if (ultraOn && texelPx > ULTRA_IN) requestUltra(f, t => { uniforms.uDay.value = t; }, () => { uniforms.uDay.value = normalDay; });
-        else if (have && (!ultraOn || texelPx < ULTRA_OUT)) releaseUltra(f);
-        else if (have) ultraSlots.get(f)!.used = performance.now();
+      if (ultraFiles) {
+        const id = b.id, have = ultraSlots.has(id);
+        const texelPx = surfPx * (2 * Math.PI) / ((normals.uDay?.image as { width?: number } | null)?.width || 4096);
+        if (ultraOn && texelPx > ULTRA_IN) requestUltra(id, ultraFiles, (u, t) => {
+          (uniforms as Record<string, { value: unknown }>)[u].value = t;
+          if (u === 'uTopo') uniforms.uTopoTexel.value.set(1 / (t.image as ImageBitmap).width, 1 / (t.image as ImageBitmap).height);
+          if (u === 'uSlope') uniforms.uSlopeOn.value = 1;
+        }, () => {
+          for (const [u, v] of Object.entries(normals)) (uniforms as Record<string, { value: unknown }>)[u].value = v;
+          uniforms.uTopoTexel.value.copy(normalTexel);
+          if (topo) uniforms.uSlopeOn.value = PERF.moonNormalMap ? 1 : 0;
+        });
+        else if (have && (!ultraOn || texelPx < ULTRA_OUT)) releaseUltra(id);
+        else if (have) ultraSlots.get(id)!.used = performance.now();
       }
       if (PERF.planetLod === lodFlag && Math.abs(diamPx - lodPx) < Math.max(2, lodPx * 0.1)) return;   // sólo al cambiar de verdad
       lodPx = diamPx; lodFlag = PERF.planetLod;
@@ -979,7 +996,7 @@ export function buildPlanet(b: BodyDef): PlanetVisual {
     },
     update(sunDir, sunCol, t, fillDir, fillCol) {
       uniforms.uSun.value.copy(sunDir);
-      if (topo) uniforms.uSlopeOn.value = PERF.moonNormalMap ? 1 : 0;
+      if (topo && !ultraSlots.has(b.id)) uniforms.uSlopeOn.value = PERF.moonNormalMap ? 1 : 0;
       uniforms.uSunCol.value.copy(sunCol);
       // el sol en el marco del cuerpo (sombras de los anillos); la orientación ya está puesta en este cuadro
       uniforms.uSunObj.value.copy(sunDir).applyQuaternion(qInv.copy(mesh.quaternion).invert());

@@ -569,11 +569,23 @@ Usan la misma proyección que la Tierra; el meridiano 0, en el centro del mapa, 
 
 Cómo se prepararon: todos se llevaron a la misma convención (equirectangular, longitud este, 0° al centro, norte arriba); los que venían centrados en 180° se recentraron. La convención de cada original se comprobó con rasgos conocidos: Olympus Mons a 226° E y Hellas a 70° E; Pele a 105° E y 19° S en Ío; Herschel a 248° E en Mimas; Cassini Regio a 90° O en Jápeto; el hemisferio trasero oscuro de Europa y de Dione; Galileo Regio en Ganimedes y Valhalla en Calisto. Los huecos sin datos se rellenan con el tono de su latitud. Quedan en 4096 × 2048 los cuerpos grandes y en 2048 × 1024 las lunas chicas (1440 × 720 las de Urano): ≈ 22,5 MB en total. El factor de reflectancia hace que la media de la textura dé el albedo geométrico del cuerpo (como la Luna), hasta 2,5; Ío se bajó a 1,5 porque con el de su albedo el azufre amarillo y naranja se lavaba a crema.
 
-**Mapas máximos** (Ajustes → Gráficos → «Mapas de planetas: Máximos», incluido en el nivel Ultra; `public/textures/ultra/`, ≈ 194 MB, generados por `scripts/planet-maps/procesar_ultra.py` con el mismo tratamiento):
-* Son la resolución nativa de cada original, hasta 16384 × 8192, el máximo de una textura WebGL en las placas actuales: Mercurio y Europa a 16384; Encélado a 15960; Calisto a 15138; Dione, Tetis, Rea, Jápeto, Ganimedes, Ío y Marte entre 10800 y 14134; Mimas a 6356. Los demás no tienen original más grande que su mapa normal.
+**Mapas máximos** (Ajustes → Gráficos → «Mapas de planetas: Máximos», incluido en el nivel Ultra; `public/textures/ultra/`, ≈ 299 MB, generados por `scripts/planet-maps/procesar_ultra.py` y `procesar_ultra_relieve.py`):
+* Son la resolución nativa de cada original, hasta 16384 × 8192, el máximo de una textura WebGL en las placas actuales:
+  * Mercurio, Europa, la Tierra, la Luna y Marte a 16384; Encélado a 15960; Calisto a 15138; Tritón a 14138; Dione, Tetis, Rea, Jápeto, Ganimedes e Ío entre 11444 y 14134; Mimas a 6356.
+  * Júpiter, Saturno, Urano, Neptuno y las lunas de Urano no tienen original más grande que su mapa normal.
+* Cada cuerpo cambia un juego de texturas:
+  * **Tierra:** color Blue Marble Next Generation de julio (21600 → 16384; menos nieve y más vegetación en el hemisferio con más tierra), elevación GEBCO (0–6400 m, llevada a la codificación del juego), agua y luces nocturnas Black Marble 2016 (13500, el máximo en un solo archivo). La máscara de agua se arma con la batimetría (que marca la tierra con 255 pero también los mares someros), la elevación (nula en el mar y en la costa de menos de ≈ 12 m) y el color (el mar es azul oscuro). Las nubes no: el archivo de la NASA con los mapas de nubes más grandes ya no está en línea.
+  * **Luna:** relieve con las pendientes de LOLA a 64 px/° (PDS, 23040 → 16384). El color no pudo bajarse a 16384 del CGI Moon Kit, porque su servidor rechaza las descargas automáticas. Se armó con «pan-sharpening»: el color real del mapa normal de 4096 por el detalle del mosaico LROC WAC del USGS (copia reducida de 27291 px, la misma convención de longitudes). El WAC es el mosaico morfológico, de iluminación rasante: su detalle entra atenuado (exponente 0,6) para no duplicar la luz que el juego calcula con las pendientes. Copérnico se ve con sus terrazas, picos centrales y rayos.
+  * **Marte:** color Viking a 925 m (23059 → 16384) y pendientes de MOLA a 32 px/° (11520).
+  * **Tritón:** con su cobertura en el canal alfa, en WebP (que admite transparencia; un PNG de ese tamaño pasaría de 100 MB).
+* Las pendientes se calculan fuera del juego con la elevación en coma flotante y se guardan como mapa (este, norte): así el modo máximo no muestra los escalones de una elevación de 256 niveles.
 * Una de 16384 × 8192 ocupa ≈ 0,7 GB de video con sus mipmaps: todas juntas pasarían de 8 GB. Por eso se carga sólo la del cuerpo cercano y a lo sumo dos a la vez; al alejarse vuelve el mapa normal y se libera la memoria.
 * El criterio es cuántos píxeles de pantalla abarca un texel del mapa normal en la superficie más cercana a la cámara, pxPorRad × R / altura × 2π / ancho. Se carga por encima de 1,2 px y se suelta por debajo de 0,7. El diámetro aparente no sirve: se satura cuando el cuerpo llena la pantalla.
-* La imagen se decodifica fuera del hilo principal (`ImageBitmapLoader`, ya volteada como espera el sombreador). Probado en una Intel Iris Xe: el mapa de 16384 × 8192 de Mercurio cargó en 4,6 s a 150 km de altitud y se liberó al subir a 20 000 km.
+* La imagen se decodifica fuera del hilo principal (`ImageBitmapLoader`, ya volteada como espera el sombreador). Probado en una Intel Iris Xe:
+  * Mercurio (16384 × 8192) cargó en 4,6 s a 150 km de altitud y se liberó al subir a 20 000 km;
+  * la Tierra con sus cuatro mapas, en 12,6 s a 300 km;
+  * la Luna, en 8,2 s a 60 km;
+  * Marte, en 3,5 s a 150 km.
 
 Para que los mapas caigan bien, el render orienta cada cuerpo con su eje real:
 * los planetas del Sol, con los polos de rotación de la IAU (Venus y Urano, que giran al revés, alrededor del polo opuesto);
