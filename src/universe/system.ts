@@ -1,12 +1,14 @@
 // VERDAD: un sistema estelar con cuerpos sobre órbitas keplerianas fijas.
 // Marco del sistema: metros, origen en la estrella, ejes paralelos a los galácticos (orientación MT).
 import type { Vec3 } from '../core/vec3.ts';
-import { add, sub, len, v3, dot } from '../core/vec3.ts';
+import { add, sub, scale, len, v3, dot } from '../core/vec3.ts';
 import type { Quat } from '../core/quat.ts';
 import { qRotate } from '../core/quat.ts';
 import type { Elements, State } from '../physics/kepler.ts';
 import { stateAt } from '../physics/kepler.ts';
 import { G, LY, G_GALACTIC } from '../core/units.ts';
+import { lagrangeRatio } from './lagrange.ts';
+import type { LPoint } from './lagrange.ts';
 
 export type BodyKind = 'star' | 'planet' | 'moon' | 'station' | 'probe';
 export type Provenance = 'catalogo' | 'generado' | 'escenario';
@@ -56,6 +58,9 @@ export interface BodyDef {
   /** Aspecto para el render: clase visual (p. ej. 'earth', 'lava', 'coldgiant'), temperatura de equilibrio (K) y semilla
    *  propia del cuerpo. Sin él, el render usa el aspecto del escenario o uno genérico por composición. */
   look?: { type: string; teq?: number; seed: number };
+  /** En un punto de Lagrange colineal de un par primario–secundario (los depósitos): la posición sale de la de los dos
+   *  cuerpos, no de elementos keplerianos (mantiene la posición con sus propulsores). */
+  lagrange?: { primary: string; secondary: string; point: LPoint };
 }
 
 export interface SystemDef {
@@ -83,7 +88,12 @@ export class StarSystem {
   constructor(def: SystemDef) {
     this.def = def;
     for (const b of def.bodies) this.byId.set(b.id, b);
-    const visit = (b: BodyDef) => { if (!this.order.includes(b)) { if (b.parent) visit(this.byId.get(b.parent)!); this.order.push(b); } };
+    const visit = (b: BodyDef) => {
+      if (this.order.includes(b)) return;
+      if (b.parent) visit(this.byId.get(b.parent)!);
+      if (b.lagrange) { visit(this.byId.get(b.lagrange.primary)!); visit(this.byId.get(b.lagrange.secondary)!); }
+      this.order.push(b);
+    };
     def.bodies.forEach(visit);
     this.gravList = this.order.filter(b => b.mass > 1e18);
   }
@@ -95,6 +105,11 @@ export class StarSystem {
     if (t === this.cacheT) return this.cache;
     const m = new Map<string, State>();
     for (const b of this.order) {
+      if (b.lagrange) {
+        const L = b.lagrange, p = m.get(L.primary)!, s = m.get(L.secondary)!, k = this.lRatio(b);
+        m.set(b.id, { r: add(p.r, scale(sub(s.r, p.r), k)), v: add(p.v, scale(sub(s.v, p.v), k)) });
+        continue;
+      }
       if (!b.elements || !b.parent) { m.set(b.id, { r: v3(), v: v3() }); continue; }
       const rel = stateAt(b.elements, t);
       const r = qRotate(this.def.plane, rel.r), v = qRotate(this.def.plane, rel.v);
@@ -103,6 +118,18 @@ export class StarSystem {
     }
     this.cacheT = t; this.cache = m;
     return m;
+  }
+
+  private lRatios = new Map<string, number>();
+  /** Fracción de la distancia primario–secundario a la que está un cuerpo en un punto de Lagrange (constante). */
+  lRatio(b: BodyDef): number {
+    let k = this.lRatios.get(b.id);
+    if (k === undefined) {
+      const L = b.lagrange!, p = this.byId.get(L.primary)!, s = this.byId.get(L.secondary)!;
+      k = lagrangeRatio(G * p.mass, G * s.mass, L.point, s.elements?.mu ?? G * (p.mass + s.mass));
+      this.lRatios.set(b.id, k);
+    }
+    return k;
   }
 
   stateOf(id: string, t: number): State { return this.states(t).get(id)!; }

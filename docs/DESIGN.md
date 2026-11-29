@@ -801,6 +801,243 @@ En este equipo el tiempo de GPU es ruidoso (la comparte el resto de la aplicaci�
 
 **Elegir el objetivo.** Tab recorre los contactos del sistema del más cercano al más lejano; un clic sobre un contacto en el cielo lo elige, en la cabina o en la vista exterior (el contacto más cercano al puntero, a menos de 30 px). La consola NAV tiene la lista con tipo, estado y distancia. En modo normal el HUD muestra todos los contactos como rombos tenues con su nombre; el modo técnico agrega incertidumbre y antigüedad.
 
+**Usabilidad de la navegación (diez olas, consola NAV y HUD).**
+
+* **Orden por sistema:** además de «por distancia», cada luna o estación aparece debajo del cuerpo que orbita, con sangría y de adentro hacia afuera. Responde «¿qué lunas tiene Júpiter?».
+* **Filtros por tipo:** Todos, Planetas, Lunas, Estaciones u Otros, con cuántos hay de cada uno. Se combinan con el buscador, y el filtro y el orden se recuerdan entre sesiones.
+* **Distancia útil en la lista:** el cuerpo que se orbita muestra la altitud («alt. 4.023 km») en lugar de la distancia a su centro; una estación acoplada dice «acoplada».
+* **Ir con dos clics:** dos clics seguidos en una fila eligen el objetivo y ponen en marcha «Ir al objetivo». La fila se reescribe con el primer clic, así que no se usa el doble clic del navegador sino dos clics en la misma fila en menos de 0,45 s. En el buscador, Mayús+Enter elige el primero y va.
+* **Ficha del objetivo** (`nav/tripEstimate.ts`):
+  * qué es y qué orbita, su radio, la distancia (también sobre la superficie y en tiempo de luz), la velocidad relativa, si se acerca o se aleja, y la incertidumbre;
+  * una **estimación de viaje**: transferencia de Hohmann alrededor del ancestro común de la nave y del objetivo, con el escape del cuerpo de partida desde la órbita actual (efecto Oberth) y la captura en órbita baja del de llegada, o igualar velocidad si es una estación;
+  * la **próxima ventana**, según la fase que tiene que adelantarse el objetivo durante la transferencia;
+  * el **Δv disponible** (90 % del LH₂ con la masa actual), en rojo si no alcanza.
+
+  Supone órbitas circulares y coplanares; el piloto IA calcula la trayectoria real. Desde una órbita terrestre de 4.000 km da, para la Luna, 3,2 km/s y 5 d 8 h con la ventana en 1 h 11 min, y el piloto IA programó después un encendido de 2.456 m/s en 1 h 17 min (la ficha estimaba 2,45 km/s). Para Marte da 5,2 km/s y 254 días, más de lo que hay a bordo, y el piloto IA también rechaza el viaje.
+* **Progreso del piloto IA:** las fases de la orden como etiquetas (hechas ✓, en curso resaltada, por venir), una barra con la fracción del camino recorrido desde que empezó y la distancia, el ETA y hasta qué hito.
+* **Mapa con clic y encuadre:**
+  * un clic sobre un cuerpo del mapa lo elige como objetivo;
+  * el centro alterna entre la referencia, la nave y el objetivo;
+  * «Encuadrar nave y objetivo» pone a los dos en pantalla con la escala justa.
+* **Mapa legible:**
+  * los rótulos se ponen por prioridad (objetivo, referencia, estrella, planetas, estaciones, lunas) y se omiten los que se encimarían;
+  * el objetivo lleva un anillo y una línea punteada desde la nave con la distancia, y si queda fuera del mapa una flecha en el borde con su nombre;
+  * la trayectoria prevista se dibuja relativa al cuerpo de referencia, y se omiten los «máximos acercamientos» que no dicen nada (el periastro de una órbita casi circular, el paso lejos de un planeta).
+* **Planificador de maniobras:** pasos de ±10 y ±100 m/s junto a cada componente de Δv, y el Δv total frente al disponible, con una barra que se pone roja si no alcanza el LH₂.
+* **HUD con el objetivo fuera de campo:** junto al rombo del borde, una flecha hacia dónde girar, el nombre, el ángulo con la proa y la distancia («↖ Luna · 167° · 401.890 km»).
+
+**Salto de tiempo hasta la ventana** (`Simulation.timeSkip`, `sim/timeskip.ts`). Con las órbitas reales, la ventana de lanzamiento puede quedar lejos. Desde Selene, la ruta a Marte por el perigeo terrestre sale dentro de 1,7 años y la de Venus dentro de 2,3. A ×100 000 eso son 9 minutos reales, y la simulación completa no puede ir mucho más rápido: cuesta 0,22 ms por paso de 300 s y, con toda la CPU, avanza ≈ 4·10⁵ s por segundo. Por eso la espera se salta:
+
+* **Esperar en la estación.** «Ir al objetivo» hacia un planeta o una luna estando acoplada (con el desacople automático) calcula la ventana sin desacoplar: la órbita de la estación es la de la nave. Si la ventana está lejos, el piloto IA la espera acoplado y desacopla 2 días antes (`DOCK_LEAD`); si no, desacopla enseguida, como antes. Es lo coherente con el soporte vital: la nave lleva suministros para 140 días, y acoplada la estación los repone y la tripulación vive en sus módulos blindados (la cuarta parte de la dosis, como en el refugio de tormentas).
+* **Qué se salta** (`skipTarget`):
+  * el final de la espera de la ventana (acoplada, hasta el desacople);
+  * en el **crucero** de una transferencia, hasta la próxima corrección de trayectoria o, después de la última, hasta 3 días antes de la llegada (`cruiseUntil` del orbitador);
+  * una hora antes de un encendido programado para dentro de mucho.
+
+  Cada salto se ofrece en la consola NAV («⏩ Saltar 1,69 años») y con Mayús + . cuando la espera supera 6 h. Sin piloto IA, la ficha del objetivo ofrece saltar hasta poco antes de la ventana de Hohmann (hasta 30 días antes, porque la ventana real se abre antes o después según las órbitas).
+* **Cómo se salta** (aproximación declarada):
+  1. El salto va por tramos de hasta 30 días, para que en un crucero los consumos sigan la distancia al Sol. En cada tramo se simulan enteras 6 h (o la décima parte del tramo) y se miden los consumos que se acumulan: ebullición del LH₂, hidracina, suministros, dosis y reloj propio.
+  2. El resto del tramo avanza la trayectoria y los consumos de la muestra se extrapolan:
+     * acoplada, la nave sigue a la estación;
+     * alrededor de un planeta o una luna, la órbita cerrada va sobre rieles keplerianos, sin las mareas de los demás cuerpos (integrarla años con pasos de minutos costaría segundos);
+     * alrededor de la estrella, en el crucero entre planetas, la trayectoria se integra con toda la gravedad, igual que en la simulación pero con pasos de hasta un día. Sobre rieles se perdía el tirón del planeta recién dejado, que más allá de su esfera todavía suma ≈ μ/(v·r): la primera corrección hacia Marte pasaba de 54 a 144 m/s.
+
+     Si la trayectoria entra en la esfera de otro cuerpo (o sale de la propia), el salto se corta poco antes y lo avisa, para que eso se simule entero.
+  3. Temperaturas y energía quedan en el equilibrio de la muestra.
+  4. Al final, una fijación de posición, como la que haría la tripulación durante la espera.
+
+  El salto de 1,7 años tarda ≈ 0,1 s. La misión completa de Selene a Marte (1.020 días: espera, salida por el perigeo terrestre, crucero de 395 días con tres correcciones y captura) sale en ≈ 8 s con 7 u 8 saltos. Las correcciones son las mismas que sin saltar el crucero: 53,7 m/s en ambos casos y 68,0 contra 67,1 m/s.
+* **Cuándo no se puede:** pliegue activo, pilotaje manual o RCS, un encendido antes del final, acople en curso, una observación, el remolcador o el dron afuera, o una órbita abierta, que roza la superficie o llega al borde de la esfera de influencia. Si los suministros de a bordo no alcanzan (esperando en órbita, no acoplada), el salto se hace igual y lo avisa: hoy los suministros no tienen otras consecuencias en el juego. También avisa si la dosis supera el límite de misión. Desde Selene, la espera a Marte suma 184 mSv y la de Venus 250.
+* **Verificado** (`tests/timeskip.test.ts`):
+  * de Selene a Marte y a Venus, el piloto IA espera acoplado, el salto llega al desacople, la estación mantuvo los suministros, el LH₂ no cambia y en los días siguientes el piloto IA desacopla y arma la salida de la Luna hacia el perigeo terrestre;
+  * la misión completa de Selene a Marte, saltando todo lo que se ofrece, termina en órbita de Marte y la primera corrección no pasa de 80 m/s.
+
+**Qué viajes puede hacer la Golondrina dentro de un sistema** (matriz de 185 pares entre planetas y lunas del Sistema Solar, desde la órbita estándar de cada uno). El piloto IA calcula cada viaje con la física del juego y lo acepta sólo si alcanza. Los límites son de la nave, no del planificador:
+
+* **Δv: 4,1 km/s** (30 t de LH₂, con 10 % de reserva). Alcanza para la Luna desde la Tierra, para la ruta de la Luna a Marte por el perigeo terrestre, de Marte a la Tierra, entre lunas vecinas de Júpiter, Saturno y Urano, y de una luna a su planeta. No alcanza para Mercurio (12 a 28 km/s), para ir de planetas interiores a exteriores o al revés (7 a 19 km/s), ni para ir de la órbita estándar de un gigante a sus lunas: desde 3 radios de Júpiter, Ganimedes pide 12 km/s.
+* **El pliegue no reemplaza al motor dentro de un sistema:** une puntos del mismo nivel de potencial, y desde la órbita de un planeta ese nivel casi nunca pasa cerca de otro. Funciona entre algunos gigantes (de Urano o Neptuno a Saturno). Ida y vuelta por otra estrella, se vuelve al mismo nivel. El consejo anterior del piloto IA, «saltar desde otro sistema eligiendo Salir cerca de ese planeta», era falso y se quitó.
+* **Ebullición del LH₂ cerca del Sol** (`tankBoilRate`). El tanque recibe 350 W más 1,6 W por cada W/m² de luz solar, y el criocooler extrae 3,2 kW. A la distancia de la Tierra no hierve nada; en Venus, ≈ 250 kg/día al sol (≈ 80 kg/día en su órbita, con la sombra del planeta). Antes, el piloto IA no lo contaba: de Selene a Venus perdía 13,6 t en el crucero y llegaba sin LH₂ para frenar, repitiendo «Sin LH₂». Ahora:
+  * la ventana se elige con el balance de LH₂ completo (`fuelPlan`): lo que hierve esperando, el encendido de salida, lo que hierve en el crucero (la luz crece con 1/r²) y la captura;
+  * si no alcanza, lo dice con números. De la Luna a Venus: «hierven ≈ 15 t en el crucero de 166 días». En órbita de Venus: «a la ventana, en 2,4 años, quedarían 0 t»;
+  * sin LH₂, se desconecta y lo dice una vez;
+  * al llegar a una órbita donde el LH₂ hierve, avisa cuánto queda y por cuánto tiempo.
+* **Captura elíptica con periastro bajo.** Si la circular (o la elíptica a la altura estándar) no alcanza, el frenado se hace en un periastro de 1,1 radios + 300 km, donde rinde más (efecto Oberth), con el apoastro lejos. Venus → Tierra bajó de 4,2 a 3,2 km/s de Δv, aunque la ebullición en Venus lo impide igual. Ío → Ganimedes bajó de 4,5 a 4,2 km/s.
+* **El rechazo se ve.** Antes «Ir al objetivo» parecía no responder: el motivo quedaba sólo en la bitácora. Ahora la consola NAV muestra «EL PILOTO IA NO PUEDE» con el motivo (90 s, mientras el objetivo sea el mismo) y el HUD lo muestra 15 s. La ficha del objetivo anticipa el veredicto: «alcanza», «al límite», o «no alcanza» con lo que falta o con el LH₂ que herviría. Usa la transferencia ideal con un 15 % de margen, porque la ventana real suele costar más.
+* **Verificado:** `tests/boiloff.test.ts` (ebullición a 1 UA y en Venus, rechazo de Selene → Venus por el crucero y de Venus → Tierra por la espera).
+
+**Más rutas: sombra del tanque, aerofrenado y asistencias gravitatorias** (las tres se pueden apagar en Ajustes → Juego, y vienen encendidas).
+
+* **Sombra del tanque** (`tankSunExposure`, actitud `sombra`, tecla U, tecla SOMBRA LH₂ del tablero y botón en Sistemas).
+  * **Modelo.** La luz que absorbe el tanque depende de la actitud: es el área proyectada del cilindro (3,1 m de radio, 12,7 m de largo), con el domo de punta parcialmente tapado por el módulo habitable (proa al Sol) o por el escudo del reactor (popa al Sol). De costado entra el 100 % (el modelo anterior); con la popa al Sol, ≈ 22 %; a 10° de error, ≈ 39 %. La telemetría muestra la exposición y los kg/día que hierven, y cuántos herviría con la sombra.
+  * **Piloto IA.** En las esperas y los cruceros (y al terminar un encendido) pone la popa al Sol, y planifica la ebullición con esa exposición (≈ 25 %, con el error de apuntado del asistente). Acoplada no puede elegir la actitud: planifica como de costado. Si al llegar a una órbita el LH₂ herviría de costado, deja la nave en sombra y lo avisa.
+  * **Resultado.** En Venus el criocooler da abasto (1,25 kW contra 3,2 kW): Selene → Venus llega a la órbita de Venus con 7 t de LH₂, y Venus → Tierra también llega. Antes, las dos se rechazaban por ebullición. En Mercurio, en el perihelio, sigue hirviendo.
+  * **Dos errores encontrados al probarlo.** Durante un salto de tiempo el asistente usaba la dirección al Sol de antes del salto (semanas atrás, decenas de grados corrida), y el tanque quedaba de costado. Además, el salto extrapolaba como ebullición el LH₂ de un encendido que cayera en la muestra simulada (una maniobra del aerofrenado vaciaba el tanque). Ahora la dirección al Sol se recalcula en cada paso y del LH₂ sólo se extrapola la ebullición.
+* **Aerofrenado** (`universe/atmosphere.ts`, `sim/aerobrake.ts`).
+  * **Atmósferas.** La alta atmósfera es exponencial a partir de una altitud de referencia, con valores medios de la franja donde se aerofrena (VIRA, MSIS, Mars-GRAM; Titán según Cassini): Venus, Tierra, Marte, los cuatro gigantes (desde 1 bar) y Titán. Las del escenario salen de la presión y la altura de escala (ρ = p/(g·H)). El techo es la altitud con ρ = 10⁻¹¹ kg/m³ (≈ 170 km en la Tierra, Venus y Marte).
+  * **Simulación.** La simulación integra el arrastre respecto del centro del cuerpo, con Cd·A = 330 m², las alas de radiadores de frente. El calor es q = ½ρv³: desde 0,5 W/cm² hay alarma, desde 1 W/cm² se dañan los radiadores, y a 10 W/cm² o 3 kPa la nave se desintegra. No tiene escudo térmico, así que una aerocaptura de una sola pasada (cientos de W/cm²) le está vedada.
+  * **Plan** (`aeroPlan`). La captura deja una órbita alargada por encima de la atmósfera. Se elige el apoastro más alto que se aerofrena en ≤ 120 días hasta una órbita circular baja (10 % del radio o 200 km, y 100 km sobre el techo). Cada pasada quita Δv = ρp·vp·√(2π·rp·H·(1+e)/e)/(2β), y el piloto IA lo usa sólo si ahorra ≥ 100 m/s frente a la captura circular de siempre. No se usa si la nave ya está en órbita del objetivo, ni en planetas con anillos.
+  * **Campaña.**
+    * En el apoastro baja el periastro al corredor de 0,25 W/cm² por pasada (≈ 100 km en Marte).
+    * Lo vuelve a ajustar en el apoastro cuando las pasadas pierden efecto, o lo sube de inmediato si el calor previsto es peligroso.
+    * Al llegar el apoastro a la meta, sube el periastro fuera de la atmósfera: la órbita queda circular.
+    * Decide con navegación relativa al planeta (`relFix`, altimetría radar y Doppler, ±150 m). El rastreador estelar da la posición absoluta a 1 µrad de la distancia al Sol (≈ 230 km en Marte), y eso no sirve para un corredor de pocos km.
+  * **Salto de tiempo.** Las pasadas van sobre rieles: entre periastros, Kepler, y en cada uno el Δv del modelo. El salto se corta un poco antes del final, porque una órbita casi circular dentro de la atmósfera cae en pocas vueltas. La alarma del altímetro se calla durante las pasadas.
+  * **Resultado.** En Marte, de Selene: captura a 359 × 4.593 km y ≈ 600 pasadas en ≈ 63 días, hasta una órbita circular de ≈ 400 km. Ahorra ≈ 360 m/s frente a frenar con el motor hasta la órbita estándar. En Titán, ≈ 200 m/s en 15 días. En la Tierra y Venus no conviene: con 50 t (β ≈ 150 kg/m², contra ≈ 30 de MRO) serían años de pasadas. En los gigantes tampoco hay plan.
+  * **Otro error encontrado.** El entorno (sombra, infrarrojo del planeta) se calculaba con la nave ya movida y los cuerpos en la hora anterior. Con pasos de 300 s, a 100 km de Marte la nave quedaba «dentro» del planeta, el infrarrojo se disparaba y la cabina pasaba de 370 K. Ahora todo se calcula a la misma hora.
+* **Asistencias gravitatorias** (`sim/flyby.ts`).
+  * **Planificación.** Si el viaje directo no alcanza (de planeta a planeta, de luna a luna, o de una luna a otro planeta por el perigeo), el piloto IA busca una ruta con un sobrevuelo: de otro hijo del mismo padre, o del propio cuerpo de salida tras una o dos vueltas (vuelta resonante, la ruta de Juno). Usa la formulación MGA-1DSM de los problemas de referencia de la ESA:
+    * el exceso de salida es libre;
+    * una maniobra en el espacio profundo lleva la nave por un arco de Lambert hasta el cuerpo del sobrevuelo;
+    * el sobrevuelo puede ser propulsado (encendido en el periastro por la diferencia de módulo de v∞), con el periastro ≥ 1,1 radios + 300 km y por encima de la atmósfera y de los anillos.
+  * **Búsqueda.** Evolución diferencial determinista con siete variables, sembrada con una grilla de sobrevuelos sin maniobra y con efemérides tabuladas e interpoladas. Cuenta la ebullición. Tarda ≈ 1 s entre lunas y ≈ 3 s entre planetas, una vez por plan. Para que fuera viable, el arco de Lambert pasó de muestrear 600 puntos a bisecar directo (mismo resultado, de 120 µs a 13 µs por arco), y eso también acelera las ventanas de siempre.
+  * **Ejecución.**
+    * La salida apunta al punto de la maniobra. Si la hora de salida se corre para alinear el perigeo con la Luna, el exceso se recalcula.
+    * Una corrección temprana lleva la nave a ese punto. Ahí, la maniobra se replanifica desde el estado real (`replanFlyby`: se vuelven a elegir la hora del sobrevuelo y la de llegada).
+    * Las correcciones apuntan al parámetro de impacto que gira la velocidad hacia el destino. Dentro de la esfera del cuerpo, si el periastro quedó corrido se corrige, y se hace el encendido del periastro.
+    * Después del sobrevuelo, la primera corrección elige la hora de llegada más barata.
+    * La consola muestra la fase «Asistencia» en su lugar del camino.
+  * **Resultado.** Selene → Júpiter era imposible (por el perigeo terrestre pedía 4,6 km/s contra 4,1). Ahora sale con una vuelta resonante por la Tierra: 1,3 km/s de salida, 0,62 de maniobra a los 359 días, sobrevuelo a 1.081 km y captura de 0,7. Total ≈ 3,2 km/s más la salida de la Luna, y llega a la órbita de Júpiter con 2,8 t de LH₂ en ≈ 4,9 años. Entre lunas ahorra 0,1 a 0,9 km/s (Europa → Calisto por Ganimedes: 2,6 contra 3,4 km/s). Desde la órbita estándar de un planeta, un solo sobrevuelo casi nunca alcanza: la salida desde una órbita circular alta no aprovecha el efecto Oberth. Mercurio sigue fuera de alcance.
+  * **Ficha.** Sigue siendo la estimación directa (Hohmann). Cuando dice «no alcanza», aclara que el piloto IA prueba además el perigeo bajo y las asistencias.
+* **Verificado:** `tests/boiloff.test.ts` (exposición, Venus con y sin sombra), `tests/aerobrake.test.ts` (atmósferas, plan, una pasada simulada contra el modelo, desintegración a 40 km, misión entera a Marte con aerofrenado) y `tests/flyby.test.ts` (costo del sobrevuelo, Europa → Calisto por Ganimedes hasta la órbita, plan Selene → Júpiter con vuelta resonante; la misión entera se verificó aparte).
+
+**La Albatros y los depósitos: hasta Neptuno y de vuelta.**
+
+* **Dos naves** (`ship/config.ts`). La nave se elige al empezar. `selectShip` copia su especificación en `SHIP` y `MAIN_VE`, que lee todo el código; el modelo de nave se guarda con la partida.
+  * **Golondrina (ECV-7):** exploración entre estrellas con pliegue. Soporte vital de 900 días (antes 140).
+  * **Albatros (ECL-2):** larga distancia en el Sistema Solar, sin pliegue.
+* **Cómo se dimensionó la Albatros** (con las efemérides reales y el piloto IA del juego).
+  * **Costo ideal de un tramo**, con Lambert sobre las efemérides, la mejor salida en dos años. Se sale en el perigeo (937 km) de una órbita con el apoastro en el depósito de la Tierra (339.000 km). Se captura en una órbita de periastro bajo, con el apoastro en el depósito de Neptuno (340.000 km):
+
+    | Vuelo | Salida | Captura | Total |
+    |---|---|---|---|
+    | 8 años | 7,5 km/s | 5,6 km/s | 13,1 km/s |
+    | 9 años | 7,0 km/s | 4,5 km/s | 11,5 km/s |
+    | 10 años | 6,6 km/s | 3,7 km/s | 10,3 km/s |
+    | 12 años | 6,2 km/s | 2,7 km/s | 8,8 km/s |
+    | 30 años (Hohmann) | 5,4 km/s | 1,2 km/s | 6,6 km/s |
+
+    La vuelta cuesta lo mismo con los papeles cambiados.
+  * **Lo que no entra en la cuenta ideal:**
+    * bajar el periastro desde el depósito;
+    * girar el plano: Neptuno–Tritón tiene una inclinación enorme;
+    * las pérdidas de un encendido de ≈ 25 min;
+    * las correcciones;
+    * el encuentro final con el depósito.
+  * **En la práctica:**
+    * **Ida:** bajar el periastro costó 0,6 a 0,7 km/s y la salida 7,3 a 7,8 km/s, para un vuelo de 9 a 10 años. La captura en Neptuno costó 3,8 a 3,9 km/s y el encuentro de 0,3 a 1,4 km/s, según dónde quede Tritón.
+    * **Vuelta:** bajar el periastro desde el depósito de Neptuno, girando el plano, costó 3,4 km/s, y la salida 4,2 km/s. Las correcciones sumaron 0,2 km/s, la captura en la Tierra 6,6 km/s y el encuentro 0,07 km/s.
+    * Cada tramo pide entre 12 y 15 km/s.
+  * **Especificación resultante:**
+    * ocho motores nucleares térmicos avanzados de 300 kN, con Isp 950 s; la salida en el perigeo dura ≈ 20 min y no se pierde el efecto Oberth;
+    * núcleo de 106 t en seco, con 160 t de LH₂ en el tanque central;
+    * doce tanques desmontables de 40 t (4,8 t de estructura cada uno), que el motor vacía de afuera para adentro y suelta al vaciarse;
+    * ≈ 810 t cargada y ≈ 17 km/s por recarga (Δv por etapas, `fsDv`/`fsBurn`), con el 4 % del tanque central de reserva (la Golondrina guarda el 10 %);
+    * cuatro tripulantes con soporte vital para 10 años.
+* **Realismo de la Albatros: diez revisiones.** La nave se revisó pieza por pieza contra la física, en el modelo exterior y en la simulación:
+  1. **Volúmenes.** Con LH₂ a 20 K (70,8 kg/m³) y un 3 % de vacío, 40 t piden ≈ 586 m³: cada desmontable pasa a 4,8 m de diámetro × 34 m (con 4,2 m entraban 32 t). El tanque central pasa a 9,5 m de diámetro (≈ 2.320 m³ para 160 t). La cuna crece hasta 25 m de diámetro.
+  2. **Aislamiento y criorrefrigeradores.**
+     * Los desmontables llevan aislamiento multicapa con tela beta blanca por fuera: la espuma de las etapas de lanzamiento no sirve para diez años en el vacío.
+     * Los criorrefrigeradores (Brayton inverso, cuatro unidades en el adaptador de proa con caños de enfriamiento a lo largo del tanque central) extraen 3,5 kW a 20 K con 175 kW eléctricos (COP 0,02, ≈ 28 % de Carnot). Antes eran 9 kW con 60 kW, por encima del límite de Carnot.
+     * Ahora regulan su potencia según el calor que tienen que extraer, con un piso del 15 %: a la distancia de Neptuno piden ≈ 45 kW.
+     * El reactor arranca dando el 30 % de su potencia eléctrica (360 kW).
+     * Los radiadores de cabina suben a ≈ 760 m² de planta: dos alas fijas de 9 × 40 m arriba y abajo del módulo de servicio, más los paneles adosados al habitáculo. Cerca de la Tierra, con su luz y su infrarrojo, la cabina queda a ≈ 19 °C; con los valores de antes llegaba a 28 °C, y sólo agrandando los criorrefrigeradores, a 43 °C.
+     * La Golondrina conserva sus números (su criorrefrigerador también supera a Carnot; queda anotado).
+  3. **Escudo de sombra.** Cada línea que sale del borde de un reactor rozando el escudo marca la sombra: con 6,2 m de radio cubre la cuna entera (los tanques llegan a 12,3 m del eje a 14,4 m del escudo, el RCS de popa a 13,3 m). Eso cuenta por la dosis de la tripulación y porque los neutrones calientan el LH₂. El costado del escudo es cónico y sigue esa línea: si fuera recto, la radiación lo cruzaría por la esquina de atrás. Tiene dos capas: hidruro de litio adelante y tungsteno atrás.
+  4. **Inercia.** Sale de la geometría: seca, LH₂ del central y cada desmontable acoplado por separado (`SHIP.inertiaTank`). Antes era una interpolación con la masa y daba un rolido diez veces menor: los doce tanques a 9,9 m del eje dan 5,8·10⁷ kg·m² cargada, contra 1,9·10⁶ seca. Los brazos del RCS salen del modelo: 17 m de cabeceo y 12,6 m de rolido (antes 30 y 6).
+  5. **RCS.** Los propulsores de 9 kN están dibujados a su escala (toberas de 40 cm de boca, con su válvula). A proa van en diagonal, sin toberas axiales que echen hidracina sobre el habitáculo o la cúpula del tanque. A popa van por fuera de los tanques, sin toberas hacia popa a los costados (el chorro daría en las alas).
+  6. **Reactores.** Cada uno tiene doce actuadores de tambores de control en la tapa (como el NERVA), un cardán con trípode de empuje colgado del escudo y dos actuadores del cardán.
+  7. **Alimentación.** El colector anular junta el LH₂ de los desmontables. Cuatro troncales con aislación de vacío, prevalvulas y fuelles de dilatación lo llevan por la celosía hasta un anillo de distribución detrás del escudo, y de ahí sale una línea con su válvula a cada turbobomba.
+  8. **Comunicaciones.** La antena de alta ganancia pasa de 3,2 a 5 m (banda Ka): a 30 UA, con 1 kW de RF, da ≈ 1 Mbit/s a una antena de 34 m en la Tierra. Se agrega un terminal óptico de 40 cm de respaldo.
+  9. **Agarres.** Cada desmontable tiene un agarre normalizado para el brazo robótico del depósito: placa, perno con leva y blanco de alineación.
+  10. **Modo eléctrico.** Dos unidades Brayton de conversión (turboalternador y recuperador) van sobre el eje de la celosía. El reactor da hasta 1,2 MW eléctricos sin empuje, y el calor que sobra va por el lazo del primario a las alas de radiadores.
+* **Realismo visual de la Albatros: diez revisiones.**
+  1. **Tanque central:** mantas multicapa de ≈ 1,25 × 2 m, cosidas, con cierres, arrugas finas, tonos de rollo distintos y parches. Se veía negro por dos razones: el material era casi metal puro y, sobre todo, sus normales apuntaban hacia adentro, porque las secciones del casco iban de proa a popa y el casco las orienta por ese orden. Lo mismo pasaba con la unión cónica del módulo de servicio; las dos están corregidas.
+  2. **Desmontables con historia:** cada uno tiene un tono de envejecimiento distinto (la tela beta amarillea con el ultravioleta), el depósito de origen en el rótulo y raspones del brazo alrededor del agarre.
+  3. **Hollín:** las toberas tangenciales del RCS de proa ensucian las caras del módulo de servicio por las que soplan.
+  4. **Calor:** los recipientes de los reactores están revenidos (pajizo, bronce y azul junto a la garganta), y la cara trasera del escudo tiene un halo alrededor de cada reactor.
+  5. **Reflectores de trabajo:** cuatro, en el anillo exterior del cuadro de proa, apuntados a lo largo de los tanques. Se encienden acoplada (el brazo cambia tanques) o a la sombra.
+  6. **Pasamanos:** amarillos, para actividad extravehicular, sobre el habitáculo y el módulo de servicio, con anillas de anclaje.
+  7. **Marcas:** trébol de radiación en la cara delantera del escudo y franja de peligro en su borde. En la proa, blanco de acople (cruz blanca sobre placa negra) y tres retrorreflectores para el lidar del depósito; ninguno sobresale del plano de acople.
+  8. **Radiadores:** cada panel tiene su tono (el recubrimiento cerámico blanco envejece distinto).
+  9. **Detalle fino:** cables, mangueras, poleas, resortes, trabas, pasamanos y pernos se dejan de dibujar a más de 120 m, donde ocupan menos de un píxel y parpadearían.
+  10. **Ojos de buey:** seis en los camarotes, en los flancos bajos del habitáculo, con luz cálida adentro que de noche se nota más.
+* **Mecanismos de los radiadores.** Se revisaron contra las alas de paneles solares y los radiadores desplegables de la estación espacial:
+  * **Acordeón:** las charnelas estaban todas corridas hacia el mismo lado, y al plegar el tercer panel quedaba dentro del primero. Ahora alternan cara de arriba y cara de abajo: plegados, los paneles quedan cara contra cara (cuatro de 5 cm); desplegados, en el mismo plano (antes formaban escalones de 9 cm).
+  * **Raíz:** la bisagra estaba sobre la cara de la celosía y el paquete plegado la atravesaba. Ahora va sobre tres brazos triangulares de 45 cm, con motor y reductor (freno y traba) más allá del borde del panel. El refrigerante cruza por dos juntas rotativas, a las que llegan los lazos de los Brayton.
+  * **Uniones:** tres charnelas por unión, resorte de torsión con amortiguador, trabas al final del recorrido y dos mangueras flexibles en lazo por fuera del borde (cada unión a otra distancia, para que plegadas no choquen).
+  * **Sincronización:** antes cada unión abría en su propio momento. Ahora lazos de cable cerrados entre poleas en las puntas de las charnelas hacen que todas abran el mismo ángulo a la vez. Primero gira la raíz hasta quedar horizontal y después se estira el acordeón; tarda ≈ 1 min.
+  * **Alas fijas de cabina (9 × 40 m):** eran dos rieles sueltos. Ahora tienen una espina de celosía de 0,7 a 0,4 m de alto, empotrada en el módulo de servicio y de un solo lado del plano de los paneles, y tornapuntas que no los atraviesan. Se desplegaron una sola vez, al armar la nave en órbita.
+* **Revisión de uniones del modelo.** Se recorrió la estructura buscando piezas sueltas, apoyos en el aire e interferencias:
+  * **Criorrefrigeradores:** flotaban. Ahora van sentados sobre los rayos del cuadro de proa, con la línea fría al tanque y la del calor por fuera del faldón hasta el módulo de servicio.
+  * **Adaptador del módulo de servicio:** sus 16 puntales terminaban sobre el domo del tanque central (que no carga). Ahora van del aro del mamparo al **faldón de proa**, un cilindro en la unión domo–cilindro como en las etapas de los cohetes. El faldón de popa recibe la celosía y el colector.
+  * **Domo de proa:** el del tanque central entraba en el mamparo del módulo de servicio; ahora queda 25 cm detrás.
+  * **Cuadros de la cuna:** el de proa y el de popa caían sobre los domos de los desmontables, así que las bandas flotaban alrededor de una pieza más angosta. Ahora están sobre el tramo cilíndrico (x = 14, 1 y −12). El anillo interior toma del tanque central con una banda y doce ménsulas (antes había 20 cm de aire), y los largueros interiores siguen hasta los faldones.
+  * **Tanque central:** su salida a popa no estaba conectada. Ahora cuatro caños bajan del sumidero al colector.
+  * **Troncales de LH₂:** pasaban por los nudos de las esquinas de la celosía. Ahora bajan antes de ella y corren por ángulos libres de los recuperadores Brayton y de los lazos a los radiadores.
+  * **Reactores:** el cardán quedaba dentro del tungsteno del escudo (había 10 cm entre el escudo y los reactores). Ahora los reactores cuelgan 1 m detrás, con la tobera acortada a 5,2 m; el escudo crece a 6,2 m para que la sombra siga cubriendo la cuna. Los actuadores del cardán atravesaban el recipiente del reactor; ahora van por fuera, a una oreja en su brida de popa.
+  * **Alas de cabina:** el puntal de proa no tocaba nada. Ahora van del módulo de servicio al habitáculo, y la antena de 5 m se corrió fuera de su barrido.
+  * **RCS de proa:** flotaban 14 cm sobre las caras del octógono; ahora se apoyan en ellas.
+* **Suministros con consecuencias.** Sin suministros la tripulación aguanta 60 días: hay avisos a los 20, 40 y 55, y después la simulación se detiene.
+  * El salto de tiempo no deja pasar ese límite.
+  * El piloto IA no parte a un viaje más largo que los suministros que va a tener al salir (acoplada, la estación o el depósito los reponen) y elige ventanas que entren con 60 días de margen.
+  * A Neptuno, Hohmann son 30 años: la búsqueda prueba vuelos más cortos.
+* **Depósitos** (`universe/lagrange.ts`, `stations.ts`, `stationOps.ts`, `render/depot.ts`).
+  * **Ubicación:** en el L1 de Tierra–Luna, Júpiter–Calisto, Saturno–Titán, Urano–Titania y Neptuno–Tritón, y en el de Sol–Marte (Marte no tiene una luna grande).
+  * **Posición:** sale del equilibrio colineal en el marco que gira con la luna (`lagrangeRatio`), a partir de las posiciones del planeta y la luna. Declaramos que mantienen la posición con sus propulsores, porque el punto es inestable.
+  * **Baliza:** con efeméride conocida (el modelo los predice con el par planeta–luna). La fijación con la baliza (`beaconFix`) deja la navegación exacta respecto del depósito; a la distancia de Neptuno el rastreador estelar yerra miles de km.
+  * **Servicio, sin tripulación ni sala de mando:**
+    * tanques llenos y LH₂;
+    * un brazo robótico que acopla un tanque, o cambia uno a medio llenar por uno lleno, cada 30 min;
+    * carga del tanque central y de la hidracina;
+    * suministros completos en dos días.
+  * **Recarga automática:** acoplado por el piloto IA, todo eso se pide solo, y no planifica la salida hasta terminar la recarga.
+  * **Planificación:** alrededor de su primario. El L1 Tierra–Luna queda apenas dentro de la esfera de la Luna, pero lo que manda ahí es la Tierra.
+* **Lo que aprendió el piloto IA para viajar entre depósitos:**
+  * **Encuentro:** los saltos cortos hacia un depósito, y las correcciones de la transferencia, se calculan por disparo numérico con el modelo (`nav/shoot.ts`: movimiento relativo al planeta con las mareas de la luna y del Sol). Clohessy-Wiltshire y Lambert alrededor del planeta no ven a la luna, que en la última hora desvía cientos de km. Si Newton no converge, hay continuación: las mareas crecen de a poco desde cero.
+  * **Captura:** para ir a un depósito, la captura deja el periastro bajo y el apoastro a la distancia del depósito.
+  * **Salida desde una órbita alta** (un depósito):
+    * se baja primero el periastro y la salida se enciende en él;
+    * la ventana se evalúa con el giro de plano en ese primer encendido (allá arriba la nave va lenta). Neptuno–Tritón tiene una inclinación enorme: girar el plano en el periastro costaba el doble;
+    * la hora del encendido se elige simulando la caída real (`designFall`). Junto a la Luna, la línea de ápsides se desvía decenas de grados del arco kepleriano;
+    * una corrección a mitad de la caída apunta al periastro buscado, sin velocidad radial (`shootPeri`).
+  * **Ajuste al salir:** en la salida, la hora de llegada se vuelve a elegir para que la asíntota encaje con la órbita real.
+  * **Correcciones:** los cruceros de años suman dos correcciones al final (a meses y a semanas de llegar).
+  * **Navegación óptica en la aproximación final:** a menos de 50 radios de un cuerpo del Sistema Solar, la llegada se mide relativa a él (el limbo contra las estrellas y Doppler), como en las sondas reales, y quedan correcciones disponibles para ajustar el periastro.
+    * Los cuerpos del Sistema Solar ya no se observan antes de planificar: sus efemérides se mantienen al día desde la Tierra, y tras diez años de vuelo el piloto IA se trababa con «40 observaciones».
+    * Pero sin esa navegación, a la distancia de Neptuno el periastro previsto saltaba miles de km entre mediciones. Las seis correcciones se gastaban persiguiendo ruido a 80 días de llegar, y la Albatros entraba en la atmósfera.
+  * **Corte de seguridad del frenado de captura:** es un piso fijo (superficie más 150 km, o techo de la atmósfera más 50 km). Atado al periastro buscado, una captura de periastro bajo lo rearmaba en bucle.
+* **Interfaz.**
+  * La pantalla de inicio elige la nave; la Albatros parte del depósito Tierra–Luna o de Selene.
+  * La consola NAV muestra el depósito acoplado, con los mandos de cambio de tanques y de carga.
+  * Sistemas muestra los tanques desmontables y el Δv por etapas. La cabina muestra TANQUES y SUMINISTROS en el lugar del acumulador.
+  * La vista exterior tiene un modelo propio para la Albatros (`render/albatros.ts`), que no parte del de la Golondrina:
+    * **Proa:** cabina vidriada con las mismas ventanas que se ven desde el asiento (el interior se ve a través de ellas), adaptador de acople, habitáculo de 6,8 m con radiadores de cabina adosados y antena de 5 m, y módulo de servicio octogonal con el RCS de proa y las alas fijas de los radiadores de cabina.
+    * **Tanque central:** de 9,5 × 34 m, estructural: corre la carga del empuje de punta a punta.
+    * **Cuna:** tres cuadros anulares con rayos, largueros y diagonales. Abraza los doce tanques desmontables (4,8 × 34 m, con bandas, cierres, agarre para el brazo y la línea al colector de popa). Se ven sólo los acoplados, y se sueltan de a pares opuestos para no desbalancear la nave.
+    * **Popa:** celosía de 4 m con dos alas de radiadores de 4 segmentos que se despliegan en acordeón (94 m de punta a punta), escudo de sombra y los ocho reactores con su turbobomba y su tobera.
+    * La cámara exterior arranca a 120 m.
+  * MISIÓN sigue el viaje «Tierra → Neptuno → Tierra».
+* **Otros errores encontrados.**
+  * El resumen del salto de tiempo comparaba el LH₂ total con el del tanque central.
+  * Lambert buscaba el cambio de signo muestreando 600 puntos antes de bisecar. Ahora biseca directo en todo el rango: da el mismo resultado unas 12 veces más rápido, y la búsqueda de ventanas de 10 años lo nota.
+  * `tryDock` sólo lo llama el bucle del juego: las pruebas tienen que llamarlo.
+* **Resultado verificado** (simulación con saltos de tiempo; el piloto IA hace todo):
+  * **Ida:** acoplada al depósito Tierra–Luna, espera la ventana 180 días y baja el periastro con 0,7 km/s. Sale en el perigeo hacia Neptuno con 7,8 km/s (7,3 km/s previstos; la diferencia son pérdidas del encendido de 27 min) y un vuelo de 9,8 años. Las correcciones del crucero van de 5 a 44 m/s. A un día de Neptuno, la navegación óptica encuentra el periastro 2.459 km por debajo de las nubes y lo corrige con 68 m/s. Captura con 3,9 km/s, iguala al depósito con 1,4 km/s y acopla con 1,4 km/s de sobra y 34 días de suministros.
+  * **Vuelta:** recarga y espera 50 días acoplada. Baja el periastro girando el plano y sale. Tras 9,8 años, captura en la Tierra, acopla en el depósito Tierra–Luna con 1,6 km/s y 38 días de suministros de sobra.
+  * La ida y vuelta tarda unos 20 años de juego.
+* **Ida y vuelta completa con la física revisada** (inercia, criorrefrigeradores, radiadores): la prueba larga (`STAR_LONG=1`) pasó; acopla en los dos depósitos (44 min de simulación).
+* **Verificado después de las diez revisiones:** las pruebas de la Albatros (con la nueva de inercia), la cabina a ≈ 19 °C en órbita de la Tierra durante tres días sin ebullición y el primario a 609 K como máximo tras un encendido de 1,5 km/s (corta a 720 K).
+* **Pendiente:** aerocapturar en la Tierra a la vuelta ahorraría buena parte de los 6,6 km/s de la captura, pero la Albatros no tiene escudo térmico; el piloto IA no sabe planear una ruta con sobrevuelos de Júpiter o Saturno para la Albatros (sólo prueba sobrevuelos entre lunas y la vuelta resonante).
+* **Verificado:** `tests/albatros.test.ts`:
+  * especificación y Δv por etapas, y tanques que se sueltan;
+  * tripulación sin suministros;
+  * posiciones y servicio de los depósitos;
+  * acople desde 40 km en Tierra–Luna y Neptuno–Tritón;
+  * plan de salida desde el depósito.
+  * La ida y vuelta completa corre con `STAR_LONG=1` (≈ 17 min).
+
+**Pronóstico del mapa corregido** (`predictTrajectory`). El caché de cuerpos del modelo empezaba con un tiempo `NaN` y la condición para recargarlo era «más lejos que el umbral». Como toda comparación con `NaN` da falso, el caché no se llenaba nunca y el pronóstico salía sin gravedad: en línea recta. Pasaba desde la primera versión, pero en el sistema solar real se notaba mucho, porque una órbita terrestre baja aparecía como una recta de cientos de miles de kilómetros. Ahora el caché se carga desde el primer paso. Entre dos lecturas del modelo (hasta 30 s), cada cuerpo avanza con su velocidad, porque la Tierra recorre ≈ 900 km en ese lapso. Una prueba verifica que una órbita de 4.000 km se mantiene cerrada en el pronóstico. Sólo lo usa el mapa: el piloto IA y la simulación no cambian.
+
 **Piloto IA.** Recibe una orden de alto nivel sobre el objetivo y la cumple encadenando los asistentes que ya tiene la nave. No hace trampa: decide con la navegación estimada (el modelo, o el lidar en alcance), usa los mismos actuadores y paga hidracina y LH₂.
 
 * **Orientar** (cualquier objetivo): gira la proa hacia él con los CMG y lo sigue.

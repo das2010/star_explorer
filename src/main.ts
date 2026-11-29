@@ -124,9 +124,9 @@ const helpEl = document.createElement('div');
 helpEl.id = 'help';
 const HK = (rows: [string, string][]) => `<div class="hk">${rows.map(([k, d]) => `<b>${k}</b><span>${d}</span>`).join('')}</div>`;
 helpEl.innerHTML = `<div class="help-card" role="dialog" aria-label="Controles"><h2>CONTROLES · F1</h2><div class="help-cols"><div>
-  <h3>Actitud y empuje</h3>${HK([['W/S A/D Q/E', 'cabeceo · guiñada · rolido'], ['H/N J/L I/K', 'trasladar con RCS'], ['Shift / Ctrl', 'subir / bajar el acelerador'], ['Z / X', 'empuje máximo / corte (X también con una consola abierta)'], ['T · R', 'mantener actitud · anular rotación'], ['B · G', 'apuntar prógrado · retrógrado (acoplada, G: sala de mando)']])}
+  <h3>Actitud y empuje</h3>${HK([['W/S A/D Q/E', 'cabeceo · guiñada · rolido'], ['H/N J/L I/K', 'trasladar con RCS'], ['Shift / Ctrl', 'subir / bajar el acelerador'], ['Z / X', 'empuje máximo / corte (X también con una consola abierta)'], ['T · R', 'mantener actitud · anular rotación'], ['B · G', 'apuntar prógrado · retrógrado (acoplada, G: sala de mando)'], ['U', 'sombra del tanque: popa al Sol (el LH₂ casi no hierve)']])}
   <h3>Objetivo y piloto IA</h3>${HK([['Tab · Shift+Tab', 'objetivo siguiente · anterior (por distancia)'], ['clic en el cielo', 'el contacto más cercano al puntero'], ['Y', 'piloto IA: ir al objetivo o desconectarlo (también con una consola abierta)']])}
-  <h3>Tiempo</h3>${HK([[', · .', 'menos · más aceleración temporal'], ['/', 'tiempo real']])}
+  <h3>Tiempo</h3>${HK([[', · .', 'menos · más aceleración temporal'], ['/', 'tiempo real'], ['Mayús + .', 'saltar una espera larga (ventana de lanzamiento)']])}
   </div><div>
   <h3>Consolas</h3>${HK([['1 · 2 · 3 · 4', 'navegación · sistemas · ciencia · bitácora (la misma tecla vuelve al frente)'], ['Esc', 'cerrar la consola y mirar al frente'], ['clic', 'teclas, pulsadores, pantallas y consolas']])}
   <h3>Vista</h3>${HK([['arrastrar', 'mirar · rueda: inclinarse hacia lo que se mira'], ['doble clic', 'volver al frente'], ['C', 'vista libre con el ratón'], ['V', 'vista exterior (arrastrar: orbitar · rueda: distancia)'], ['F · + · −', 'telescopio · acercar · alejar'], ['P', 'parasol'], ['M', 'telemetría extensa']])}
@@ -180,7 +180,7 @@ window.addEventListener('keydown', e => {
   // ayuda de controles: F1 la abre y la cierra; Esc también la cierra (el resto del teclado sigue andando)
   if (e.code === 'F1') { e.preventDefault(); if (!e.repeat) toggleHelp(); return; }
   if (e.code === 'Escape' && helpEl.classList.contains('open')) { toggleHelp(false); return; }
-  if (e.code === 'Escape' && scene.external) { scene.extTarget.set(0, 0, 0); scene.extDist = 52; return; }
+  if (e.code === 'Escape' && scene.external) { scene.extTarget.set(0, 0, 0); scene.extDist = scene.extHome; return; }
   if (e.code === 'Escape') {
     if (document.pointerLockElement) document.exitPointerLock();
     focusConsole(null); cockpit.view.recenter(); return;
@@ -196,14 +196,14 @@ window.addEventListener('keydown', e => {
     case 'Backquote': case 'IntlBackslash': case 'KeyM': panels.runAction('technical'); return;
     case 'KeyC': if (document.pointerLockElement) document.exitPointerLock(); else { focusConsole(null); void glCanvas.requestPointerLock(); } return;
     case 'KeyV': scene.external = !scene.external; return;
-    case 'KeyG': if (scene.stationView || scene.transfer || (sim.ship.docked && STATIONS[sim.ship.docked])) { if (!e.repeat) toggleRoom(); return; } break;   // acoplada: sala de mando; libre: apuntar retrógrado
+    case 'KeyG': if (scene.stationView || scene.transfer || (sim.ship.docked && STATIONS[sim.ship.docked]?.crewed !== false)) { if (!e.repeat) toggleRoom(); return; } break;   // acoplada: sala de mando; libre: apuntar retrógrado
     case 'KeyP': if (!e.repeat) cockpit.visorTarget = cockpit.visorTarget > 0.5 ? 0 : 1; return;
     case 'KeyO': if (!e.repeat) settings.toggle(); return;
     case 'KeyF': scene.fovDeg = scene.fovDeg > 40 ? 8 : scene.baseFov; return;
     case 'Equal': case 'NumpadAdd': scene.fovDeg = Math.max(1, scene.fovDeg * 0.7); return;
     case 'Minus': case 'NumpadSubtract': scene.fovDeg = Math.min(90, scene.fovDeg / 0.7); return;
     case 'Comma': sim.setWarp(sim.warpIdx - 1); cockpit.flashKey('warp', '-1', performance.now() / 1000); return;
-    case 'Period': sim.setWarp(sim.warpIdx + 1); cockpit.flashKey('warp', '1', performance.now() / 1000); return;
+    case 'Period': if (e.shiftKey) { if (!e.repeat) panels.runAction('skip'); return; } sim.setWarp(sim.warpIdx + 1); cockpit.flashKey('warp', '1', performance.now() / 1000); return;
     case 'Slash': sim.setWarp(0); cockpit.flashKey('warp', '0', performance.now() / 1000); return;
     case 'Tab': e.preventDefault(); if (!e.repeat) { const d = e.shiftKey ? '-1' : '1'; panels.runAction('tgt', d); cockpit.flashKey('tgt', d, performance.now() / 1000); } return;
     // órdenes, no mandos de vuelo: también con una consola abierta (la de NAV ofrece «Piloto IA · tecla Y», y cortar
@@ -214,7 +214,7 @@ window.addEventListener('keydown', e => {
   // mandos de vuelo: bloqueados mientras se opera una consola (sin maniobras accidentales); la primera vez que se aprieta
   // uno con la consola abierta se dice por qué no responde (una vez por consola abierta)
   if (flightLocked()) {
-    const FLIGHT = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'KeyH', 'KeyN', 'KeyJ', 'KeyL', 'KeyI', 'KeyK', 'KeyZ', 'KeyT', 'KeyR', 'KeyB', 'KeyG', 'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight'];
+    const FLIGHT = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'KeyH', 'KeyN', 'KeyJ', 'KeyL', 'KeyI', 'KeyK', 'KeyZ', 'KeyT', 'KeyR', 'KeyB', 'KeyG', 'KeyU', 'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight'];
     if (!e.repeat && FLIGHT.includes(e.code) && lockNoticeFor !== consoles.focused) {
       lockNoticeFor = consoles.focused;
       sim.say('info', 'Consola abierta: los mandos de vuelo del teclado están bloqueados para no maniobrar sin querer (X corta el empuje y Y maneja el piloto IA igual). Esc vuelve al frente.');
@@ -228,6 +228,7 @@ window.addEventListener('keydown', e => {
     case 'KeyR': sim.manualOverride('orden de actitud manual.'); sim.ap.point = 'killrot'; cockpit.flashKey('point', 'killrot', performance.now() / 1000); break;
     case 'KeyB': sim.manualOverride('orden de actitud manual.'); sim.ap.point = 'prograde'; cockpit.flashKey('point', 'prograde', performance.now() / 1000); break;
     case 'KeyG': sim.manualOverride('orden de actitud manual.'); sim.ap.point = 'retrograde'; cockpit.flashKey('point', 'retrograde', performance.now() / 1000); break;
+    case 'KeyU': sim.manualOverride('orden de actitud manual.'); sim.ap.point = 'sombra'; cockpit.flashKey('point', 'sombra', performance.now() / 1000); break;
   }
   if (['Space', 'ArrowUp', 'ArrowDown', 'Tab'].includes(e.code)) e.preventDefault();
 });
@@ -439,13 +440,36 @@ const STARTS: Record<string, { h2: string; p1: string; p2: string }> = {
     p1: 'La <b>Estación Selene</b> es una estación científica autopropulsada en órbita de la Luna: radar, telescopio y laboratorios, y un reactor con motores eléctricos para cambiar de órbita o volver a la Tierra. Es también el puerto de partida hacia las estrellas cercanas. La sonda automática <b>Petrel</b> llegó a GJ 784, una enana roja a 20 años luz, y su último mensaje hablaba de un gigante gaseoso, dos lunas y <i>calor inexplicable</i> en una de ellas. Después, silencio.',
     p2: 'El pliegue de la <b>Golondrina</b> alcanza 12 años luz por salto: hacen falta escalas y semanas. El motor sólo une puntos de igual potencial gravitatorio y conserva tu velocidad relativa; volver a la Luna, que está en otro nivel de energía que el resto del universo conocido, es el último desafío.',
   },
+  'dep-tierra': {
+    h2: 'DEPÓSITO TIERRA–LUNA L1 · SISTEMA SOLAR',
+    p1: 'El <b>depósito Tierra–Luna</b> es una estación automática en el punto L1 de la Tierra y la Luna: tanques de LH₂, suministros y un brazo robótico que cambia los tanques de las naves. Mantiene la posición con sus propulsores (el punto es inestable).',
+    p2: 'La <b>Golondrina</b> parte acoplada a él, con los tanques llenos. Desde acá el piloto IA planifica los viajes dentro del Sistema Solar; volver a las estrellas pide alejarse de la marea de la Tierra y la Luna.',
+  },
   cuerpo: {
     h2: 'VIAJE LIBRE · SISTEMA SOLAR',
     p1: 'La <b>Golondrina</b> empieza en órbita del planeta o la luna que elijas, con los tanques llenos y sin guion: vos elegís el destino y el piloto IA planifica el viaje. Los planetas tienen sus órbitas reales y las lunas principales también; están donde los pone la fecha de la partida.',
     p2: 'La mecánica orbital manda: una ventana de lanzamiento puede estar a meses o años, y un destino puede pedir más Δv del que lleva la nave (≈ 4 km/s). Las lunas chicas muy adentro del pozo de su planeta (Fobos, Deimos, Mimas) no tienen órbita estable a su alrededor.',
   },
 };
-let startAt = 'umbral';
+/** Textos de la partida con la Albatros (larga distancia dentro del Sistema Solar, sin pliegue). */
+const STARTS_ALB: Record<string, { h2: string; p1: string; p2: string }> = {
+  'dep-tierra': {
+    h2: 'ALBATROS · DEPÓSITO TIERRA–LUNA → NEPTUNO → TIERRA',
+    p1: 'La <b>Albatros</b> (ECL-2) parte acoplada al <b>depósito Tierra–Luna L1</b>, con el tanque central de 160 t y los doce tanques desmontables de 40 t llenos (≈ 17 km/s de Δv). Ocho motores nucleares térmicos, cuatro tripulantes y soporte vital para diez años. Sin motor de pliegue.',
+    p2: 'El depósito de <b>Neptuno</b> está en el L1 de Neptuno y Tritón: elegilo como objetivo y el piloto IA planifica el viaje (unos nueve años), la captura y el encuentro; ahí se cambian los tanques y se reponen los suministros para volver. La mecánica orbital decide todo lo demás.',
+  },
+  selene: {
+    h2: 'ALBATROS · TIERRA → NEPTUNO → TIERRA',
+    p1: 'La <b>Albatros</b> (ECL-2) es la nave de larga distancia del Sistema Solar: ocho motores nucleares térmicos, un tanque central de 160 t de LH₂ y doce tanques desmontables de 40 t que suelta al vaciarlos. Cuatro tripulantes y soporte vital para diez años. Sin motor de pliegue.',
+    p2: 'En los puntos de Lagrange de la Tierra y la Luna, de Marte y de las lunas grandes de los gigantes hay <b>depósitos</b> con tanques llenos y suministros: se encuentran por su baliza, se acopla y se cambian los tanques vacíos por llenos. Un tramo hasta Neptuno dura unos nueve años y pide unos 16 km/s; la mecánica orbital decide todo lo demás.',
+  },
+  cuerpo: {
+    h2: 'ALBATROS · VIAJE LIBRE POR EL SISTEMA SOLAR',
+    p1: 'La <b>Albatros</b> empieza en órbita del planeta o la luna que elijas, con el tanque central y los doce desmontables llenos (≈ 17 km/s de Δv). Vos elegís el destino y el piloto IA planifica el viaje, con asistencias gravitatorias si hacen falta.',
+    p2: 'Los depósitos de los puntos de Lagrange reponen tanques y suministros. Sin suministros la tripulación aguanta 60 días; sin LH₂, la nave sigue su trayectoria.',
+  },
+};
+let startAt = 'umbral', shipAt: 'golondrina' | 'albatros' = 'golondrina';
 /** Cuerpos del sistema solar desde los que se puede partir: cada planeta seguido de sus lunas; las que no admiten una
  *  órbita estable (esfera de Hill demasiado chica) quedan deshabilitadas, con el motivo. */
 function bodyOptions(): string {
@@ -463,7 +487,8 @@ function bodyOptions(): string {
 }
 intro.innerHTML = `<div class="card">
   <h1>STAR - EXPLORER</h1><h2 id="intro-h2">${STARTS.umbral.h2}</h2>
-  <div class="row"><span class="lbl">Partir de</span><button class="on" id="st-umbral">Estación Umbral · órbita de Ceniza (HR 7703)</button><button id="st-selene">Estación Selene · órbita de la Luna (Sol)</button><button id="st-cuerpo">Planeta o luna (Sistema Solar)</button>
+  <div class="row"><span class="lbl">Nave</span><button class="on" id="sh-golondrina">Golondrina · entre estrellas (pliegue)</button><button id="sh-albatros">Albatros · larga distancia en el Sistema Solar</button></div>
+  <div class="row"><span class="lbl">Partir de</span><button class="on" id="st-umbral">Estación Umbral · órbita de Ceniza (HR 7703)</button><button id="st-selene">Estación Selene · órbita de la Luna (Sol)</button><button id="st-dep-tierra">Depósito Tierra–Luna L1 (Sol)</button><button id="st-cuerpo">Planeta o luna (Sistema Solar)</button>
     <select id="st-body" style="display:none" title="Cuerpo de partida: la nave empieza en su órbita estándar">${bodyOptions()}</select></div>
   <p id="intro-p1">${STARTS.umbral.p1}</p>
   <p id="intro-p2">${STARTS.umbral.p2}</p>
@@ -472,21 +497,30 @@ intro.innerHTML = `<div class="card">
   <div class="row"><button class="big on" id="start-a">Tomar el mando — modo Asistido</button><button class="big" id="start-e">Modo Experto</button></div>
   <div class="row" id="resume-row"></div></div>`;
 const pickStart = (id: string) => {
+  // la Albatros no tiene pliegue: sólo parte del Sistema Solar
+  if (shipAt === 'albatros' && id === 'umbral') id = 'selene';
   startAt = id;
   for (const k of Object.keys(STARTS)) document.getElementById(`st-${k}`)!.classList.toggle('on', k === id);
-  document.getElementById('intro-h2')!.innerHTML = STARTS[id].h2;
-  document.getElementById('intro-p1')!.innerHTML = STARTS[id].p1;
-  document.getElementById('intro-p2')!.innerHTML = STARTS[id].p2;
+  (document.getElementById('st-umbral') as HTMLButtonElement).disabled = shipAt === 'albatros';
+  const txt = (shipAt === 'albatros' ? STARTS_ALB[id] : undefined) ?? STARTS[id];
+  document.getElementById('intro-h2')!.innerHTML = txt.h2;
+  document.getElementById('intro-p1')!.innerHTML = txt.p1;
+  document.getElementById('intro-p2')!.innerHTML = txt.p2;
   (document.getElementById('st-body') as HTMLSelectElement).style.display = id === 'cuerpo' ? '' : 'none';
 };
 for (const k of Object.keys(STARTS)) document.getElementById(`st-${k}`)!.onclick = () => pickStart(k);
+for (const m of ['golondrina', 'albatros'] as const) document.getElementById(`sh-${m}`)!.onclick = () => {
+  shipAt = m;
+  for (const k of ['golondrina', 'albatros']) document.getElementById(`sh-${k}`)!.classList.toggle('on', k === m);
+  pickStart(m === 'albatros' && (startAt === 'umbral' || startAt === 'selene') ? 'dep-tierra' : startAt);
+};
 const begin = (assisted: boolean) => {
   // la partida por omisión ya está creada (Umbral); otra estación de partida crea una nueva
   if (startAt === 'cuerpo') {
     // viaje libre: desde el sistema solar (la casa es Selene), con la nave trasladada a la órbita del cuerpo elegido
-    sim = new Simulation(catalog, 7703, 'selene'); panels.sim = sim;
+    sim = new Simulation(catalog, 7703, 'selene', shipAt); panels.sim = sim;
     sim.startInOrbit((document.getElementById('st-body') as HTMLSelectElement).value);
-  } else if (startAt !== sim.homeId) { sim = new Simulation(catalog, 7703, startAt); panels.sim = sim; }
+  } else if (startAt !== sim.homeId || shipAt !== (sim.ship.model ?? 'golondrina')) { sim = new Simulation(catalog, 7703, startAt, shipAt); panels.sim = sim; }
   sim.settings.assisted = assisted; intro.style.display = 'none'; started = true;
   audio.start(); cockpit.boot(performance.now() / 1000); panels.render(true);
 };
@@ -579,7 +613,7 @@ function frame(nowMs: number) {
   scene.render(sim, dt);
   consoles.render(scene.camera, cockpit.rig.matrixWorld, started && !scene.external && !scene.stationView && !scene.transfer, id => cockpit.consolePowered(sim, id), dt);
   fadeEl.style.opacity = String(scene.transferFade); fadeEl.textContent = scene.transferFade > 0.6 ? scene.transferLabel : '';
-  { const docked = !!sim.ship.docked && !!STATIONS[sim.ship.docked] && !scene.external && !scene.transfer && started;
+  { const docked = !!sim.ship.docked && !!STATIONS[sim.ship.docked] && STATIONS[sim.ship.docked].crewed !== false && !scene.external && !scene.transfer && started;
     roomBtn.style.display = docked ? 'block' : 'none';
     if (docked) roomBtn.textContent = scene.stationView ? 'G · volver a la cabina de la nave' : `G · pasar a la sala de mando de ${STATIONS[sim.ship.docked!].short}`;
     // en la sala el botón va arriba: abajo está la consola que se opera con el puntero

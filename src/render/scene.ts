@@ -21,7 +21,9 @@ import { COCKPIT_LAYER } from './cockpit/cockpit.ts';
 const AMB_DAY = new THREE.Color(0x26303f), AMB_NIGHT = new THREE.Color(0x3a0c08);
 import { ShipEffects } from './effects.ts';
 import { buildShipExterior, GLASS_LAYER } from './exterior.ts';
+import { buildAlbatrosExterior } from './albatros.ts';
 import { buildStationModel } from './station.ts';
+import { buildDepotModel } from './depot.ts';
 import { buildPlanet, shineColor } from './planets.ts';
 import { buildStar } from './stars.ts';
 import { WarpTunnel } from './warpTunnel.ts';
@@ -56,6 +58,9 @@ export class CockpitScene {
   private bodies = new Map<string, THREE.Object3D>();
   private shipMesh: THREE.Group;
   private exterior: ShipExterior;
+  /** Un modelo exterior por nave (se arma la primera vez que hace falta). */
+  private exteriors = new Map<string, ShipExterior>();
+  private exteriorModel = 'golondrina';
   private sunLight = new THREE.DirectionalLight(0xffffff, 2.2);
   private ambient = new THREE.AmbientLight(0x223040, 0.18);
   private starGlow: THREE.Sprite;
@@ -214,9 +219,28 @@ export class CockpitScene {
     this.scene.add(this.fx.group);
     this.scene.add(this.tunnel.group);
     this.exterior = buildShipExterior();
+    this.exteriors.set('golondrina', this.exterior);
     this.shipMesh = this.exterior.group;
     this.scene.add(this.shipMesh);
     this.scene.add(this.exterior.jets);
+  }
+
+  /** Distancia inicial de la cámara externa (la Albatros mide 72 m y despliega 94 m de radiadores). */
+  get extHome() { return this.exteriorModel === 'albatros' ? 120 : 52; }
+
+  /** Cambia el modelo exterior al de la nave elegida (y olvida lo que dependía del anterior). */
+  private useExterior(model: string) {
+    if (model === this.exteriorModel) return;
+    const ext = this.exteriors.get(model) ?? (model === 'albatros' ? buildAlbatrosExterior() : buildShipExterior());
+    this.exteriors.set(model, ext);
+    this.scene.remove(this.shipMesh, this.exterior.jets);
+    const oldHome = this.extHome;
+    this.exteriorModel = model;
+    if (this.extDist === oldHome) this.extDist = this.extHome;   // la cámara sin tocar: el encuadre de la nave nueva
+    this.exterior = ext; this.shipMesh = ext.group;
+    this.scene.add(this.shipMesh, ext.jets);
+    this.glassMeshes = null; this.shadowCasters = null; this.shadowDirty = true;
+    if (this.envRT) ext.setEnv(this.envRT.texture, 1);
   }
 
   /** Activa o apaga la resolución dinámica, fija la meta (el límite de cuadros elegido, o 60) y el piso de la escala. */
@@ -419,7 +443,7 @@ export class CockpitScene {
   private bodyMesh(b: BodyDef): THREE.Object3D {
     let o = this.bodies.get(b.id);
     if (o) return o;
-    if (b.kind === 'station') { const st = buildStationModel(b.id === 'selene' ? 'selene' : 'umbral'); this.stations.set(b.id, st); o = st.group; o.up.set(0, 0, 1); if (this.envRT) st.setEnv(this.envRT.texture, 1); }
+    if (b.kind === 'station') { const st = STATIONS[b.id]?.depot ? buildDepotModel() : buildStationModel(b.id === 'selene' ? 'selene' : 'umbral'); this.stations.set(b.id, st); o = st.group; o.up.set(0, 0, 1); if (this.envRT) st.setEnv(this.envRT.texture, 1); }
     else if (b.kind === 'probe') o = buildProbe();
     else if (b.kind === 'star') {
       const sv = buildStar(b);
@@ -454,6 +478,7 @@ export class CockpitScene {
     const up = qRotate(s.q, v3(0, 0, 1));
     const shipQ = new THREE.Quaternion(s.q.x, s.q.y, s.q.z, s.q.w);
     this.shipSpin = Math.hypot(s.w.x, s.w.y, s.w.z);
+    this.useExterior(s.model ?? 'golondrina');
     this.shipMesh.quaternion.copy(shipQ);
     // paso por la escotilla: fases (fundido, túnel, fundido); a mitad del recorrido cambia de lugar
     let corridor: { id: string; k: number; toStation: boolean } | null = null;

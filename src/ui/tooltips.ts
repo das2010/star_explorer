@@ -13,6 +13,7 @@ const POINT: Record<string, [string, string, string?]> = {
   radialin: ['Radial −', 'Apunta hacia el cuerpo de referencia.'],
   target: ['Objetivo', 'Apunta la proa al objetivo seleccionado.'],
   antitarget: ['Opuesto al objetivo', 'Apunta la proa en sentido contrario al objetivo.'],
+  sombra: ['Sombra del tanque', 'Popa al Sol: el escudo del reactor y la estructura de empuje tapan el domo del tanque de LH₂, que recibe ≈ 22 % de la luz. Cerca del Sol (Venus) es la diferencia entre perder cientos de kg por día y nada.', 'U'],
 };
 const TRANS: Record<string, [string, string]> = {
   matchvel: ['Igualar velocidad', 'El RCS anula la velocidad relativa al objetivo.'],

@@ -79,6 +79,10 @@ export class SettingsMenu {
           <p class="note">${s.settings.aiWarpConfirm !== false ? 'En un viaje desde la CARTA, el piloto IA prepara cada salto y espera tu confirmación antes de formar el campo.' : 'En un viaje desde la CARTA, el piloto IA forma cada campo sin preguntar; podés desconectarlo o abortar el tránsito en cualquier momento.'}</p>
           <div class="set-row"><span class="lbl">Desacople automático (IA)</span>${this.sw('aiundock', !!s.settings.aiUndock)}</div>
           <div class="set-row"><span class="lbl">Inserción en órbita (IA)</span>${this.sw('aiorbit', s.settings.aiOrbitInsert !== false)}</div>
+          <div class="set-row"><span class="lbl">Sombra del tanque (IA)</span>${this.sw('aishade', s.settings.aiShade !== false)}</div>
+          <div class="set-row"><span class="lbl">Aerofrenado (IA)</span>${this.sw('aiaero', s.settings.aiAerobrake !== false)}</div>
+          <div class="set-row"><span class="lbl">Asistencias gravitatorias (IA)</span>${this.sw('aiflyby', s.settings.aiFlyby !== false)}</div>
+          <p class="note">Sombra: en las esperas y los cruceros el piloto IA pone la popa al Sol y el tanque de LH₂ recibe ≈ 22 % de la luz (cerca de Venus, sin eso hierven cientos de kg por día). Aerofrenado: en un cuerpo con atmósfera, captura en una órbita alargada y la achica pasando por la alta atmósfera (semanas o meses de pasadas, que se pueden saltar) en vez de frenar con el motor. Asistencias: si el viaje directo no alcanza, prueba pasar cerca de otro planeta o luna para que su gravedad desvíe la trayectoria.</p>
           <p class="note">Desacople automático: al recibir una orden estando acoplada, el piloto IA despliega los radiadores y desacopla solo (no enciende el motor a menos de 500 m de la estación). Inserción en órbita: «Ir al objetivo» a un planeta o una luna hace la transferencia y la captura; apagada, sólo se orienta hacia él.</p>
         </section>
         <section><h3>Sonido</h3>
@@ -159,6 +163,9 @@ export class SettingsMenu {
       case 'aiwarp': P.sim.settings.aiWarpConfirm = b!.dataset.v === 'c'; break;
       case 'aiundock': P.sim.settings.aiUndock = !P.sim.settings.aiUndock; break;
       case 'aiorbit': P.sim.settings.aiOrbitInsert = P.sim.settings.aiOrbitInsert === false; break;
+      case 'aishade': P.sim.settings.aiShade = P.sim.settings.aiShade === false; break;
+      case 'aiaero': P.sim.settings.aiAerobrake = P.sim.settings.aiAerobrake === false; break;
+      case 'aiflyby': P.sim.settings.aiFlyby = P.sim.settings.aiFlyby === false; break;
       case 'sound': this.d.audio.start(); p.sound = !p.sound; this.d.applyPrefs(); break;
       case 'sonify': P.runAction('sonify'); break;
       case 'effects': p.effects = b!.dataset.v === 'hi' ? 1 : b!.dataset.v === 'mid' ? 0.6 : 0; this.d.applyPrefs(); break;

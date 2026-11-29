@@ -31,23 +31,19 @@ export function lambert(r1v: Vec3, r2v: Vec3, tof: number, mu: number, normal: V
     if (yz < 0) return NaN;
     return Math.pow(yz / stumpC(z), 1.5) * stumpS(z) + A * Math.sqrt(yz) - Math.sqrt(mu) * tof;
   };
-  // F crece con z en una revolución: muestrear hasta el cambio de signo y bisecar
+  // F crece con z en una revolución (la región sin solución, y(z) < 0, queda abajo): bisección directa en todo el rango.
+  // (Antes se muestreaba con 600 puntos hasta el cambio de signo y se bisecaba 100 veces: el mismo resultado, 12 veces
+  // más lento; las ventanas con asistencia gravitatoria evalúan decenas de miles de arcos.)
   const zMax = 4 * Math.PI * Math.PI - 1e-6;
-  let lo = NaN, hi = NaN, fPrev = NaN, zPrev = NaN;
-  const n = 600;
-  for (let i = 0; i <= n; i++) {
-    const z = -60 + (zMax + 60) * (i / n);
-    const f = F(z);
-    if (!Number.isFinite(f)) continue;
-    if (Number.isFinite(fPrev) && fPrev <= 0 && f > 0) { lo = zPrev; hi = z; break; }
-    fPrev = f; zPrev = z;
-  }
-  if (!Number.isFinite(lo)) return null;
-  for (let k = 0; k < 100; k++) {
+  let lo = -60, hi = zMax;
+  const fLo = F(lo);
+  if (Number.isFinite(fLo) && fLo > 0) return null;     // más rápido que una hipérbola de z = −60: fuera de rango
+  for (let k = 0; k < 64; k++) {
     const m = 0.5 * (lo + hi);
     const f = F(m);
     if (!Number.isFinite(f) || f <= 0) lo = m; else hi = m;
   }
+  if (hi >= zMax - 1e-9 && !(F(0.5 * (lo + hi)) > -1e-6 * Math.sqrt(mu) * tof)) return null;
   const z = 0.5 * (lo + hi);
   const yz = y(z);
   const f = 1 - yz / r1, g = A * Math.sqrt(yz / mu), gd = 1 - yz / r2;

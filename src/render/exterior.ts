@@ -150,7 +150,7 @@ export function radiatorTextures() {
 }
 
 /** Tobera: niobio oscuro con tubos de refrigeración regenerativa longitudinales. */
-function nozzleTextures() {
+export function nozzleTextures() {
   const W = 1024, H = 128;
   const col = canvas(W, H), bump = canvas(W, H);
   col.x.fillStyle = '#4a4744'; col.x.fillRect(0, 0, W, H);
@@ -177,7 +177,7 @@ function nozzleTextures() {
  * mismos. Revenido azul y pajizo cerca de la garganta, con vetas por tubo. En v ≈ 0,55, la brida abulonada donde
  * empieza la extensión enfriada por radiación: niobio liso y oscuro con marcas del repulsado.
  */
-function nozzleInnerTextures() {
+export function nozzleInnerTextures() {
   const W = 2048, H = 512, N = 360, JOINT = 0.55;
   const col = canvas(W, H), bump = canvas(W, H), rough = canvas(W, H);
   const ci = col.x.createImageData(W, H), bi = bump.x.createImageData(W, H), ri = rough.x.createImageData(W, H);
@@ -290,7 +290,7 @@ export function decalTexture(lines: { text: string; size: number; color: string;
 // ═══════════════════════════════ GEOMETRÍA ═══════════════════════════════
 
 /** Casco "lofteado" a lo largo de X: secciones elípticas (radio r, factor vertical kz, centro zc). */
-type Station = { x: number; r: number; kz?: number; zc?: number; top?: number; bot?: number; n?: number };
+export type Station = { x: number; r: number; kz?: number; zc?: number; top?: number; bot?: number; n?: number };
 /** Punto de la sección: mitad superior superelipse de exponente n (techo plano con n > 2), inferior elíptica. */
 function sectionPoint(st: Station, a: number): [number, number] {
   const c = Math.cos(a), sn = Math.sin(a);
@@ -299,7 +299,7 @@ function sectionPoint(st: Station, a: number): [number, number] {
   const e = 2 / n;
   return [st.r * Math.sign(c) * Math.pow(Math.abs(c), e), (st.zc ?? 0) + (sn >= 0 ? top : bot) * Math.sign(sn) * Math.pow(Math.abs(sn), e)];
 }
-function loft(stations: Station[], seg = 48, uRepeat = 1): THREE.BufferGeometry {
+export function loft(stations: Station[], seg = 48, uRepeat = 1): THREE.BufferGeometry {
   const pos: number[] = [], uv: number[] = [], idx: number[] = [];
   let acc = 0;
   stations.forEach((s, i) => {
@@ -341,7 +341,7 @@ export function strut(a: V, b: V, r: number, mat: THREE.Material, seg = 8): THRE
 
 /** Franja de rótulo sobre un cilindro de eje X (lado s = +1 babor / −1 estribor): el texto corre a lo largo del eje
  *  y se lee de izquierda a derecha visto desde afuera. phi0: altura angular del centro; span: alto angular. */
-function decalStrip(x0: number, x1: number, s: number, r: number, span: number, phi0: number): THREE.BufferGeometry {
+export function decalStrip(x0: number, x1: number, s: number, r: number, span: number, phi0: number): THREE.BufferGeometry {
   const nx = 24, ny = 6, pos: number[] = [], uv: number[] = [], idx: number[] = [];
   for (let j = 0; j <= ny; j++) for (let i = 0; i <= nx; i++) {
     const u = i / nx, v = j / ny;

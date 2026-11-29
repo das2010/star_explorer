@@ -4,6 +4,7 @@ import { v3, add, scale, cross, len, dot, norm, sub } from '../core/vec3.ts';
 import type { Quat } from '../core/quat.ts';
 import { qIdentity, qRotate, qRotateInv, qIntegrateBody } from '../core/quat.ts';
 import { SHIP, MAIN_VE, RCS_VE } from './config.ts';
+import type { ShipModel } from './config.ts';
 import { SIGMA_SB, clamp } from '../core/units.ts';
 
 export type ComponentStatus = 'ok' | 'degradado' | 'falla' | 'aislado';
@@ -25,6 +26,12 @@ export const INSTRUMENT_POWER: Record<InstrumentId, number> = {
 };
 
 export interface ShipState {
+  /** Qué nave es (la especificación activa, SHIP, es la de este modelo). */
+  model?: ShipModel;
+  /** LH₂ de cada tanque desmontable acoplado (kg). El motor los vacía primero y se sueltan al vaciarse. */
+  tanks?: number[];
+  /** Días que la tripulación lleva sin suministros (con más de 60, no sobrevive). */
+  hunger?: number;
   systemId: string;            // sistema actual o 'transito'
   r: Vec3; v: Vec3;            // marco del sistema (m, m/s)
   q: Quat; w: Vec3;            // actitud y velocidad angular (marco nave, rad/s)
@@ -74,6 +81,10 @@ export interface Telemetry {
   wheelSat: number;            // 0…1
   rcsUse: number; mainUse: number; // kg/s
   tankHeat: number;
+  /** Fracción del tanque al sol respecto de tenerlo de costado (1): con la popa al Sol, ≈ 0,22. */
+  tankExposure: number;
+  /** Calor aerodinámico (W/m²) en la alta atmósfera de un cuerpo (aerofrenado); 0 fuera de ella. */
+  aeroQ: number;
   dustFlux: number;            // impactos/m²/s
   particleRate: number;        // cuentas/s (detector)
   bField: Vec3;                // T, marco del sistema
@@ -93,10 +104,11 @@ export function newShip(systemId: string, r: Vec3, v: Vec3, mt: number): ShipSta
   const components: Record<string, Component> = {};
   for (const [id, name] of COMPONENTS) components[id] = { id, name, health: 1, status: 'ok', note: '' };
   return {
+    model: SHIP.id, tanks: Array.from({ length: SHIP.dropTank.slots }, () => SHIP.dropTank.lh2), hunger: 0,
     systemId, r, v, q: qIdentity(), w: v3(), hw: v3(),
     lh2: SHIP.lh2Max, n2h4: SHIP.hydrazineMax,
     battery: SHIP.battery.capacity * 0.95, accumulator: 8.2e9,
-    reactorSet: 0.15, accChargeSet: 0,
+    reactorSet: SHIP.reactorSet0, accChargeSet: 0,
     tPrimary: 330, tRing: 285, tCabin: 294,
     coolant: { port: 1, stbd: 1 },
     lastBurnEnd: -1e9, burnHeatIntegral: 0,
@@ -110,14 +122,110 @@ export function newShip(systemId: string, r: Vec3, v: Vec3, mt: number): ShipSta
 
 export function emptyTel(): Telemetry {
   return { mass: 0, thrustN: 0, powerGen: 0, powerLoad: 0, powerShed: [], accChargeActual: 0, heatPrimaryIn: 0, heatPrimaryOut: 0, heatCabinIn: 0, heatCabinOut: 0,
-    radArea: 0, irradiance: 0, illuminated: 1, accel: 0, wheelSat: 0, rcsUse: 0, mainUse: 0, tankHeat: 0, dustFlux: 0, particleRate: 0, bField: v3() };
+    radArea: 0, irradiance: 0, illuminated: 1, accel: 0, wheelSat: 0, rcsUse: 0, mainUse: 0, tankHeat: 0, tankExposure: 1, aeroQ: 0, dustFlux: 0, particleRate: 0, bField: v3() };
 }
 
-export const shipMass = (s: ShipState) => SHIP.dryMass + s.lh2 + s.n2h4 + s.cargo;
+export const shipMass = (s: ShipState) => SHIP.dryMass + s.lh2 + s.n2h4 + s.cargo + tanksMass(s.tanks);
+
+/** Masa de los tanques desmontables acoplados (estructura y LH₂). */
+export const tanksMass = (tanks: number[] | undefined) => (tanks ?? []).reduce((a, t) => a + SHIP.dropTank.dry + t, 0);
+/** LH₂ total a bordo: tanque central y desmontables. */
+export const lh2Total = (s: { lh2: number; tanks?: number[] }) => s.lh2 + (s.tanks ?? []).reduce((a, t) => a + t, 0);
+/** Capacidad total de LH₂ (con todos los tanques desmontables llenos). */
+export const lh2Capacity = () => SHIP.lh2Max + SHIP.dropTank.slots * SHIP.dropTank.lh2;
+
+/**
+ * Saca LH₂: primero del último tanque desmontable acoplado (los de afuera), después del tanque central. Devuelve
+ * cuántos tanques quedaron vacíos (se sueltan enseguida: llevarlos vacíos es masa muerta).
+ */
+export function drawLH2(s: ShipState, kg: number): number {
+  let left = kg, dropped = 0;
+  const T = s.tanks ?? [];
+  while (left > 0 && T.length) {
+    const i = T.length - 1, q = Math.min(T[i], left);
+    T[i] -= q; left -= q;
+    if (T[i] <= 0.5) { T.pop(); dropped++; }
+    else break;
+  }
+  if (left > 0) s.lh2 = Math.max(0, s.lh2 - left);
+  return dropped;
+}
+
+/**
+ * Propulsante para planificar: masa sin LH₂ (seca, hidracina, carga), tanque central y desmontables. Con funciones
+ * puras para el Δv de un encendido con los tanques que se sueltan al vaciarse (relación de masas por etapas).
+ */
+export interface FuelState { base: number; core: number; tanks: number[] }
+export const fuelState = (s: ShipState): FuelState => ({ base: SHIP.dryMass + s.n2h4 + s.cargo, core: s.lh2, tanks: [...(s.tanks ?? [])] });
+export const fsMass = (f: FuelState) => f.base + f.core + tanksMass(f.tanks);
+export const fsLH2 = (f: FuelState) => f.core + f.tanks.reduce((a, t) => a + t, 0);
+/** Lo que hierve sale de los desmontables primero. */
+export function fsBoil(f: FuelState, kg: number): FuelState {
+  const g: FuelState = { base: f.base, core: f.core, tanks: [...f.tanks] };
+  let left = kg;
+  while (left > 0 && g.tanks.length) { const i = g.tanks.length - 1, q = Math.min(g.tanks[i], left); g.tanks[i] -= q; left -= q; if (g.tanks[i] <= 0.5) g.tanks.pop(); else break; }
+  g.core = Math.max(0, g.core - left);
+  return g;
+}
+/** Estado después de un encendido de Δv, sin tocar `reserve` kg del tanque central. Null si no alcanza. */
+export function fsBurn(f: FuelState, dv: number, reserve = 0): FuelState | null {
+  const g: FuelState = { base: f.base, core: f.core, tanks: [...f.tanks] };
+  let need = dv;
+  while (need > 1e-6) {
+    const m = fsMass(g);
+    if (g.tanks.length) {
+      const i = g.tanks.length - 1, avail = MAIN_VE * Math.log(m / (m - g.tanks[i]));
+      if (avail >= need) { g.tanks[i] -= m * (1 - Math.exp(-need / MAIN_VE)); need = 0; if (g.tanks[i] <= 0.5) g.tanks.pop(); }
+      else { need -= avail; g.tanks.pop(); }
+    } else {
+      const usable = Math.max(0, g.core - reserve), avail = usable > 0 ? MAIN_VE * Math.log(m / (m - usable)) : 0;
+      if (avail + 1e-6 < need) return null;
+      g.core -= m * (1 - Math.exp(-need / MAIN_VE)); need = 0;
+    }
+  }
+  return g;
+}
+/** Δv disponible con los tanques que se sueltan al vaciarse y la reserva de la nave (fracción del central). */
+export function fsDv(f: FuelState, reserveFrac = SHIP.reserveFrac): number {
+  const g: FuelState = { base: f.base, core: f.core, tanks: [...f.tanks] };
+  let dv = 0;
+  while (g.tanks.length) { const m = fsMass(g), i = g.tanks.length - 1; dv += MAIN_VE * Math.log(m / (m - g.tanks[i])); g.tanks.pop(); }
+  const m = fsMass(g), usable = (1 - reserveFrac) * g.core;
+  return dv + (usable > 0 ? MAIN_VE * Math.log(m / (m - usable)) : 0);
+}
+
+/**
+ * Ebullición del LH₂ (kg/s): fuga térmica del tanque más la luz que absorbe (área efectiva 40 m² × α), menos lo que
+ * extrae el criocooler. Cerca de la Tierra (1361 W/m²) el criocooler da abasto; en Venus (≈ 2600 W/m²) hierven ≈ 250 kg
+ * por día al sol y los tanques se vacían en meses. La usan el sistema y el piloto IA (que la descuenta al esperar).
+ */
+export function tankBoilRate(s: ShipState, irradiance: number, illuminated: number, cryoOn: boolean, exposure = 1): number {
+  const T = SHIP.thermal;
+  const heat = T.tankLeakBase + T.tankAbsorb * irradiance * 40 * illuminated * exposure;
+  const cooling = cryoOn && ok(s, 'cryo') ? T.cryoCooling * health(s, 'cryo') : 0;
+  return Math.max(0, heat - cooling) / T.h2Vaporization;
+}
+
+/**
+ * Cuánto del tanque de LH₂ ve el Sol según la actitud, relativo a tenerlo de costado: el área proyectada del cilindro
+ * (domo de punta · |cos θ| + costado · sen θ, con θ el ángulo entre el eje de la nave y el Sol). De punta, el domo queda
+ * en gran parte a la sombra del módulo habitable (proa al Sol) o del escudo del reactor (popa al Sol): con la popa al Sol
+ * llega ≈ 22 % de la luz, como las etapas criogénicas que se orientan para viajes largos. Unos grados de error ya
+ * cuentan (a 10°, ≈ 39 %).
+ */
+export function tankSunExposure(q: Quat, starDir: Vec3): number {
+  const S = SHIP.thermal.tankShade, c = dot(qRotate(q, v3(1, 0, 0)), starDir), sn = Math.sqrt(Math.max(0, 1 - c * c));
+  return ((c > 0 ? S.endFwd : S.endAft) * Math.abs(c) + S.side * sn) / S.side;
+}
+/** Exposición del tanque con la popa al Sol y el error de apuntado típico del asistente (≈ 2°). */
+export const SHADE_EXPOSURE = (SHIP.thermal.tankShade.endAft * Math.cos(2 * Math.PI / 180) + SHIP.thermal.tankShade.side * Math.sin(2 * Math.PI / 180)) / SHIP.thermal.tankShade.side;
 
 export function inertia(s: ShipState): Vec3 {
-  const f = s.lh2 / SHIP.lh2Max;
-  return v3(SHIP.inertiaDry[0] + f * SHIP.inertiaPropFull[0], SHIP.inertiaDry[1] + f * SHIP.inertiaPropFull[1], SHIP.inertiaDry[2] + f * SHIP.inertiaPropFull[2]);
+  // seca + LH₂ del tanque central + cada desmontable acoplado (su estructura y lo que le queda de LH₂)
+  const D = SHIP.inertiaDry, P = SHIP.inertiaPropFull, T = SHIP.inertiaTank, f = s.lh2 / SHIP.lh2Max;
+  let k = 0;
+  for (const t of s.tanks ?? []) k += (t + SHIP.dropTank.dry) / (SHIP.dropTank.lh2 + SHIP.dropTank.dry);
+  return v3(D[0] + f * P[0] + k * T[0], D[1] + f * P[1] + k * T[1], D[2] + f * P[2] + k * T[2]);
 }
 
 const ok = (s: ShipState, id: string) => s.components[id].status !== 'falla' && s.components[id].status !== 'aislado';
@@ -158,7 +266,7 @@ export function actuate(s: ShipState, c: Controls): Actuation {
   // consumo de hidracina: cada N de empuje cuesta 1/ve kg/s (torque/brazo = empuje de un par)
   const rcsThrust = Math.abs(fx) + Math.abs(fy) + Math.abs(fz)
     + Math.abs(tr.x) / R.armRoll + Math.abs(tr.y) / R.armPitchYaw + Math.abs(tr.z) / R.armPitchYaw;
-  const mainOk = ok(s, 'main') && s.lh2 > 0 && ok(s, 'reactor');
+  const mainOk = ok(s, 'main') && lh2Total(s) > 0 && ok(s, 'reactor');
   const thrustMain = mainOk ? clamp(c.throttle, 0, 1) * SHIP.main.thrust * health(s, 'main') : 0;
   return {
     forceBody: v3(fx + thrustMain, fy, fz),
@@ -241,7 +349,8 @@ export function stepSystems(s: ShipState, env: Environment, inp: SystemsInput, d
   const burning = inp.act.thrustMain > 0;
 
   // ── Propulsante ──
-  s.lh2 = Math.max(0, s.lh2 - inp.act.mdotMain * dt);
+  const dropped = drawLH2(s, inp.act.mdotMain * dt);
+  if (dropped) events.push(`Tanque desmontable vacío soltado (quedan ${s.tanks?.length ?? 0} acoplados).`);
   s.n2h4 = Math.max(0, s.n2h4 - inp.act.mdotRcs * dt);
 
   // ── Generación eléctrica ──
@@ -260,13 +369,18 @@ export function stepSystems(s: ShipState, env: Environment, inp: SystemsInput, d
 
   // ── Cargas ──
   const L = SHIP.loads;
+  // el criorrefrigerador regula su potencia según el calor que tiene que extraer (fuga del aislamiento y Sol sobre los
+  // tanques), con un piso del 15 % para mantener girando las turbinas; a plena extracción pide cryoPower
+  const tankExposure = env.irradiance > 0 ? tankSunExposure(s.q, env.starDir) : 1;
+  const tankHeat = T.tankLeakBase + T.tankAbsorb * env.irradiance * 40 * env.illuminated * tankExposure;
+  const cryoDuty = clamp(tankHeat / T.cryoCooling, 0.15, 1);
   type Load = { id: string; p: number; prio: number; heat: 'cabin' | 'primary' | 'ring' };
   const loads: Load[] = [
     { id: 'Soporte vital', p: ok(s, 'life') ? L.lifeSupport : 0, prio: 0, heat: 'cabin' },
     { id: 'Aviónica', p: L.avionics, prio: 0, heat: 'cabin' },
     { id: 'Bombas', p: L.pumps, prio: 1, heat: 'primary' },
     { id: 'Ruedas', p: SHIP.wheels.powerBase + SHIP.wheels.powerPerNm * (Math.abs(inp.act.torqueWheel.x) + Math.abs(inp.act.torqueWheel.y) + Math.abs(inp.act.torqueWheel.z)), prio: 1, heat: 'cabin' },
-    { id: 'Criocooler', p: s.cryo && ok(s, 'cryo') ? T.cryoPower : 0, prio: 2, heat: 'cabin' },
+    { id: 'Criocooler', p: s.cryo && ok(s, 'cryo') ? T.cryoPower * cryoDuty : 0, prio: 2, heat: 'cabin' },
     { id: 'Comunicaciones', p: ok(s, 'comms') ? L.comms * 0.3 : 0, prio: 3, heat: 'cabin' },
     { id: 'Laboratorio', p: L.lab, prio: 4, heat: 'cabin' },
     { id: 'Pliegue (sostén)', p: inp.warpPowerDraw, prio: 1, heat: 'primary' }, // intercambiador activo del anillo → primario
@@ -355,17 +469,25 @@ export function stepSystems(s: ShipState, env: Environment, inp: SystemsInput, d
   }
 
   // ── Tanque de LH₂: fuga térmica y ebullición ──
-  const tankHeat = T.tankLeakBase + T.tankAbsorb * env.irradiance * 40 * env.illuminated;
-  const cooling = s.cryo && ok(s, 'cryo') && served.some(l => l.id === 'Criocooler') ? T.cryoCooling * health(s, 'cryo') : 0;
-  const excess = Math.max(0, tankHeat - cooling);
-  const boil = Math.min(s.lh2, (excess / T.h2Vaporization) * dt);
-  s.lh2 -= boil; s.boiloff += boil;
+  // la luz que recibe depende de la actitud: con la popa al Sol, el escudo y la estructura de empuje tapan casi todo
+  const boil = Math.min(lh2Total(s), tankBoilRate(s, env.irradiance, env.illuminated, s.cryo && served.some(l => l.id === 'Criocooler'), tankExposure) * dt);
+  if (drawLH2(s, boil)) events.push(`Tanque desmontable vacío (por ebullición) soltado (quedan ${s.tanks?.length ?? 0}).`);
+  s.boiloff += boil;
 
   // ── Radiación ──
-  const shield = s.shelter ? SHIP.life.shelterFactor : SHIP.life.normalFactor;
+  // acoplada, la tripulación vive en los módulos blindados de la estación (como en el refugio de tormentas)
+  const shield = s.shelter || inp.stationUmbilical ? SHIP.life.shelterFactor : SHIP.life.normalFactor;
   s.doseRate = env.doseRateExt * shield;
   s.dose += s.doseRate * dt;
+  // suministros: sin ellos la tripulación aguanta semanas (agua del reciclado, raciones de emergencia), no más
+  const sup0 = s.supplies;
   s.supplies = Math.max(0, s.supplies - dt / 86_400);
+  if (s.supplies <= 0) {
+    const h0 = s.hunger ?? 0;
+    s.hunger = h0 + dt / 86_400;
+    if (sup0 > 0) events.push('Suministros agotados: la tripulación pasa a raciones de emergencia. Sin reponerlos (una estación o un depósito), no sobrevive más de 60 días.');
+    for (const d of [20, 40, 55]) if (h0 < d && s.hunger >= d) events.push(`Tripulación sin suministros hace ${d} días: ${d < 40 ? 'desnutrición' : d < 55 ? 'desnutrición grave' : 'estado crítico'}.`);
+  } else if ((s.hunger ?? 0) > 0) s.hunger = Math.max(0, (s.hunger ?? 0) - dt / 86_400);
 
   // ── Polvo: impactos (proceso de Poisson) ──
   const flux = env.dustDensity * env.dustRelSpeed; // partículas/m²/s
@@ -399,7 +521,7 @@ export function stepSystems(s: ShipState, env: Environment, inp: SystemsInput, d
     radArea: area, irradiance: env.irradiance, illuminated: env.illuminated,
     accel: len(inp.act.forceBody) / m,
     wheelSat: Math.max(Math.abs(s.hw.x), Math.abs(s.hw.y), Math.abs(s.hw.z)) / SHIP.wheels.hMax,
-    rcsUse: inp.act.mdotRcs, mainUse: inp.act.mdotMain, tankHeat, dustFlux: flux,
+    rcsUse: inp.act.mdotRcs, mainUse: inp.act.mdotMain, tankHeat, tankExposure, aeroQ: 0, dustFlux: flux,
     particleRate: env.particleBase + flux * 0.5 * (s.instruments.particles ? 1 : 0), bField: env.bField,
   };
 

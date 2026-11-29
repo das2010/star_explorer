@@ -8,7 +8,7 @@ import { inertia, shipMass } from './ship.ts';
 import { SHIP } from './config.ts';
 import { clamp } from '../core/units.ts';
 
-export type PointMode = 'off' | 'hold' | 'killrot' | 'prograde' | 'retrograde' | 'normal' | 'antinormal' | 'radialout' | 'radialin' | 'target' | 'antitarget' | 'node' | 'custom';
+export type PointMode = 'off' | 'hold' | 'killrot' | 'prograde' | 'retrograde' | 'normal' | 'antinormal' | 'radialout' | 'radialin' | 'target' | 'antitarget' | 'node' | 'custom' | 'sombra';
 export type TransMode = 'off' | 'matchvel' | 'approach' | 'station';
 
 export interface AutopilotState {
@@ -29,12 +29,14 @@ export interface NavContext {
   vRelRef: Vec3; rRelRef: Vec3;          // respecto del cuerpo de referencia elegido
   target: { rRel: Vec3; vRel: Vec3; portAxis?: Vec3 } | null; // objetivo relativo a la nave (estimado)
   nodeDir: Vec3 | null;                  // dirección inercial del Δv de la maniobra
+  /** Unitario hacia la estrella (para la sombra del tanque); null en tránsito. */
+  starDir?: Vec3 | null;
 }
 
 const LABEL: Record<PointMode, string> = {
   off: 'Manual', hold: 'Mantener actitud', killrot: 'Cancelar rotación', prograde: 'Prógrado', retrograde: 'Retrógrado',
   normal: 'Normal', antinormal: 'Antinormal', radialout: 'Radial afuera', radialin: 'Radial adentro', target: 'Hacia el objetivo',
-  antitarget: 'Opuesto al objetivo', node: 'Vector de maniobra', custom: 'Dirección elegida',
+  antitarget: 'Opuesto al objetivo', node: 'Vector de maniobra', custom: 'Dirección elegida', sombra: 'Sombra del tanque (popa al Sol)',
 };
 
 /** Ley de control de actitud: velocidad angular deseada limitada por la autoridad disponible. */
@@ -92,6 +94,7 @@ export function autopilotControls(ap: AutopilotState, s: ShipState, pilot: Contr
     case 'antitarget': dir = nav.target ? scale(nav.target.rRel, -1) : null; break;
     case 'node': dir = nav.nodeDir; break;
     case 'custom': dir = ap.customDir; break;
+    case 'sombra': dir = nav.starDir ? scale(nav.starDir, -1) : null; break;
   }
   if (pilotRot) {
     ap.holdQ = null;

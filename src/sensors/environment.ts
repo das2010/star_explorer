@@ -136,7 +136,7 @@ export function computeEnvironment(u: Universe, sid: string, x: Vec3, vShip: Vec
     const r = len(sub(sys.posOf(b.id, t), x));
     const dS = len(sys.posOf(b.id, t));
     const Teq = Math.pow(((st.lum ?? 0) * (1 - b.surface.albedo)) / (16 * Math.PI * SIGMA_SB * dS * dS), 0.25);
-    pIR += SIGMA_SB * Math.pow(Teq, 4) * Math.pow(b.radius / r, 2);
+    pIR += SIGMA_SB * Math.pow(Teq, 4) * Math.min(1, Math.pow(b.radius / r, 2));
   }
   // radiación: fondo + partículas de fulguraciones (llegan ~30 min/UA después) + cinturones
   let dose = GCR;

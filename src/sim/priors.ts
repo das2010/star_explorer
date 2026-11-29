@@ -174,4 +174,13 @@ export function addSolEphemerides(kb: KnowledgeBase, u: Universe, t: number) {
     tr.mass = { v: b.mass, s: b.mass * 1e-6 };
     tr.facts.push({ key: 'origen', label: 'Procedencia', value: 'Efemérides del sistema solar (órbitas, masas y radios conocidos)', source: 'catalogo', tEmit: t, tRecv: t });
   }
+  // depósitos en los puntos de Lagrange: conocidos por su baliza (posición respecto del par planeta–luna)
+  for (const b of sys.order) {
+    if (!b.lagrange || kb.tracks.has(b.id)) continue;
+    const tr = kb.addTrack({ id: b.id, name: b.name, kind: b.kind, parent: b.parent, systemId: sid, provenance: 'Depósito de combustible con baliza (escenario)' });
+    tr.lagrange = { ...b.lagrange };
+    tr.status = 'observado'; tr.nObs = 1000;
+    tr.radius = { v: b.radius, s: 1 };
+    tr.facts.push({ key: 'origen', label: 'Procedencia', value: `Depósito en el punto L${b.lagrange.point} (baliza de radio)`, source: 'catalogo', tEmit: t, tRecv: t });
+  }
 }

@@ -131,8 +131,9 @@ test('De una órbita terrestre a Mercurio: un vuelo directo pide ≈ 14 km/s y l
   assert.equal(sim.ship.lh2, lh0);
 });
 
-test('De Selene a Marte y a Venus con las órbitas reales: ruta por el perigeo terrestre, sin gastar nada mientras espera la ventana', () => {
-  for (const [to, name] of [['sol-e', 'Marte'], ['sol-c', 'Venus']] as const) {
+test('De Selene a Marte con las órbitas reales: ruta por el perigeo terrestre, espera acoplada sin gastar nada', () => {
+  // (Venus ya no: en el crucero hacia el Sol el LH₂ hierve; ver boiloff.test.ts)
+  for (const [to, name] of [['sol-e', 'Marte']] as const) {
     const sim = new Simulation(catalog, 41, 'selene');
     sim.settings.aiUndock = true;
     const lh0 = sim.ship.lh2;
@@ -142,7 +143,8 @@ test('De Selene a Marte y a Venus con las órbitas reales: ruta por el perigeo t
     const plan = sim.log.find(l => l.text.includes(`ruta a ${name} por el perigeo`))?.text ?? '';
     const total = Number(/Total ≈ ([\d.]+) km\/s/.exec(plan)?.[1] ?? 99);
     assert.ok(total < 3.5, `${name}: ${plan.slice(0, 200)}`);
-    assert.ok(sim.ai.note.includes('esperando para salir'), sim.ai.note);
+    // la ventana está lejos: la espera es acoplada a Selene, que abastece a la tripulación (ver timeskip.test.ts)
+    assert.ok(sim.ship.docked && sim.ai.note.includes('Acoplada a Selene, esperando'), sim.ai.note);
     assert.equal(sim.ship.lh2, lh0, `${name}: no gasta LH₂ mientras espera`);
   }
 });

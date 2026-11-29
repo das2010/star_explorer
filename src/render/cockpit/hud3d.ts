@@ -7,7 +7,7 @@ import type { Simulation } from '../../sim/simulation.ts';
 import { fmtKm, WARP_LEVELS } from '../../sim/simulation.ts';
 import { sub, len, norm, scale, cross, v3, dot } from '../../core/vec3.ts';
 import type { Vec3 } from '../../core/vec3.ts';
-import { qRotate } from '../../core/quat.ts';
+import { qRotate, qRotateInv } from '../../core/quat.ts';
 import { fmtSpeed, fmt } from '../../core/units.ts';
 import { INSTRUMENTS } from '../../sensors/instruments.ts';
 import { stationDef } from '../../universe/stations.ts';
@@ -244,6 +244,12 @@ export class HudLayer {
       if (off > 0.45) {
         const side = norm(sub(dir, scale(fwd, dot(dir, fwd))));
         const a = this.sprite('diamond', C_AMB); this.place(a, eye, norm(add3(fwd, scale(side, 0.12)))); a.scale.set(0.025, 0.025, 1);
+        // rótulo con flecha: hacia dónde girar, cuánto y a qué distancia está (marco de la nave: y a la izquierda, z arriba)
+        const sb = qRotateInv(s.q, side);
+        const ARROWS = ['→', '↗', '↑', '↖', '←', '↙', '↓', '↘'];
+        const arrow = ARROWS[((Math.round(Math.atan2(sb.z, -sb.y) / (Math.PI / 4)) % 8) + 8) % 8];
+        const lt = this.text(); this.place(lt.sprite, eye, norm(add3(fwd, scale(side, 0.17))));
+        lt.set([{ t: `${arrow} ${tr.name}`, c: C_AMB, size: 0.85 }, { t: `${fmt(off * 57.2958, 0)}° · ${fmtKm(d)}`, c: C_WHITE, size: 0.75 }], 'center'); lt.height(0.042);
       }
       // referencias de aproximación al puerto: eje del corredor y alineación
       if (stationDef(sim.targetId) && nav.target.portAxis && d < 3000 && d > 6 && !s.docked) {
@@ -263,6 +269,13 @@ export class HudLayer {
     if (last && sim.t - last.t < 20 && WARP_LEVELS[sim.warpIdx] <= 10) {
       const t = this.text(); this.place(t.sprite, eye, qRotate(s.q, norm(v3(1, 0, 0.27))));
       t.set([{ t: last.text.length > 110 ? last.text.slice(0, 108) + '…' : last.text, c: C_RED }], 'center'); t.height(0.034);
+    }
+    // piloto IA: por qué no hizo lo que se le pidió (si no, «Ir al objetivo» parecía no responder)
+    const nt = sim.aiNotice;
+    if (!sim.ai.active && nt && Date.now() - nt.wall < 15_000) {
+      const t = this.text(); this.place(t.sprite, eye, qRotate(s.q, norm(v3(1, 0, 0.215))));
+      const body = nt.text.length > 150 ? nt.text.slice(0, 148) + '…' : nt.text;
+      t.set([{ t: 'PILOTO IA · NO PUEDE', c: C_AMB, size: 0.85 }, { t: body, c: C_WHITE, size: 0.75 }], 'center'); t.height(0.05);
     }
     // piloto IA: fase y lo que está haciendo, arriba del parabrisas
     if (sim.ai.active) {

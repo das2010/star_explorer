@@ -55,6 +55,19 @@ export function modelSoi(kb: KnowledgeBase, tr: Track, t: number): number {
 }
 
 /** Cuerpo de referencia según el modelo. */
+/**
+ * Referencia para planificar un encuentro con `tgt`: la de la esfera de influencia donde está la nave, salvo para un
+ * depósito en un punto de Lagrange, que se planifica siempre alrededor de su primario (el L1 Tierra–Luna queda apenas
+ * dentro de la esfera de la Luna, pero su movimiento lo manda la Tierra).
+ */
+export function targetReference(kb: KnowledgeBase, sid: string, tgt: Track, x: Vec3, t: number): { id: string; name: string; p: Vec3; v: Vec3; mu: number } {
+  if (tgt.lagrange && tgt.parent) {
+    const tr = kb.tracks.get(tgt.parent), p = kb.predict(tgt.parent, t);
+    if (tr && p) return { id: tr.id, name: tr.name, p: p.r, v: p.v, mu: tr.kind === 'star' ? G * (kb.starMass.get(sid)?.v ?? 0) : G * (tr.mass?.v ?? 0) };
+  }
+  return modelReference(kb, sid, x, t);
+}
+
 export function modelReference(kb: KnowledgeBase, sid: string, x: Vec3, t: number): { id: string; name: string; p: Vec3; v: Vec3; mu: number } {
   const star = [...kb.tracks.values()].find(tr => tr.systemId === sid && tr.kind === 'star')!;
   let best = { id: star.id, name: star.name, p: v3(), v: v3(), mu: G * (kb.starMass.get(sid)?.v ?? 0) };
@@ -102,14 +115,18 @@ export function predictTrajectory(kb: KnowledgeBase, sid: string, r0: Vec3, v0: 
   const mans = maneuvers.filter(m => m.t >= t0 && m.t <= t0 + duration).sort((a, b) => a.t - b.t);
   let bodiesCache: { t: number; b: ModelBody[] } = { t: NaN, b: [] };
   const getBodies = (tt: number) => {
-    if (Math.abs(tt - bodiesCache.t) > Math.max(30, dtS * 0.25)) bodiesCache = { t: tt, b: modelBodies(kb, sid, tt) };
+    // (escrito como «no está cerca» para que el NaN inicial también cargue los cuerpos: con «> umbral» el caché no se
+    // llenaba nunca y el pronóstico salía sin gravedad, en línea recta)
+    if (!(Math.abs(tt - bodiesCache.t) <= Math.max(30, dtS * 0.25))) bodiesCache = { t: tt, b: modelBodies(kb, sid, tt) };
     return bodiesCache.b;
   };
+  // entre dos lecturas del modelo (hasta 30 s), cada cuerpo avanza con su velocidad: sin eso, la Tierra saltaba ≈ 900 km
+  // de una lectura a la siguiente y una órbita baja se deshacía en el pronóstico
   const f: Deriv = (tt, yy, out) => {
-    const bs = getBodies(tt);
+    const bs = getBodies(tt), dt = tt - bodiesCache.t;
     let ax = 0, ay = 0, az = 0;
     for (const b of bs) {
-      const dx = b.p.x - yy[0], dy = b.p.y - yy[1], dz = b.p.z - yy[2];
+      const dx = b.p.x + b.v.x * dt - yy[0], dy = b.p.y + b.v.y * dt - yy[1], dz = b.p.z + b.v.z * dt - yy[2];
       const r2 = dx * dx + dy * dy + dz * dz, rr = Math.sqrt(r2), k = b.mu / (r2 * rr);
       ax += dx * k; ay += dy * k; az += dz * k;
     }
@@ -136,7 +153,7 @@ export function predictTrajectory(kb: KnowledgeBase, sid: string, r0: Vec3, v0: 
     const r = v3(y[0], y[1], y[2]);
     pts.push({ t, r });
     for (const b of getBodies(t)) {
-      const d = len(sub(r, b.p));
+      const d = len(sub(r, add(b.p, scale(b.v, t - bodiesCache.t))));
       if (d < b.r) { events.push({ t, kind: 'impacto', text: `Impacto previsto con ${b.name}`, r, bodyId: b.id }); return { pts, events, closestTarget }; }
       const pd = prevD[b.id];
       if (pd !== undefined && prevDd[b.id] !== undefined && prevDd[b.id] < 0 && d - pd >= 0 && b.kind !== 'star') {
@@ -275,7 +292,7 @@ export function planRendezvous(kb: KnowledgeBase, sid: string, targetId: string,
   const fail = (reason: string): RendezvousPlan => ({ ok: false, reason, refId: '', refName: '', t1: t, dv1: v3(), t2: t, dv2: v3(), dvTotal: 0, rpTransfer: 0 });
   const tgt = kb.tracks.get(targetId);
   if (!tgt || tgt.systemId !== sid || !tgt.parent) return fail('El objetivo no tiene órbita conocida en este sistema.');
-  const ref = modelReference(kb, sid, shipR, t);
+  const ref = targetReference(kb, sid, tgt, shipR, t);
   if (ref.id !== tgt.parent) return fail(`La nave no está en la esfera de influencia de ${kb.tracks.get(tgt.parent)?.name ?? tgt.parent} (referencia actual: ${ref.name}).`);
   const mu = ref.mu;
   const refR = kb.tracks.get(ref.id)?.radius?.v ?? 0;
@@ -336,7 +353,7 @@ export function planIntercept(kb: KnowledgeBase, sid: string, targetId: string, 
   const fail = (reason: string): InterceptPlan => ({ ok: false, reason, refId: '', tBurn, tArrive, dv1: v3(), dv2: v3() });
   const tgt = kb.tracks.get(targetId);
   if (!tgt || tgt.systemId !== sid || !tgt.parent) return fail('El objetivo no tiene órbita conocida en este sistema.');
-  const ref = modelReference(kb, sid, shipR, t);
+  const ref = targetReference(kb, sid, tgt, shipR, t);
   if (ref.id !== tgt.parent) return fail(`fuera de la esfera de influencia de ${kb.tracks.get(tgt.parent)?.name ?? tgt.parent}`);
   const p = kb.predict(targetId, tArrive), q = kb.predict(ref.id, tArrive);
   if (!p || !q || tArrive <= tBurn) return fail('Sin predicción del objetivo.');

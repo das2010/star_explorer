@@ -8,8 +8,8 @@ import { sub, len, norm, dot, cross, scale, add, v3 } from '../../core/vec3.ts';
 import type { Vec3 } from '../../core/vec3.ts';
 import { qRotateInv, qRotate } from '../../core/quat.ts';
 import { fmt, fmtSpeed, fmtDuration, fmtDate, G } from '../../core/units.ts';
-import { SHIP, WARP, MAIN_VE } from '../../ship/config.ts';
-import { shipMass } from '../../ship/ship.ts';
+import { SHIP, WARP } from '../../ship/config.ts';
+import { shipMass, lh2Total, lh2Capacity, fuelState, fsDv } from '../../ship/ship.ts';
 import { transitProgress } from '../../ship/warp.ts';
 import { propagate } from '../../physics/kepler.ts';
 import { STEPS } from '../../mission/mission.ts';
@@ -304,7 +304,8 @@ export function warnings(sim: Simulation): { text: string; level: 'red' | 'amber
   if (s.tel.powerShed.length) out.push({ text: `DESCONEXIÓN: ${s.tel.powerShed.join(', ')}`, level: 'amber', comp: 'power' });
   if (s.doseRate * 3600 > 2e-3) out.push({ text: `RADIACIÓN ${fmt(s.doseRate * 3.6e6, 1)} mSv/h`, level: 'red', comp: 'rad' });
   if (!s.radDeployed && !s.docked) out.push({ text: 'RADIADORES PLEGADOS', level: 'amber', comp: 'radiators' });
-  if (s.lh2 < 2000) out.push({ text: `LH₂ BAJO ${fmt(s.lh2, 0)} kg`, level: 'amber' });
+  if (lh2Total(s) < 0.07 * lh2Capacity()) out.push({ text: `LH₂ BAJO ${fmt(lh2Total(s), 0)} kg`, level: 'amber' });
+  if ((s.hunger ?? 0) > 0 || (s.supplies < 15 && !s.docked)) out.push({ text: s.supplies <= 0 ? `SIN SUMINISTROS ${fmt(s.hunger ?? 0, 0)} d` : `SUMINISTROS ${fmt(s.supplies, 0)} d`, level: s.supplies <= 0 ? 'red' : 'amber' });
   return out;
 }
 
@@ -312,8 +313,8 @@ export function drawStatus(scr: Screen, sim: Simulation) {
   const x = frame(scr, 'NAVE');
   const W = scr.w, H = scr.h;
   const s = sim.ship, t = s.tel;
-  const m = shipMass(s);
-  const dv = MAIN_VE * Math.log(m / Math.max(1, m - s.lh2));
+  // Δv por etapas (los tanques desmontables se sueltan al vaciarse), sin la reserva
+  const dv = fsDv(fuelState(s), 0);
   const L = W * 0.03, C2 = W * 0.52;
   const row = (col: number, i: number, k: string, v: string, f: number | null, c = COL.white, mark?: number, barCol = COL.amber) => {
     const y = H * (0.25 + i * 0.155);
@@ -323,8 +324,9 @@ export function drawStatus(scr: Screen, sim: Simulation) {
   };
   row(L, 0, 'POTENCIA', `${fmt(t.powerGen / 1e3, 0)}/${fmt(t.powerLoad / 1e3, 0)} kW`, t.powerLoad / Math.max(1, t.powerGen + (s.docked ? 500e3 : 0)), t.powerShed.length ? COL.red : COL.white);
   row(L, 1, 'BATERÍA', `${fmt(s.battery / SHIP.battery.capacity * 100, 0)} %`, s.battery / SHIP.battery.capacity);
-  row(L, 2, 'ACUMULADOR', `${fmt(s.accumulator / 1e9, 2)} GJ`, s.accumulator / SHIP.accumulator.capacity, s.accumulator >= WARP.formationEnergy ? COL.white : COL.amber, WARP.formationEnergy / SHIP.accumulator.capacity, COL.violet);
-  row(L, 3, 'LH₂ · Δv', `${fmt(s.lh2 / 1e3, 1)} t · ${fmt(dv / 1e3, 2)} km/s`, s.lh2 / SHIP.lh2Max);
+  if (SHIP.warp) row(L, 2, 'ACUMULADOR', `${fmt(s.accumulator / 1e9, 2)} GJ`, s.accumulator / SHIP.accumulator.capacity, s.accumulator >= WARP.formationEnergy ? COL.white : COL.amber, WARP.formationEnergy / SHIP.accumulator.capacity, COL.violet);
+  else row(L, 2, 'TANQUES', `${s.tanks?.length ?? 0}/${SHIP.dropTank.slots} · ${fmt(s.supplies, 0)} d`, (s.tanks?.length ?? 0) / Math.max(1, SHIP.dropTank.slots));
+  row(L, 3, 'LH₂ · Δv', `${fmt(lh2Total(s) / 1e3, 1)} t · ${fmt(dv / 1e3, 2)} km/s`, lh2Total(s) / lh2Capacity());
   row(C2, 0, 'PRIMARIO', `${fmt(s.tPrimary, 0)} K`, s.tPrimary / 760, s.tPrimary > 735 ? COL.red : s.tPrimary > 700 ? COL.amber : COL.white, 735 / 760, s.tPrimary > 735 ? COL.red : COL.amber);
   row(C2, 1, 'ANILLO', `${fmt(s.tRing, 0)} K`, s.tRing / WARP.ringFailT, s.tRing > WARP.ringFormMaxT ? COL.amber : COL.white, WARP.ringFormMaxT / WARP.ringFailT, s.tRing > WARP.ringFormMaxT ? COL.red : COL.amber);
   row(C2, 2, 'CABINA', `${fmt(s.tCabin, 1)} K`, (s.tCabin - 270) / 60, s.tCabin > 308 ? COL.red : COL.white, (308 - 270) / 60);
@@ -369,7 +371,7 @@ export function drawStrip(scr: Screen, sim: Simulation) {
   txt(x, mode, W * 0.228, H * 0.68, fs * 0.78, applied > 0 ? COL.white : rcs ? COL.cyan : s.docked ? COL.cyan : COL.grey, 'center', SANS, 600);
   // asistentes
   const ap = sim.ap;
-  const ptLabel: Record<string, string> = { off: 'MANUAL', hold: 'MANTENER', killrot: 'ANULAR ROT', prograde: 'PRÓGRADO', retrograde: 'RETRÓGRADO', normal: 'NORMAL', antinormal: 'ANTINORMAL', radialout: 'RADIAL +', radialin: 'RADIAL −', target: 'OBJETIVO', antitarget: 'OPUESTO OBJ', node: 'NODO', custom: 'DIRECCIÓN' };
+  const ptLabel: Record<string, string> = { off: 'MANUAL', hold: 'MANTENER', killrot: 'ANULAR ROT', prograde: 'PRÓGRADO', retrograde: 'RETRÓGRADO', normal: 'NORMAL', antinormal: 'ANTINORMAL', radialout: 'RADIAL +', radialin: 'RADIAL −', target: 'OBJETIVO', antitarget: 'OPUESTO OBJ', node: 'NODO', custom: 'DIRECCIÓN', sombra: 'SOMBRA LH₂' };
   let asst = ptLabel[ap.point] ?? ap.point.toUpperCase();
   if (sim.ai.active) asst = 'IA ' + PHASE_LABEL[sim.ai.phase];
   if (ap.trans !== 'off') asst += ` · ${ap.trans === 'approach' ? 'APROX' : ap.trans === 'matchvel' ? 'IGUALAR' : 'ESTACIÓN'}`;

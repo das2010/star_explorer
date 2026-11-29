@@ -8,6 +8,7 @@ import type { Mat } from './matrix.ts';
 import { mat, eye, mul, T, addM, inv, symmetrize } from './matrix.ts';
 import { G, C } from '../core/units.ts';
 import type { BodyKind } from '../universe/system.ts';
+import { lagrangeRatio } from '../universe/lagrange.ts';
 
 export type KStatus = 'desconocido' | 'inferido' | 'observado';
 export type FactSource = 'catalogo' | 'remoto' | 'petrel' | 'medido' | 'inferido' | 'ficcion';
@@ -43,6 +44,8 @@ export interface Track {
   planeN?: Vec3;                   // normal del plano orbital conocida (la fase puede haberse perdido)               // inicio del arco de observación actual (tras una (re)inicialización)
   facts: Fact[];
   provenance: string;
+  /** En un punto de Lagrange (depósito con baliza): se predice con su primario y su secundario, sin órbita propia. */
+  lagrange?: { primary: string; secondary: string; point: 1 | 2 };
 }
 
 export interface ShipNav {
@@ -147,6 +150,17 @@ export class KnowledgeBase {
     const tr = this.tracks.get(id);
     if (!tr || depth > 4) return null;
     if (tr.kind === 'star') return { r: v3(), v: v3(), sigma: 0, sigAlong: 0, sigCross: 0, age: t - tr.lastEmit };
+    if (tr.lagrange) {
+      // depósito en un punto de Lagrange: su baliza da la posición respecto del par (el error es el de sus efemérides)
+      const L = tr.lagrange, a = this.predict(L.primary, t, depth + 1), b = this.predict(L.secondary, t, depth + 1);
+      const ta = this.tracks.get(L.primary), tb = this.tracks.get(L.secondary);
+      const m1 = ta?.kind === 'star' ? this.starMass.get(ta.systemId)?.v ?? 0 : ta?.mass?.v ?? 0, m2 = tb?.mass?.v ?? 0;
+      if (!a || !b || !(m1 > 0)) return null;
+      const k = lagrangeRatio(G * m1, G * m2, L.point);
+      const r = add(a.r, scale(sub(b.r, a.r), k)), v = add(a.v, scale(sub(b.v, a.v), k));
+      const sg = Math.hypot((1 - k) * a.sigma + k * b.sigma, 50);
+      return { r, v, sigma: sg, sigAlong: sg, sigCross: sg, age: 0 };
+    }
     if (!tr.parent) return null;
     const par = this.predict(tr.parent, t, depth + 1);
     if (!par) return null;

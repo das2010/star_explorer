@@ -5,7 +5,7 @@ import { add, sub, scale, len, len2, norm, v3, dot } from '../core/vec3.ts';
 import type { Universe } from '../universe/universe.ts';
 import type { ShipState } from './ship.ts';
 import { shipMass } from './ship.ts';
-import { WARP } from './config.ts';
+import { WARP, SHIP } from './config.ts';
 import { C, LY, DEG } from '../core/units.ts';
 import type { Rng } from '../core/rng.ts';
 
@@ -52,6 +52,7 @@ export const transitTime = (distance: number, vEffC: number) => distance / (vEff
 export function formationBlockers(u: Universe, ship: ShipState, plan: WarpPlan | null, t: number, opts: { mainOn: boolean }): string[] {
   const out: string[] = [];
   if (ship.systemId === 'transito') { out.push('Ya en tránsito.'); return out; }
+  if (!SHIP.warp) { out.push(`La ${SHIP.name} no tiene motor de pliegue: viaja con el motor dentro del sistema.`); return out; }
   if (ship.docked) out.push('Acoplada a la estación.');
   const tau = u.tau(ship.systemId, ship.r, t);
   if (tau >= WARP.tauMax) out.push(`Gradiente de marea ${tau.toExponential(1)} s⁻² ≥ ${WARP.tauMax.toExponential(0)} (alejarse de los cuerpos masivos).`);

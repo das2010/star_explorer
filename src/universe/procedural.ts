@@ -135,6 +135,16 @@ const SOL_MOONS: [string, string, string, number, number, number, number, number
   ['nereida', 'Nereida', 'sol-i', 5_513_818, 0.7507, 7.09, 3.1e19, 170, 0.155, 'barren', ['hielo sucio']],
 ];
 
+/** Depósitos de combustible en el L1 de los pares planeta–luna (Marte: Sol–Marte): [id, nombre, primario, secundario]. */
+export const SOL_DEPOTS: [string, string, string, string][] = [
+  ['dep-tierra', 'Depósito Tierra–Luna L1', 'sol-d', 'luna'],
+  ['dep-marte', 'Depósito Sol–Marte L1', 'sol', 'sol-e'],
+  ['dep-jupiter', 'Depósito Júpiter–Calisto L1', 'sol-f', 'calisto'],
+  ['dep-saturno', 'Depósito Saturno–Titán L1', 'sol-g', 'titan'],
+  ['dep-urano', 'Depósito Urano–Titania L1', 'sol-h', 'titania'],
+  ['dep-neptuno', 'Depósito Neptuno–Tritón L1', 'sol-i', 'triton'],
+];
+
 /** Normal de la eclíptica de un polo dado en coordenadas ecuatoriales (oblicuidad J2000). */
 function poleToEcliptic(raDeg: number, decDeg: number) {
   const a = raDeg * DEG, d = decDeg * DEG, e = 23.4392911 * DEG;
@@ -212,6 +222,14 @@ export function systemFromCatalog(st: CatalogStar): SystemDef {
         elements: el(aKm * 1e3, e, pln.i, pln.raan, rm() * 360, rm() * 360, pl.mass, mass),
         surface: { albedo: alb, emissivity: 0.9, composition: comp, tidallyLocked: id !== 'nereida' },
         look: { type: look, teq: equilibriumTemp(1, aPlanet, alb), seed: hashSeed(id) % 100000 } });
+    }
+    // depósitos de combustible de las naves de larga distancia, en el L1 de cada par planeta–luna grande (en Marte, sin una
+    // luna grande, el L1 del Sol y Marte): tanques llenos de LH₂ y suministros, con baliza (escenario)
+    for (const [id, name, pri, sec] of SOL_DEPOTS) {
+      // el «padre» es el primario: su movimiento lo manda él (el L1 Tierra–Luna queda apenas dentro de la esfera de la Luna)
+      bodies.push({ id, name, kind: 'station', parent: pri, mass: 2.4e6, radius: 45, provenance: 'escenario',
+        lagrange: { primary: pri, secondary: sec, point: 1 },
+        surface: { albedo: 0.55, emissivity: 0.8, composition: ['tanques de LH₂', 'aislamiento multicapa', 'celosía', 'brazo robótico'], crossSection: 1_800 } });
     }
   } else {
     const named = st.pl ?? [];

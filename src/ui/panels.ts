@@ -6,16 +6,22 @@ import { v3, sub, add, scale, len, norm, cross, dot, anyPerp } from '../core/vec
 import { fmt, fmtSpeed, fmtDuration, fmtEnergy, fmtPower, fmtMass, fmtDate, AU, G, LY, C, M_SUN, DAY, HOUR, YEAR } from '../core/units.ts';
 import { solveWarp, localDir, modelBodies, modelPhi, shipOrbit, predictTrajectory, modelSoi } from '../nav/planner.ts';
 import type { WarpSolution } from '../nav/planner.ts';
+import type { Track } from '../nav/knowledge.ts';
 import { elementsFromState, propagate, stateAt, orbitSummary } from '../physics/kepler.ts';
 import { WARP, SHIP, MAIN_VE } from '../ship/config.ts';
-import { shipMass, INSTRUMENT_POWER } from '../ship/ship.ts';
+import { shipMass, INSTRUMENT_POWER, tankBoilRate, SHADE_EXPOSURE, lh2Total, fuelState, fsDv } from '../ship/ship.ts';
 import type { InstrumentId } from '../ship/ship.ts';
 import { INSTRUMENTS } from '../sensors/instruments.ts';
 import { STEPS, stepText } from '../mission/mission.ts';
 import { stationDef } from '../universe/stations.ts';
+import { stationOps, setStationOp, startDepotSwap } from '../sim/stationOps.ts';
 import { transitProgress, holdPower } from '../ship/warp.ts';
 import { burnDuration } from '../ship/autopilot.ts';
-import { engageAi, disengageAi, gotoBlocker, PHASE_LABEL } from '../sim/aipilot.ts';
+import { engageAi, disengageAi, gotoBlocker, PHASE_LABEL, aiTrip } from '../sim/aipilot.ts';
+import type { AiPhase } from '../sim/aipilot.ts';
+import { dvAvailable, fuelPlan } from '../sim/orbiter.ts';
+import { tripEstimate } from '../nav/tripEstimate.ts';
+import { skipTarget, SKIP_MIN } from '../sim/timeskip.ts';
 import { engageVoyage, confirmVoyageWarp, voyageRoute } from '../sim/voyage.ts';
 import { planetOf, levelReaches } from '../sim/carry.ts';
 import { displayName, starIdForSys, sysIdForStar } from '../universe/procedural.ts';
@@ -27,6 +33,31 @@ import { stellarFromSpectral, blackbodyRGB } from '../universe/stellar.ts';
 
 export type Tab = 'nav' | 'warp' | 'sci' | 'sys' | 'gal' | 'mis';
 const TAB_NAMES: Record<Tab, string> = { mis: 'BITÁCORA', nav: 'NAV', warp: 'PLIEGUE', sci: 'CIENCIA', sys: 'SISTEMAS', gal: 'CARTA' };
+
+/** Filtro por tipo de la lista de objetivos. */
+type NavKind = 'all' | 'planet' | 'moon' | 'station' | 'other';
+const NAV_KIND: Record<NavKind, string> = { all: 'Todos', planet: 'Planetas', moon: 'Lunas', station: 'Estaciones', other: 'Otros' };
+const kindClass = (k: string): NavKind => (k === 'planet' || k === 'moon' || k === 'station' ? k : 'other');
+const TRACK_KIND: Record<string, string> = { planet: 'planeta', moon: 'luna', station: 'estación', probe: 'sonda', asteroid: 'asteroide', comet: 'cometa' };
+/** Con artículo: «luna de la Tierra». */
+const withArticle = (n: string) => ({ Tierra: 'la Tierra', Luna: 'la Luna' } as Record<string, string>)[n] ?? n;
+/** «de la Tierra», «del Sol», «de Marte». */
+const deName = (n: string) => n === 'Sol' ? 'del Sol' : `de ${withArticle(n)}`;
+/** Centro del mapa de NAV. */
+type NavCenter = 'ref' | 'ship' | 'target' | 'fit';
+const NAV_CENTER: Record<NavCenter, string> = { ref: 'referencia', ship: 'nave', target: 'objetivo', fit: 'nave y objetivo' };
+/** Secuencia de fases de cada orden del piloto IA (para la barra de progreso de la consola). */
+const AI_SEQ: Partial<Record<string, AiPhase[]>> = {
+  orbit: ['plan', 'salida', 'transferencia', 'llegada', 'captura'],
+  goto: ['plan', 'transferencia', 'igualar', 'acercamiento', 'aproximacion', 'estacion'],
+  voyage: ['ruta', 'escape', 'carga', 'armado', 'formacion', 'transito'],
+};
+const PH_SHORT: Partial<Record<AiPhase, string>> = {
+  plan: 'Plan', salida: 'Salida', transferencia: 'Transferencia', llegada: 'Llegada', captura: 'Captura', igualar: 'Igualar',
+  acercamiento: 'Acercamiento', aproximacion: 'Aprox. final', estacion: 'En estación', ruta: 'Ruta', escape: 'Escape',
+  carga: 'Carga', armado: 'Armado', formacion: 'Formación', transito: 'Tránsito', aerofrenado: 'Aerofrenado', sobrevuelo: 'Asistencia',
+};
+const NAV_PREFS_KEY = 'star-explorer-nav';
 
 const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 const tag = (src: string) => `<span class="tag ${src}">${({ catalogo: 'catálogo', remoto: 'remoto', petrel: 'Petrel', medido: 'medido', inferido: 'inferido', ficcion: 'ficción', generado: 'generado', observado: 'observado', desconocido: 'desconocido' } as Record<string, string>)[src] ?? src}</span>`;
@@ -73,12 +104,17 @@ export class Panels {
     gfxPreset: 'alta', ...GFX_PRESETS.alta, exposure: 1, fovScale: 1, fpsCap: 0, showFps: false, msaa: true, dynRes: true, dynMin: 0.5,
   };
   // estado de formularios
-  nav = { q: '', zoom: 0, center: 'ref' as 'ref' | 'ship', when: 'apo' as 'now' | 'apo' | 'peri' | 'min', minutes: 10, dv: v3(0, 0, 0), traj: null as ReturnType<typeof predictTrajectory> | null, trajT: -1e9 };
+  nav = { q: '', kind: 'all' as NavKind, sort: 'dist' as 'dist' | 'tree', pts: [] as { id: string; x: number; y: number }[], zoom: 0, center: 'ref' as NavCenter, when: 'apo' as 'now' | 'apo' | 'peri' | 'min', minutes: 10, dv: v3(0, 0, 0), traj: null as ReturnType<typeof predictTrajectory> | null, trajT: -1e9, trajRef: '' };
   wp = { dest: 'gj784', center: 'gj784', az: 180, el: 0, vEff: 400, reserve: true, alt: true, zoom: 0, sol: null as WarpSolution | null, alts: null as WarpSolution | null, solT: -1e9, key: '' };
   sci = { inst: 'cam' as InstrumentId, dur: 60, mode: 'medir' as 'medir' | 'barrido' | 'seguir' };
   gal = { yaw: 0.6, pitch: 0.5, radius: 24, q: '', sel: null as string | null, pts: [] as { id: string; x: number; y: number }[], routeKey: '', route: null as Route | null, routeWhy: '' as string | null, final: '' };
   /** Último objetivo que vio cada consola NAV (para mostrar el nuevo en la lista sin pisar el desplazamiento). */
   private navSeenTarget = new Map<string, string | null>();
+  /** Distancia al comienzo de la orden del piloto IA (barra de progreso) y última fase conocida de su secuencia. */
+  private aiStart: { key: string; d0: number } | null = null;
+  private aiSeqIdx = 0;
+  /** Último clic en una fila de la lista (dos clics seguidos: ir con el piloto IA). */
+  private lastRowClick: { v: string; t: number } | null = null;
   onSave: () => void = () => {};
   onLoad: () => void = () => {};
   audioToggle: () => void = () => {};
@@ -91,6 +127,11 @@ export class Panels {
 
   constructor(sim: Simulation, hosts: { id: string; title: string; key: string; tabs: Tab[]; root: HTMLElement }[] = []) {
     this.sim = sim;
+    try {
+      const p = JSON.parse(localStorage.getItem(NAV_PREFS_KEY) ?? '{}') as { kind?: NavKind; sort?: 'dist' | 'tree' };
+      if (p.kind && p.kind in NAV_KIND) this.nav.kind = p.kind;
+      if (p.sort === 'tree' || p.sort === 'dist') this.nav.sort = p.sort;
+    } catch { /* sin almacenamiento */ }
     for (const h of hosts) this.addHost(h);
     let drag: { x: number; y: number } | null = null;
     window.addEventListener('pointermove', e => { if (drag) { this.gal.yaw += (e.clientX - drag.x) * 0.01; this.gal.pitch = Math.max(-1.5, Math.min(1.5, this.gal.pitch + (e.clientY - drag.y) * 0.01)); drag = { x: e.clientX, y: e.clientY }; this.drawGalaxy(); } });
@@ -105,9 +146,20 @@ export class Panels {
         for (const p of this.gal.pts) { const d = Math.hypot(p.x - px, p.y - py); if (d < bd) { bd = d; best = p.id; } }
         if (best) { this.pickStar(best); this.render(true); }
       }
+      // mapa de NAV: un clic sobre un cuerpo lo elige como objetivo
+      if (down && cv.id === 'navmap' && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 4) {
+        const k = cv.width / Math.max(1, cv.clientWidth), px = e.offsetX * k, py = e.offsetY * k;
+        let best: string | null = null, bd = 14;
+        for (const p of this.nav.pts) { const d = Math.hypot(p.x - px, p.y - py); if (d < bd) { bd = d; best = p.id; } }
+        if (best) this.runAction('tgt', best);
+      }
       down = null;
     });
-    document.addEventListener('pointerdown', e => { if ((e.target as HTMLElement).id === 'galmap') { drag = { x: e.clientX, y: e.clientY }; down = { x: e.clientX, y: e.clientY }; } });
+    document.addEventListener('pointerdown', e => {
+      const id = (e.target as HTMLElement).id;
+      if (id === 'galmap') { drag = { x: e.clientX, y: e.clientY }; down = { x: e.clientX, y: e.clientY }; }
+      else if (id === 'navmap') down = { x: e.clientX, y: e.clientY };
+    });
   }
 
   private addHost(h: { id: string; title: string; key: string; tabs: Tab[]; root: HTMLElement }) {
@@ -124,7 +176,11 @@ export class Panels {
     host.body.addEventListener('keydown', e => {
       const t = e.target as HTMLInputElement;
       if (t.dataset?.bind !== 'tgtq') return;
-      if (e.key === 'Enter') { const first = host.body.querySelector<HTMLElement>('.tlist .trow'); if (first?.dataset.v) { this.runAction('tgt', first.dataset.v); this.nav.q = ''; this.renderHost(host, true); } e.preventDefault(); }
+      if (e.key === 'Enter') {
+        const first = host.body.querySelector<HTMLElement>('.tlist .trow');
+        if (first?.dataset.v) { this.runAction('tgt', first.dataset.v); if (e.shiftKey) this.runAction('ai', 'goto'); this.nav.q = ''; this.renderHost(host, true); }
+        e.preventDefault();
+      }
       else if (e.key === 'Escape' && t.value) { this.nav.q = ''; this.renderHost(host, true); e.stopPropagation(); }
     });
     host.body.addEventListener('wheel', e => {
@@ -195,6 +251,20 @@ export class Panels {
   }
 
   // ── NAV ────────────────────────────────────────────────────────────────────
+  /** Acoplada a un depósito de combustible: inventario y mandos (cambio de tanques, carga del central, suministros). */
+  private depotHtml(): string {
+    const s = this.sim, id = s.ship.docked, d = stationDef(id);
+    if (!id || !d?.depot) return '';
+    const o = stationOps(s, id), D = SHIP.dropTank, sh = s.ship;
+    const full = (sh.tanks ?? []).filter(t => t >= 0.98 * D.lh2).length;
+    return `<div class="box"><b class="cy">${esc(d.name.toUpperCase())}</b> <span class="dim">· ${esc(d.place)}</span>
+      <div class="kv"><span class="k">En el depósito</span><span>${o.tanks} tanques llenos · ${fmtMass(o.lh2)} de LH₂</span>
+      ${D.slots ? `<span class="k">Tanques de la nave</span><span>${sh.tanks?.length ?? 0} de ${D.slots} acoplados, ${full} llenos${o.swap ? ` · brazo robótico trabajando (próximo en ${fmtDuration(Math.max(0, o.swapT - s.t))})` : ''}</span>` : ''}
+      <span class="k">Tanque central</span><span>${fmtMass(sh.lh2)} de ${fmtMass(SHIP.lh2Max)}${o.feedLH2 ? ' · cargando' : ''}</span>
+      <span class="k">Suministros</span><span>${fmt(sh.supplies, 0)} de ${SHIP.life.supplyDays} días${sh.supplies < SHIP.life.supplyDays - 1 ? ' · cargando módulos' : ''}</span></div>
+      <div class="row">${D.slots ? `<button data-act="depotswap" class="${o.swap ? 'on' : ''}" ${o.tanks <= 0 && !o.swap ? 'disabled' : ''}>${o.swap ? 'Detener el cambio de tanques' : 'Cambiar tanques (vacíos y a medio llenar por llenos)'}</button>` : ''}<button data-act="depotfeed" class="${o.feedLH2 ? 'on' : ''}" ${sh.lh2 >= SHIP.lh2Max - 1 && !o.feedLH2 ? 'disabled' : ''}>${o.feedLH2 ? 'Detener la carga' : 'Cargar el tanque central'}</button></div></div>`;
+  }
+
   private navHtml(): string {
     const s = this.sim;
     if (s.ship.systemId === 'transito') return '<h3>Navegación</h3><p class="note">Dentro de la burbuja no hay navegación convencional. Ver PLIEGUE.</p>';
@@ -207,7 +277,11 @@ export class Panels {
     const refOpts = tracks.filter(t => t.kind === 'star' || (t.mass && t.mass.v > 1e18) || t.kind === 'station');
     const sum = orb.sum;
     const node = this.maneuverPreview();
-    return `${this.targetHtml()}<h3>Órbita estimada</h3>
+    const dvT = len(this.nav.dv), dvAv = dvAvailable(s);
+    // Δv de una componente: campo numérico con pasos de 10 y 100 m/s a los costados
+    const dvRow = (ax: 'x' | 'y' | 'z', label: string) => `<div class="row"><span class="lbl">${label}</span><button class="step" data-act="dvstep" data-v="${ax}:-100">−100</button><button class="step" data-act="dvstep" data-v="${ax}:-10">−10</button><input type="number" step="1" data-bind="dv${ax}" value="${this.nav.dv[ax]}"><button class="step" data-act="dvstep" data-v="${ax}:10">+10</button><button class="step" data-act="dvstep" data-v="${ax}:100">+100</button></div>`;
+    const ctr: NavCenter = (this.nav.center === 'target' || this.nav.center === 'fit') && !s.targetId ? 'ref' : this.nav.center;
+    return `${this.depotHtml()}${this.targetHtml(orb.ref.id)}<h3>Órbita estimada</h3>
       <div class="row"><span class="lbl">Referencia</span><select data-bind="ref"><option value="">automática (${esc(orb.ref.name)})</option>${refOpts.map(t => `<option value="${t.id}" ${s.refId === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></div>
       <div class="kv">
         <span class="k">Velocidad</span><span>${fmtSpeed(len(orb.vRel))} rel. ${esc(orb.ref.name)}</span>
@@ -219,14 +293,16 @@ export class Panels {
         <span class="k">Posición propia</span><span>±${fmtKm(s.kb.ship.sigR)} <button data-act="fix">Fijar posición</button></span>
       </div>
       <canvas id="navmap" class="map" width="416" height="360"></canvas>
-      <div class="row"><button data-act="navzoom" data-v="-1">+</button><button data-act="navzoom" data-v="1">−</button><button data-act="navcenter">Centrar en ${this.nav.center === 'ref' ? 'nave' : 'referencia'}</button><span class="note">— trayectoria prevista con el modelo; ⋯ zona de marea; ○ elipse 1σ</span></div>
+      <div class="row"><button data-act="navzoom" data-v="-1">+</button><button data-act="navzoom" data-v="1">−</button><button data-act="navcenter">Centro: ${NAV_CENTER[ctr === 'fit' ? 'ref' : ctr]}</button><button data-act="navfit" class="${ctr === 'fit' ? 'on' : ''}" ${s.targetId ? '' : 'disabled'}>Encuadrar nave y objetivo</button></div>
+      <p class="note">— trayectoria prevista con el modelo · ⋯ zona de marea · ○ elipse 1σ · clic en un cuerpo: objetivo · rueda: zoom</p>
       ${s.stationHere() && !s.ship.docked ? `<div class="row"><button data-act="tug" class="warn" ${s.flags.tugEta ? 'disabled' : ''}>${s.flags.tugEta ? 'Remolque en camino' : `Pedir remolque a ${stationDef(s.stationHere())?.short}`}</button><span class="note">Si no podés llegar al puerto por tus medios.</span></div>` : ''}
       <h3>Maniobra</h3>
       <div class="row"><span class="lbl">Momento</span><select data-bind="when"><option value="now" ${this.nav.when === 'now' ? 'selected' : ''}>en 2 min</option><option value="apo" ${this.nav.when === 'apo' ? 'selected' : ''}>próximo apoastro</option><option value="peri" ${this.nav.when === 'peri' ? 'selected' : ''}>próximo periastro</option><option value="min" ${this.nav.when === 'min' ? 'selected' : ''}>dentro de N min</option></select>
         ${this.nav.when === 'min' ? `<input type="number" data-bind="minutes" value="${this.nav.minutes}" min="1"> min` : ''}</div>
-      <div class="row"><span class="lbl">Δv prógrado (m/s)</span><input type="number" step="1" data-bind="dvx" value="${this.nav.dv.x}"></div>
-      <div class="row"><span class="lbl">Δv normal (m/s)</span><input type="number" step="1" data-bind="dvy" value="${this.nav.dv.y}"></div>
-      <div class="row"><span class="lbl">Δv radial + afuera (m/s)</span><input type="number" step="1" data-bind="dvz" value="${this.nav.dv.z}"></div>
+      ${dvRow('x', 'Δv prógrado (m/s)')}
+      ${dvRow('y', 'Δv normal (m/s)')}
+      ${dvRow('z', 'Δv radial + afuera (m/s)')}
+      <div class="row"><span class="lbl">Δv total</span><span class="num ${dvT > dvAv ? 'bad' : ''}">${fmt(dvT, 0)} de ${fmt(dvAv, 0)} m/s disponibles${dvT > dvAv ? ' — no alcanza el LH₂' : ''}</span><div class="pbar small ${dvT > dvAv ? 'over' : ''}"><i style="width:${Math.min(100, dvAv > 0 ? dvT / dvAv * 100 : 100).toFixed(1)}%"></i></div></div>
       ${node ? `<div class="box"><div class="kv">
         <span class="k">En</span><span>${fmtDuration(node.t - s.t)}</span>
         <span class="k">Encendido</span><span>${fmt(node.burn, 0)} s · ${fmtMass(node.prop)} LH₂</span>
@@ -237,34 +313,164 @@ export class Panels {
       <p class="note">El asistente orienta la nave al vector de maniobra y enciende el motor principal centrado en el nodo. Podés intervenir en cualquier momento (cualquier tecla de rotación toma el control).</p>`;
   }
 
-  /** Lista de contactos para elegir el objetivo y mandos del piloto IA (arriba de la consola NAV). */
-  private targetHtml(): string {
+  /** Lista de contactos para elegir el objetivo y mandos del piloto IA (arriba de la consola NAV). refId: cuerpo de
+   *  referencia actual (su fila muestra la altitud en lugar de la distancia al centro). */
+  private targetHtml(refId: string | null = null): string {
     const s = this.sim;
     const ai = s.ai;
-    const KIND: Record<string, string> = { planet: 'planeta', moon: 'luna', station: 'estación', probe: 'sonda', asteroid: 'asteroide', comet: 'cometa' };
     // buscador (con muchos contactos: el sistema solar tiene más de 30): sin acentos ni mayúsculas
-    const norm = (x: string) => x.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+    const norm = (x: string) => x.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
     const all = s.targetCandidates(), q = norm(this.nav.q.trim());
-    const shown = q ? all.filter(({ tr }) => norm(tr.name).includes(q)) : all;
+    const counts: Partial<Record<NavKind, number>> = {};
+    for (const { tr } of all) { const k = kindClass(tr.kind); counts[k] = (counts[k] ?? 0) + 1; }
+    const kindF: NavKind = this.nav.kind !== 'all' && counts[this.nav.kind] ? this.nav.kind : 'all';
+    let shown = all.filter(({ tr }) => (kindF === 'all' || kindClass(tr.kind) === kindF) && (!q || norm(tr.name).includes(q)));
+    const depth = new Map<string, number>();
+    if (this.nav.sort === 'tree') shown = this.treeOrder(shown, all, depth);
     const rows = shown.map(({ tr, d }) => {
       const sel = tr.id === s.targetId;
-      // con muchas lunas, de quién es cada una (y qué orbita una estación o una sonda): «luna de Marte»
+      // con muchas lunas, de quién es cada una (y qué orbita una estación o una sonda): «luna de Marte»; en el orden
+      // por sistema la sangría ya lo dice
       const par = tr.parent ? s.kb.tracks.get(tr.parent) : null;
-      const parName = par && par.kind !== 'star' ? ({ Tierra: 'la Tierra', Luna: 'la Luna' } as Record<string, string>)[par.name] ?? par.name : '';
-      const kind = (KIND[tr.kind] ?? tr.kind) + (parName ? (tr.kind === 'moon' ? ` de ${parName}` : ` · ${parName}`) : '');
-      return `<button class="trow ${sel ? 'on' : ''}" data-act="tgt" data-v="${tr.id}"><span>${sel ? '◆' : '◇'} ${esc(tr.name)}</span><span class="dim">${esc(kind)}${tr.status !== 'observado' ? ' · ' + tr.status : ''}</span><span class="num">${Number.isFinite(d) ? fmtKm(d) : '—'}</span></button>`;
+      const parName = par && par.kind !== 'star' && this.nav.sort !== 'tree' ? withArticle(par.name) : '';
+      const kind = (TRACK_KIND[tr.kind] ?? tr.kind) + (parName ? (tr.kind === 'moon' ? ` de ${parName}` : ` · ${parName}`) : '');
+      // el cuerpo que se orbita: altitud (la distancia al centro de la Tierra desde una órbita baja no dice nada)
+      const R = tr.radius?.v ?? 0;
+      const num = s.ship.docked === tr.id ? 'acoplada' : !Number.isFinite(d) ? '—' : tr.id === refId && R > 0 && d > R ? `alt. ${fmtKm(d - R)}` : fmtKm(d);
+      const ind = depth.get(tr.id) ?? 0;
+      return `<button class="trow ${sel ? 'on' : ''}" data-act="tgt" data-v="${tr.id}"${ind ? ` style="padding-left:${8 + ind * 16}px"` : ''}><span>${ind ? '└ ' : ''}${sel ? '◆' : '◇'} ${esc(tr.name)}</span><span class="dim">${esc(kind)}${tr.status !== 'observado' ? ' · ' + tr.status : ''}</span><span class="num">${num}</span></button>`;
     }).join('');
     const block = gotoBlocker(s, s.targetId);
     const name = s.targetId ? s.kb.tracks.get(s.targetId)?.name ?? s.targetId : '';
     const on = (g: string) => (ai.active && ai.goal === g ? 'on' : '');
-    return `<h3>Objetivo <span class="note">· Tab · clic sobre él en el cielo</span></h3>
-      ${all.length > 8 || q ? `<div class="row"><input type="search" class="tsearch" data-bind="tgtq" placeholder="Buscar por nombre… (Enter elige el primero)" value="${esc(this.nav.q)}"></div>` : ''}
-      <div class="tlist">${rows || `<p class="note">${q ? 'Ningún contacto con ese nombre.' : 'Sin contactos en este sistema.'}</p>`}</div>
+    const many = all.length > 8;
+    const chips = many ? `<div class="row chips">${(Object.keys(NAV_KIND) as NavKind[]).filter(k => k === 'all' || counts[k]).map(k =>
+      `<button class="chip ${kindF === k ? 'on' : ''}" data-act="tkind" data-v="${k}">${NAV_KIND[k]}${k !== 'all' ? ` <span class="dim">${counts[k]}</span>` : ''}</button>`).join('')}
+      <button class="chip sort" data-act="tsort">${this.nav.sort === 'tree' ? 'Orden: sistema' : 'Orden: distancia'}</button></div>` : '';
+    if (!ai.active) this.aiStart = null;
+    return `<h3>Objetivo <span class="note">· Tab · clic en cielo o mapa · doble clic: ir</span></h3>
+      ${many || q ? `<div class="row"><input type="search" class="tsearch" data-bind="tgtq" placeholder="Buscar por nombre… (Enter elige · Mayús+Enter elige y va)" value="${esc(this.nav.q)}"></div>` : ''}
+      ${chips}
+      <div class="tlist">${rows || `<p class="note">${q || kindF !== 'all' ? 'Ningún contacto con ese filtro.' : 'Sin contactos en este sistema.'}</p>`}</div>
       <div class="row"><button data-act="pointtarget" ${s.targetId ? '' : 'disabled'}>Apuntar</button><button data-act="tgt" data-v="" ${s.targetId ? '' : 'disabled'}>Liberar</button></div>
+      ${this.targetCard()}
       <h3>Piloto IA <span class="note">· tecla Y</span></h3>
       <div class="row"><button data-act="ai" data-v="orient" class="${on('orient')}" ${s.targetId ? '' : 'disabled'}>Orientar al objetivo</button><button data-act="ai" data-v="goto" class="big ${on('goto')} ${on('orbit')}" ${block ? `disabled data-why="${esc(block)}"` : ''}>Ir al objetivo</button><button data-act="ai" data-v="off" ${ai.active ? '' : 'disabled'}>Desconectar</button></div>
-      ${ai.active ? `<div class="box"><b class="cy">PILOTO IA · ${PHASE_LABEL[ai.phase]}</b> <span class="dim">— ${ai.goal === 'voyage' ? `viaje a ${esc(ai.voyage?.names.at(-1) ?? '')}` : ai.goal === 'orbit' ? 'órbita de ' + esc(name) : ai.goal === 'goto' ? 'ir a ' + esc(name) : 'orientar a ' + esc(name)}</span><br><span class="note">${esc(ai.note || '…')}</span>${ai.voyage?.awaitConfirm ? '<div class="row"><button data-act="voyconfirm" class="warn big">Confirmar pliegue</button></div>' : ''}</div>` : ''}
+      ${ai.active ? `<div class="box"><b class="cy">PILOTO IA · ${PHASE_LABEL[ai.phase]}</b> <span class="dim">— ${ai.goal === 'voyage' ? `viaje a ${esc(ai.voyage?.names.at(-1) ?? '')}` : ai.goal === 'orbit' ? 'órbita de ' + esc(name) : ai.goal === 'goto' ? 'ir a ' + esc(name) : 'orientar a ' + esc(name)}</span>${this.aiProgressHtml()}<span class="note">${esc(ai.note || '…')}</span>${ai.voyage?.awaitConfirm ? '<div class="row"><button data-act="voyconfirm" class="warn big">Confirmar pliegue</button></div>' : ''}</div>` : ''}
+      ${!ai.active && s.aiNotice && s.aiNotice.target === s.targetId && Date.now() - s.aiNotice.wall < 90_000 ? `<div class="box alarm"><b class="warnc">EL PILOTO IA NO PUEDE</b><br><span class="note">${esc(s.aiNotice.text)}</span></div>` : ''}
+      ${this.skipHtml()}
       <p class="note">${block && s.targetId && !ai.active ? esc(block) : 'Decide con el modelo de navegación y usa los mismos asistentes que vos: planifica, orienta, enciende, corrige y aproxima. Un mando manual de actitud o de empuje lo desconecta.'}</p>`;
+  }
+
+  /** Salto de tiempo hasta el final de una espera (ventana del piloto IA o encendido lejano). */
+  private skipHtml(): string {
+    const s = this.sim, tg = skipTarget(s);
+    if (!tg) return '';
+    const why = s.skipBlocker(tg.t), warn = why ? null : s.skipWarning(tg.t);
+    return `<div class="row"><button data-act="skip" class="warn big" ${why ? `disabled data-why="${esc(why)}"` : ''}>⏩ Saltar ${fmtDuration(tg.t - s.t)}</button><span class="note">hasta ${esc(tg.what)} · Mayús + .</span></div>${why ? `<p class="note">No se puede saltar: ${esc(why)}.</p>` : warn ? `<p class="note warnc">⚠ ${esc(warn)}.</p>` : ''}`;
+  }
+
+  /** Orden por sistema: cada cuerpo debajo del que orbita, de adentro hacia afuera; la profundidad da la sangría. */
+  private treeOrder(shown: { tr: Track; d: number }[], all: { tr: Track; d: number }[], depth: Map<string, number>): { tr: Track; d: number }[] {
+    type Row = { tr: Track; d: number };
+    const s = this.sim;
+    const ids = new Set(all.map(x => x.tr.id)), keep = new Set(shown.map(x => x.tr.id));
+    const kids = new Map<string, Row[]>(), roots: Row[] = [];
+    const rad = new Map<string, number>();
+    for (const x of all) {
+      const me = s.kb.predict(x.tr.id, s.t), pp = x.tr.parent ? s.kb.predict(x.tr.parent, s.t) : null;
+      rad.set(x.tr.id, me ? len(pp ? sub(me.r, pp.r) : me.r) : Infinity);
+      const p = x.tr.parent;
+      if (p && ids.has(p)) { if (!kids.has(p)) kids.set(p, []); kids.get(p)!.push(x); } else roots.push(x);
+    }
+    const out: Row[] = [];
+    const walk = (list: Row[], dep: number) => {
+      for (const x of list.sort((a, b) => rad.get(a.tr.id)! - rad.get(b.tr.id)!)) {
+        if (keep.has(x.tr.id)) { out.push(x); depth.set(x.tr.id, dep); }
+        walk(kids.get(x.tr.id) ?? [], dep + 1);
+      }
+    };
+    walk(roots, 0);
+    return out;
+  }
+
+  /** Ficha del objetivo elegido: qué es, dónde está, cómo se mueve y cuánto costaría ir (estimación de Hohmann). */
+  private targetCard(): string {
+    const s = this.sim, id = s.targetId;
+    if (!id || s.ship.systemId === 'transito') return '';
+    const tr = s.kb.tracks.get(id);
+    if (!tr || tr.systemId !== s.ship.systemId) return '';
+    const est = s.shipEst(), ts = s.targetStateEst(id), p = s.kb.predict(id, s.t);
+    const rel = ts ? sub(ts.r, est.r) : null, vrel = ts ? sub(ts.v, est.v) : null;
+    const d = rel ? len(rel) : NaN;
+    const cl = rel && vrel && d > 0 ? -dot(vrel, rel) / d : 0;
+    const R = tr.radius?.v ?? 0;
+    const par = tr.parent ? s.kb.tracks.get(tr.parent) : null;
+    const lt = d / C;
+    const kind = (TRACK_KIND[tr.kind] ?? tr.kind) + (par ? ` ${deName(par.name)}` : '');
+    const e = tripEstimate(s, id), dvAv = dvAvailable(s);
+    const kms = (v: number) => v >= 1000 ? `${fmt(v / 1000, 2)} km/s` : `${fmt(v, 0)} m/s`;
+    let trip = '', foot = '';
+    if (e && 'here' in e) trip = `<span class="k">Viaje</span><span>${esc(e.here)}</span>`;
+    else if (e) {
+      // veredicto con margen: es la transferencia ideal; la ventana real (órbitas excéntricas e inclinadas, giro de plano
+      // desde la órbita de estacionamiento) suele costar un 10–20 % más
+      // la órbita circular con aerofrenado, si conviene; si no alcanza ni así, la captura elíptica (la más barata)
+      const circ = Math.min(e.dv, e.dvAero ?? Infinity), useEll = e.dvEll !== undefined && circ > dvAv;
+      const best = useEll ? e.dvEll! : circ;
+      const viaAero = !useEll && e.dvAero !== undefined && e.dvAero < e.dv;
+      // y el LH₂ que hierve esperando la ventana y en el crucero (cerca del Sol, toneladas)
+      const arr = useEll ? e.dvArrEll! : viaAero ? e.dvArrAero! : e.dvArr;
+      const fp = fuelPlan(s, s.t + (e.wait ?? 0), e.tof, e.dvDep, arr, e.r1, e.r2, e.aroundStar);
+      const boiled = fp.boilWait + fp.boilCruise, short = best > dvAv || !fp.ok;
+      const verdict = best <= dvAv && !fp.ok ? `<span class="bad">no alcanza: hierven ≈ ${(boiled / 1000).toFixed(1)} t de LH₂ ${fp.boilWait > fp.boilCruise ? 'esperando la ventana' : 'en el crucero'} (el criocooler no da abasto con la luz del Sol)</span>`
+        : best * 1.15 <= dvAv ? `<span class="ok">alcanza${useEll ? ' con la captura elíptica' : viaAero ? ' con aerofrenado' : ''}</span>`
+        : best <= dvAv ? '<span class="warnc">al límite: la ventana real puede costar más</span>'
+        : `<span class="bad">no alcanza: faltan ≈ ${kms(best - dvAv)}</span>${s.settings.aiFlyby !== false ? '<br><span class="note">es la estimación directa: el piloto IA prueba además salir por un perigeo bajo y asistencias gravitatorias («Ir al objetivo» dice qué encuentra)</span>' : ''}`;
+      trip = `<span class="k">Viaje estimado</span><span class="${e.dv > dvAv ? 'warnc' : ''}">Δv ≈ ${kms(e.dv)} · ${fmtDuration(e.tof)} de viaje</span>
+        <span class="k">Reparto del Δv</span><span>salida ${kms(e.dvDep)} · llegada ${kms(e.dvArr)}${e.note ? ' · ' + esc(e.note) : ''}</span>
+        ${e.dvAero !== undefined ? `<span class="k">Con aerofrenado</span><span>Δv ≈ ${kms(e.dvAero)} (llegada ${kms(e.dvArrAero!)}) · ≈ ${e.aeroPasses} pasadas por la alta atmósfera en ${fmtDuration(e.aeroTime!)}, hasta una órbita circular baja</span>` : ''}
+        ${e.dvEll !== undefined ? `<span class="k">Captura elíptica</span><span>Δv ≈ ${kms(e.dvEll)} (llegada ${kms(e.dvArrEll!)}: periastro bajo, apoastro lejano)</span>` : ''}
+        <span class="k">¿Alcanza?</span><span>${verdict}</span>
+        <span class="k">Próxima ventana</span><span>${e.wait == null ? 'cuando quieras' : e.wait < 600 ? 'ahora' : 'en ' + fmtDuration(e.wait)}${e.wait != null && e.wait > SKIP_MIN && !s.ai.active ? ` <button data-act="skipwin" class="step" ${s.skipBlocker(s.t + this.winSkipSpan(e.wait)) ? 'disabled' : ''} data-why="${esc(s.skipBlocker(s.t + this.winSkipSpan(e.wait)) ?? '')}">⏩ saltar</button>` : ''}</span>
+        <span class="k">Δv disponible</span><span class="${short ? 'bad' : 'ok'}">${kms(dvAv)}</span>`;
+      foot = `<p class="note">Estimación de Hohmann alrededor ${esc(deName(e.around))} (órbitas circulares y coplanares). El piloto IA calcula la trayectoria real.</p>`;
+    }
+    return `<div class="box tcard"><div class="kv">
+      <span class="k">Tipo</span><span>${esc(kind)}${R > 0 ? ` · radio ${fmtKm(R)}` : ''}</span>
+      <span class="k">Distancia</span><span>${Number.isFinite(d) ? fmtKm(d) : '—'}${R > 0 && d > R && d < 60 * R ? ` · ${fmtKm(d - R)} sobre la superficie` : ''}${lt > 1 ? ` · luz ${fmtDuration(lt)}` : ''}</span>
+      ${vrel ? `<span class="k">Vel. relativa</span><span>${fmtSpeed(len(vrel))} · ${cl >= 0 ? 'se acerca' : 'se aleja'} a ${fmtSpeed(Math.abs(cl))}</span>` : ''}
+      <span class="k">Incertidumbre 1σ</span><span>±${fmtKm(p?.sigma ?? 0)}</span>
+      ${trip}</div>${foot}</div>`;
+  }
+
+  /** Salto hasta una ventana de Hohmann: se llega antes (hasta 30 días), porque la ventana real del piloto IA (órbitas
+   *  excéntricas e inclinadas) puede abrirse un poco antes; él ofrece después su propio salto hasta el encendido. */
+  private winSkipSpan(wait: number) { return wait - Math.min(30 * 86400, 0.1 * wait); }
+
+  /** Progreso de la orden del piloto IA: fases (hechas, en curso, por venir), fracción del camino recorrido y ETA. */
+  private aiProgressHtml(): string {
+    const s = this.sim, ai = s.ai;
+    // con asistencia gravitatoria o aerofrenado, sus fases en el lugar del camino donde van
+    const o = ai.orbit, base = AI_SEQ[ai.goal];
+    const seq = base && ai.goal === 'orbit' ? [...base.slice(0, 3), ...(o?.flyby ? ['sobrevuelo' as AiPhase, 'transferencia' as AiPhase] : []), ...base.slice(3), ...(o?.aero ? ['aerofrenado' as AiPhase] : [])] : base;
+    let out = '';
+    if (seq) {
+      const i = o?.flyby?.done && ai.phase === 'transferencia' ? seq.lastIndexOf(ai.phase) : seq.indexOf(ai.phase);
+      if (i >= 0) this.aiSeqIdx = i;
+      const cur = i >= 0 ? i : this.aiSeqIdx;
+      out += `<div class="phases">${seq.map((p, k) => `<span class="ph ${k < cur ? 'done' : k === cur ? 'on' : ''}">${k < cur ? '✓ ' : ''}${PH_SHORT[p] ?? p}</span>`).join('')}</div>`;
+    }
+    const trip = aiTrip(s);
+    if (trip && Number.isFinite(trip.dist)) {
+      const key = `${ai.goal}:${ai.targetId ?? ai.voyage?.names.at(-1) ?? ''}`;
+      if (this.aiStart?.key !== key) { this.aiStart = { key, d0: trip.dist }; this.aiSeqIdx = 0; }
+      else this.aiStart.d0 = Math.max(this.aiStart.d0, trip.dist);
+      const f = this.aiStart.d0 > 0 ? Math.max(0, Math.min(1, 1 - trip.dist / this.aiStart.d0)) : 0;
+      const dist = trip.ly ? `${fmt(trip.dist / LY, 2)} ly` : fmtKm(trip.dist);
+      out += `<div class="pbar"><i style="width:${(f * 100).toFixed(1)}%"></i></div><div class="note">${dist} por recorrer · ETA ${trip.eta == null ? '—' : fmtDuration(trip.eta)} · ${esc(trip.etaWhat)}</div>`;
+    }
+    return out;
   }
 
   private maneuverTime(): number {
@@ -315,20 +521,31 @@ export class Panels {
     ctx.fillStyle = '#04070b'; ctx.fillRect(0, 0, W, H);
     const est = s.shipEst();
     const orb = shipOrbit(s.kb, sid, est.r, est.v, s.t);
-    const center = this.nav.center === 'ship' ? est.r : orb.ref.p;
+    const tgtP = s.targetId ? s.kb.predict(s.targetId, s.t)?.r ?? null : null;
+    let mode = this.nav.center;
+    if ((mode === 'target' || mode === 'fit') && !tgtP) mode = 'ref';
+    const center = mode === 'ship' ? est.r : mode === 'target' ? tgtP! : mode === 'fit' ? scale(add(est.r, tgtP!), 0.5) : orb.ref.p;
     const nrm = s.kb.planeNormal.get(sid) ?? v3(0, 0, 1);
     const e1 = anyPerp(nrm), e2 = cross(nrm, e1);
-    // escala automática: apoastro o distancia a referencia
-    const baseR = Math.max(len(orb.rRel) * 1.6, Number.isFinite(orb.sum.ra) ? orb.sum.ra * 1.2 : len(orb.rRel) * 3, 2e3);
+    // escala automática: apoastro o distancia a referencia; encuadre: la nave y el objetivo con margen
+    const baseR = mode === 'fit' ? Math.max(len(sub(est.r, tgtP!)) * 0.62, 2e3)
+      : Math.max(len(orb.rRel) * 1.6, Number.isFinite(orb.sum.ra) ? orb.sum.ra * 1.2 : len(orb.rRel) * 3, 2e3);
     const scaleM = (baseR * Math.pow(2, this.nav.zoom)) / (Math.min(W, H) / 2);
     const P = (x: Vec3) => { const d = sub(x, center); return { x: W / 2 + dot(d, e1) / scaleM, y: H / 2 - dot(d, e2) / scaleM }; };
     ctx.font = '11px ui-monospace, monospace';
+    // rótulos: se dibujan al final por prioridad (objetivo, referencia, estrella, planetas…) y se omiten los que se
+    // encimarían con uno ya puesto; los puntos sirven para elegir un objetivo con un clic
+    const labels: { x: number; y: number; text: string; pri: number; col: string }[] = [];
+    const PRI: Record<string, number> = { star: 2, planet: 3, station: 4, moon: 5 };
+    this.nav.pts = [];
+    let tgtQ: { x: number; y: number; r: number } | null = null;
     // pistas del modelo
     for (const tr of s.kb.tracks.values()) {
       if (tr.systemId !== sid) continue;
       const p = s.kb.predict(tr.id, s.t);
       if (!p) continue;
       const q = P(p.r);
+      if (tr.kind !== 'star') this.nav.pts.push({ id: tr.id, x: q.x, y: q.y });
       const rr = Math.max(2, (tr.radius?.v ?? 0) / scaleM);
       // órbita del modelo
       if (tr.x && tr.parent) {
@@ -363,23 +580,44 @@ export class Panels {
       }
       const sig = p.sigma / scaleM;
       if (sig > 3) { ctx.strokeStyle = 'rgba(182,155,255,.6)'; ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.arc(q.x, q.y, Math.min(sig, 2000), 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]); }
-      ctx.fillStyle = tr.kind === 'star' ? '#ffd27a' : tr.id === s.targetId ? '#ffbf4d' : tr.status === 'observado' ? '#c9d6e6' : '#b69bff';
+      const col = tr.kind === 'star' ? '#ffd27a' : tr.id === s.targetId ? '#ffbf4d' : tr.status === 'observado' ? '#c9d6e6' : '#b69bff';
+      ctx.fillStyle = col;
       ctx.beginPath(); ctx.arc(q.x, q.y, Math.min(rr, 60), 0, Math.PI * 2); ctx.fill();
-      if (q.x > -50 && q.x < W + 50) ctx.fillText(tr.name.split(' (')[0], q.x + Math.min(rr, 60) + 4, q.y - 4);
+      if (tr.id === s.targetId) tgtQ = { x: q.x, y: q.y, r: Math.min(rr, 60) };
+      const pri = tr.id === s.targetId ? 0 : tr.id === orb.ref.id ? 1 : PRI[tr.kind] ?? 6;
+      labels.push({ x: q.x + Math.min(rr, 60) + 4, y: q.y - 4, text: tr.name.split(' (')[0], pri, col: tr.id === s.targetId ? '#ffbf4d' : '#c9d6e6' });
+    }
+    const placed: { x0: number; y0: number; x1: number; y1: number }[] = [];
+    for (const l of labels.sort((a, b) => a.pri - b.pri)) {
+      const w = ctx.measureText(l.text).width, b = { x0: l.x - 1, y0: l.y - 11, x1: l.x + w + 1, y1: l.y + 3 };
+      if (b.x1 < 0 || b.x0 > W || b.y1 < 0 || b.y0 > H) continue;
+      if (placed.some(o => b.x0 < o.x1 && b.x1 > o.x0 && b.y0 < o.y1 && b.y1 > o.y0)) continue;
+      placed.push(b);
+      ctx.fillStyle = l.col; ctx.fillText(l.text, l.x, l.y);
     }
     // trayectoria prevista (modelo), recalculada cada ~1,5 s
-    if (performance.now() - this.nav.trajT > 1500) {
+    if (performance.now() - this.nav.trajT > 1500 || this.nav.trajRef !== orb.ref.id) {
       this.nav.trajT = performance.now();
       const horizon = orb.sum.bound ? Math.min(orb.sum.T * 1.05, 40 * DAY) : 10 * DAY;
-      this.nav.traj = predictTrajectory(s.kb, sid, est.r, est.v, s.t, Math.max(horizon, 600), s.maneuvers, { samples: 240 });
+      const tj = predictTrajectory(s.kb, sid, est.r, est.v, s.t, Math.max(horizon, 600), s.maneuvers, { samples: 240 });
+      // relativa al cuerpo de referencia: en el marco del sistema, una órbita baja de la Tierra se dibujaba como una recta
+      // de cientos de miles de kilómetros (la Tierra avanza ≈ 30 km/s mientras tanto). Se guarda el desplazamiento
+      // respecto de la referencia en cada instante y se dibuja alrededor de su posición actual
+      const refAt = (t: number) => orb.ref.id && s.kb.tracks.get(orb.ref.id)?.kind !== 'star' ? s.kb.predict(orb.ref.id, t)?.r ?? orb.ref.p : orb.ref.p;
+      for (const pt of tj.pts) pt.r = sub(pt.r, refAt(pt.t));
+      for (const ev of tj.events) ev.r = sub(ev.r, refAt(ev.t));
+      this.nav.traj = tj; this.nav.trajRef = orb.ref.id;
     }
-    const tj = this.nav.traj;
+    const tj = this.nav.traj?.pts.length && this.nav.trajRef === orb.ref.id ? this.nav.traj : null;
     if (tj) {
       ctx.strokeStyle = '#6fe39a'; ctx.beginPath();
-      tj.pts.forEach((pt, i) => { const q = P(pt.r); if (i === 0) ctx.moveTo(q.x, q.y); else ctx.lineTo(q.x, q.y); });
+      tj.pts.forEach((pt, i) => { const q = P(add(pt.r, orb.ref.p)); if (i === 0) ctx.moveTo(q.x, q.y); else ctx.lineTo(q.x, q.y); });
       ctx.stroke();
       for (const ev of tj.events) {
-        const q = P(ev.r);
+        // el periastro de una órbita casi circular cae en cualquier lado (ruido numérico), y el «máximo acercamiento» a
+        // un cuerpo lejano no sirve en el mapa: sólo se marcan los que dicen algo
+        if (ev.kind === 'periapsis' && (ev.bodyId === orb.ref.id ? orb.sum.e < 0.02 : (ev.value ?? Infinity) > 1e8)) continue;
+        const q = P(add(ev.r, orb.ref.p));
         ctx.fillStyle = ev.kind === 'impacto' ? '#ff5a5a' : ev.kind === 'maniobra' ? '#ffbf4d' : '#6fe39a';
         ctx.fillRect(q.x - 3, q.y - 3, 6, 6);
         if (ev.kind !== 'periapsis') ctx.fillText(ev.text, q.x + 6, q.y + 12);
@@ -389,6 +627,27 @@ export class Panels {
     ctx.strokeStyle = '#6fe39a'; ctx.beginPath(); ctx.moveTo(qs.x, qs.y - 6); ctx.lineTo(qs.x + 5, qs.y + 5); ctx.lineTo(qs.x - 5, qs.y + 5); ctx.closePath(); ctx.stroke();
     const ss = s.kb.ship.sigR / scaleM;
     if (ss > 3) { ctx.strokeStyle = 'rgba(111,227,154,.5)'; ctx.beginPath(); ctx.arc(qs.x, qs.y, Math.min(ss, 2000), 0, Math.PI * 2); ctx.stroke(); }
+    // objetivo: anillo, línea desde la nave con la distancia y, si queda fuera del mapa, una flecha en el borde
+    if (tgtQ && tgtP) {
+      const tq = tgtQ as { x: number; y: number; r: number };
+      const inside = tq.x > 0 && tq.x < W && tq.y > 0 && tq.y < H;
+      ctx.strokeStyle = 'rgba(255,191,77,.55)'; ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.moveTo(qs.x, qs.y); ctx.lineTo(tq.x, tq.y); ctx.stroke(); ctx.setLineDash([]);
+      const dT = len(sub(tgtP, est.r));
+      if (inside) {
+        ctx.strokeStyle = '#ffbf4d'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(tq.x, tq.y, Math.max(tq.r + 5, 8), 0, Math.PI * 2); ctx.stroke(); ctx.lineWidth = 1;
+        const mx = (qs.x + tq.x) / 2, my = (qs.y + tq.y) / 2;
+        if (Math.hypot(tq.x - qs.x, tq.y - qs.y) > 70) { ctx.fillStyle = 'rgba(255,191,77,.9)'; ctx.fillText(fmtKm(dT), mx + 6, my - 6); }
+      } else {
+        const dx = tq.x - W / 2, dy = tq.y - H / 2, k = Math.min((W / 2 - 16) / Math.abs(dx || 1e-9), (H / 2 - 16) / Math.abs(dy || 1e-9));
+        const ax = W / 2 + dx * k, ay = H / 2 + dy * k, a = Math.atan2(dy, dx);
+        ctx.fillStyle = '#ffbf4d'; ctx.beginPath();
+        ctx.moveTo(ax + Math.cos(a) * 9, ay + Math.sin(a) * 9); ctx.lineTo(ax + Math.cos(a + 2.5) * 8, ay + Math.sin(a + 2.5) * 8); ctx.lineTo(ax + Math.cos(a - 2.5) * 8, ay + Math.sin(a - 2.5) * 8);
+        ctx.closePath(); ctx.fill();
+        const txt = `${s.kb.tracks.get(s.targetId!)?.name ?? ''} · ${fmtKm(dT)}`, tw = ctx.measureText(txt).width;
+        ctx.fillText(txt, Math.max(4, Math.min(W - tw - 4, ax - tw / 2)), ay + (ay > H / 2 ? -12 : 20));
+      }
+    }
     ctx.fillStyle = '#7187a1';
     ctx.fillText(`escala: ${fmtKm(scaleM * 100)} / 100 px · plano del sistema según el modelo`, 8, H - 8);
   }
@@ -659,11 +918,14 @@ export class Panels {
       <span class="k">Irradiancia estelar</span><span>${fmt(t.irradiance, 1)} W/m² ${t.illuminated < 0.5 ? '(en sombra)' : ''}</span></div>
       <p class="note">Radiadores de canto a la estrella absorben menos. En eclipse rechazan más.</p>
       <h3>Propulsante</h3>
-      <div class="kv"><span class="k">LH₂</span><span>${fmtMass(s.lh2)} · fuga térmica ${fmtPower(t.tankHeat)}</span>
+      <div class="kv"><span class="k">LH₂</span><span>${SHIP.dropTank.slots ? `${fmtMass(lh2Total(s))} (central ${fmtMass(s.lh2)})` : fmtMass(s.lh2)} · fuga térmica ${fmtPower(t.tankHeat)}</span>
+      ${SHIP.dropTank.slots ? `<span class="k">Tanques desmontables</span><span>${s.tanks?.length ?? 0} de ${SHIP.dropTank.slots} acoplados${s.tanks?.length ? ` · ${s.tanks.map(x => fmt(x / 1e3, 0)).join(' · ')} t` : ''}</span>` : ''}
+      <span class="k">Δv a bordo</span><span>${fmt(fsDv(fuelState(s)) / 1e3, 2)} km/s (por etapas, con ${fmt(SHIP.reserveFrac * 100, 0)} % del central de reserva)</span>
+      <span class="k">Tanque al Sol</span><span class="${t.tankExposure < 0.35 ? 'ok' : ''}">${fmt(t.tankExposure * 100, 0)} %${s.systemId !== 'transito' && t.irradiance > 0 ? ` · hierve ${fmt(tankBoilRate(s, t.irradiance, t.illuminated, s.cryo, t.tankExposure) * 86400, 0)} kg/día${t.tankExposure > 0.35 ? ` (con sombra: ${fmt(tankBoilRate(s, t.irradiance, t.illuminated, s.cryo, SHADE_EXPOSURE) * 86400, 0)})` : ''}` : ''}</span>
       <span class="k">Ebullición acumulada</span><span>${fmtMass(s.boiloff)}</span>
       <span class="k">Hidracina</span><span>${fmt(s.n2h4, 1)} kg</span>
       <span class="k">Masa total</span><span>${fmtMass(shipMass(s))}${s.cargo ? ` (carga ${fmtMass(s.cargo)})` : ''}</span></div>
-      <div class="row"><button data-act="cryo" class="${s.cryo ? 'on' : ''}">Criocooler ${s.cryo ? 'encendido (22 kW)' : 'apagado'}</button></div>
+      <div class="row"><button data-act="cryo" class="${s.cryo ? 'on' : ''}">Criocooler ${s.cryo ? 'encendido (22 kW)' : 'apagado'}</button><button data-act="shade" class="${this.sim.ap.point === 'sombra' ? 'on' : ''}" ${s.docked ? 'disabled' : ''}>Sombra: popa al Sol (U)</button></div>
       <h3>Tripulación</h3>
       <div class="row"><button data-act="shelter" class="${s.shelter ? 'on' : ''}">${s.shelter ? 'En el refugio (×0,25)' : 'Ir al refugio de tormentas'}</button></div>
       <div class="kv"><span class="k">Dosis</span><span>${fmt(s.dose * 1e3, 2)} mSv (límite de misión 250 mSv)</span><span class="k">Suministros</span><span>${fmt(s.supplies, 1)} días</span></div>
@@ -861,7 +1123,14 @@ export class Panels {
     const debrief = m.finished && !m.free ? this.debrief() : '';
     const lvl: Record<string, string> = { alarma: 'bad', aviso: 'warnc', ciencia: 'vio', mision: '', asistente: 'cy', info: 'dim' };
     const log = s.log.slice(-40).reverse().map(l => `<div class="logl ${lvl[l.level] ?? ''}"><span class="dim">${fmtDuration(l.t)}</span> ${esc(l.text)}</div>`).join('');
-    const mission = m.free
+    const albN = s.flags['alb:neptuno'] as number | undefined, albV = s.flags['alb:vuelta'] as number | undefined;
+    const albatros = `<h3>Albatros — Tierra → Neptuno → Tierra</h3>
+      <div class="hyp ${albN !== undefined ? 'apoyada' : 'debilitada'}"><b>Llegar al depósito de Neptuno (L1 de Neptuno y Tritón)</b> ${albN !== undefined ? `<span class="ok">✓ ${fmtDuration(albN)}</span>` : '<span class="warnc">en curso</span>'}
+        ${albN === undefined ? `<div class="note">Elegí el depósito de Neptuno como objetivo y encargale el viaje al piloto IA (Y). Espera la ventana acoplado, baja el periastro, sale encendiendo en el perigeo, captura en Neptuno con el apoastro a la distancia del depósito y lo alcanza. Un tramo dura unos nueve años: saltá las esperas (Mayús + .).</div>` : ''}</div>
+      <div class="hyp ${albV !== undefined ? 'apoyada' : albN !== undefined ? 'debilitada' : ''}"><b>Volver al depósito Tierra–Luna</b> ${albV !== undefined ? `<span class="ok">✓ ${fmtDuration(albV)}</span>` : albN !== undefined ? '<span class="warnc">en curso</span>' : ''}
+        ${albN !== undefined && albV === undefined ? '<div class="note">Con los tanques cambiados y los suministros repuestos, elegí el depósito Tierra–Luna y el piloto IA hace el viaje de vuelta.</div>' : ''}</div>
+      <div class="kv"><span class="k">Δv a bordo</span><span>${fmt(dvAvailable(s) / 1e3, 2)} km/s</span><span class="k">Tanques desmontables</span><span>${s.ship.tanks?.length ?? 0} de ${SHIP.dropTank.slots}</span><span class="k">Suministros</span><span>${fmt(s.ship.supplies, 0)} días</span></div>`;
+    const mission = s.ship.model === 'albatros' ? albatros : m.free
       ? `<h3>Viaje libre — desde ${esc(m.free)}</h3><div class="hyp debilitada"><b>Sin pasos guiados</b><div class="note">Elegí un destino (Tab, un clic en el cielo o la lista de NAV) y encargale el viaje al piloto IA (tecla Y, o los botones de NAV). La ruta, la ventana y el costo dependen de dónde están hoy los cuerpos del sistema: si no alcanza el LH₂, el piloto lo dice antes de gastar nada.</div></div>`
       : `<h3>Expedición Golondrina — ${s.homeId === 'umbral' ? 'HR 7703 → GJ 784 → HR 7703' : `${esc(s.home.short)} (Sol) → GJ 784 → ${esc(s.home.short)}`}</h3>${steps}
       <h3>Opcional</h3><div class="hyp ${m.optional.petrel !== undefined ? 'apoyada' : ''}">Rescatar la Petrel y su registrador ${m.optional.petrel !== undefined ? '<span class="ok">✓</span>' : ''}<div class="note">Su RTG debería seguir tibio: el infrarrojo puede encontrarla aunque no transmita.</div></div>`;
@@ -928,9 +1197,20 @@ export class Panels {
     }
   }
 
+  private saveNavPrefs() {
+    try { localStorage.setItem(NAV_PREFS_KEY, JSON.stringify({ kind: this.nav.kind, sort: this.nav.sort })); } catch { /* sin almacenamiento */ }
+  }
+
   private onClick(e: MouseEvent) {
     const el = (e.target as HTMLElement).closest('button') as HTMLButtonElement | null;
     if (!el?.dataset.act) return;
+    // dos clics seguidos en la misma fila de la lista: objetivo y piloto IA en marcha (la fila se reescribe con el
+    // primer clic, así que no llega un dblclick del navegador)
+    if (el.dataset.act === 'tgt' && el.dataset.v && el.classList.contains('trow')) {
+      const now = performance.now(), v = el.dataset.v;
+      if (this.lastRowClick?.v === v && now - this.lastRowClick.t < 450 && this.sim.targetId === v) { this.lastRowClick = null; this.runAction('ai', 'goto'); return; }
+      this.lastRowClick = { v, t: now };
+    }
     this.runAction(el.dataset.act, el.dataset.v ?? '');
   }
 
@@ -961,7 +1241,17 @@ export class Panels {
       case 'galclear': this.gal.sel = null; this.gal.final = ''; this.gal.route = null; this.gal.routeKey = ''; break;
       case 'voyage': if (this.gal.sel) engageVoyage(s, this.gal.sel, this.gal.final || null); break;
       case 'voyconfirm': confirmVoyageWarp(s); break;
-      case 'navcenter': this.nav.center = this.nav.center === 'ref' ? 'ship' : 'ref'; break;
+      case 'navcenter': { const order: NavCenter[] = s.targetId ? ['ref', 'ship', 'target'] : ['ref', 'ship']; const i = order.indexOf(this.nav.center); this.nav.center = order[(i + 1) % order.length]; this.nav.zoom = 0; break; }
+      case 'navfit': if (s.targetId) { this.nav.center = this.nav.center === 'fit' ? 'ref' : 'fit'; this.nav.zoom = 0; } break;
+      case 'tkind': this.nav.kind = (v in NAV_KIND ? v : 'all') as NavKind; this.saveNavPrefs(); break;
+      case 'skip': { const tg = skipTarget(s); if (tg) s.timeSkip(tg.t, tg.what); else s.say('aviso', 'No hay ninguna espera larga que saltar: el piloto IA no está esperando una ventana ni hay un encendido programado para dentro de mucho.'); break; }
+      case 'skipwin': {
+        const e = s.targetId ? tripEstimate(s, s.targetId) : null;
+        if (e && !('here' in e) && e.wait != null && e.wait > SKIP_MIN) s.timeSkip(s.t + this.winSkipSpan(e.wait), `cerca de la ventana de Hohmann hacia ${s.kb.tracks.get(s.targetId!)?.name ?? 'el objetivo'}`);
+        break;
+      }
+      case 'tsort': this.nav.sort = this.nav.sort === 'tree' ? 'dist' : 'tree'; this.saveNavPrefs(); break;
+      case 'dvstep': { const [ax, d] = v.split(':') as ['x' | 'y' | 'z', string]; if (ax === 'x' || ax === 'y' || ax === 'z') this.nav.dv = { ...this.nav.dv, [ax]: Math.round(this.nav.dv[ax] + +d) }; break; }
       case 'suggest': this.suggestTidalEscape(); break;
       case 'rendezvous': s.manualOverride('encuentro planificado a mano.'); s.planRendezvous(); break;
       case 'tgt': if (v === '1' || v === '-1') s.cycleTarget(+v as 1 | -1); else s.setTarget(v || null); break;
@@ -991,6 +1281,7 @@ export class Panels {
       case 'abort': s.abortTransit(); break;
       case 'altexit': s.takeAltExit(); break;
       case 'inst': s.setInstrument(v as InstrumentId, !s.ship.instruments[v as InstrumentId]); break;
+      case 'shade': if (!s.ship.docked) { s.manualOverride('orden de actitud manual.'); s.ap.point = 'sombra'; s.ap.holdQ = null; } break;
       case 'pointtarget': if (s.targetId) { s.manualOverride('asistente OBJETIVO elegido a mano.'); s.ap.point = 'target'; s.ap.holdQ = null; } break;
       case 'observe': if (s.targetId) s.startObservation(this.sci.inst, s.targetId, this.sci.dur, this.sci.mode); else s.say('aviso', 'Elegí un objetivo.'); break;
       case 'cancelobs': s.obs = null; break;
@@ -1000,6 +1291,8 @@ export class Panels {
       case 'repair': s.droneRepair(v); break;
       case 'raddeploy': s.ship.radDeployed = !s.ship.radDeployed; s.say('info', s.ship.radDeployed ? 'Alas de radiadores desplegadas (110 m²).' : 'Radiadores plegados.'); break;
       case 'cryo': s.ship.cryo = !s.ship.cryo; break;
+      case 'depotswap': if (s.ship.docked) startDepotSwap(s, s.ship.docked, !stationOps(s, s.ship.docked).swap); break;
+      case 'depotfeed': if (s.ship.docked) { const on = !stationOps(s, s.ship.docked).feedLH2; setStationOp(s, s.ship.docked, 'feedLH2', on); } break;
       case 'shelter': s.ship.shelter = !s.ship.shelter; break;
     }
     this.render(true);

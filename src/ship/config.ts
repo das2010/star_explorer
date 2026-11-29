@@ -1,7 +1,12 @@
-// Especificación de la ECV-7 *Golondrina*. Física establecida salvo el motor de pliegue (ficción).
+// Especificaciones de las naves: la ECV-7 *Golondrina* (exploración entre estrellas, con motor de pliegue) y la ECL-2
+// *Albatros* (larga distancia dentro del Sistema Solar, con tanques desmontables). Física establecida salvo el motor de
+// pliegue (ficción). La nave de la partida se elige al empezar: `selectShip` copia su especificación en SHIP (el resto
+// del código lee SHIP y MAIN_VE, que son de la nave activa).
 import { G0 } from '../core/units.ts';
 
-export const SHIP = {
+const GOLONDRINA = {
+  id: 'golondrina' as ShipModel,
+  title: 'ECV-7 Golondrina',
   name: 'Golondrina',
   dryMass: 42_000,            // kg (incluye anillo de pliegue 9 t)
   lh2Max: 30_000,             // kg de hidrógeno líquido
@@ -13,6 +18,8 @@ export const SHIP = {
   // tensor de inercia (diagonal) kg·m²: [rollo X, cabeceo Y, guiñada Z]
   inertiaDry: [1.4e5, 3.2e6, 3.3e6] as [number, number, number],
   inertiaPropFull: [0.9e5, 1.6e6, 1.6e6] as [number, number, number],
+  /** Inercia de UN tanque desmontable lleno (promedio sobre su anillo: se sueltan de a pares opuestos). */
+  inertiaTank: [0, 0, 0] as [number, number, number],
   reactor: { maxElectric: 600_000, efficiency: 0.25, thrustModeElectric: 150_000, thrustThermal: 2.9e8, decayFrac: 0.002, decayTau: 300 },
   battery: { capacity: 1.5e9, maxRate: 300_000 },
   accumulator: { capacity: 10e9, maxCharge: 450_000, chargeEfficiency: 0.92 },
@@ -26,18 +33,107 @@ export const SHIP = {
     radCabinArea: 160, radCabinEps: 0.9, radCabinAlpha: 0.18,
     cabinNominal: 295, cabinMax: 318,
     tankLeakBase: 350,          // W de fuga térmica del tanque de LH₂
-    tankAbsorb: 0.04,           // fracción de la irradiancia sobre el tanque (área efectiva 40 m² × α)
+    tankAbsorb: 0.04,           // fracción de la irradiancia sobre el tanque (área efectiva 40 m² × α, de costado al Sol)
+    // área del tanque (cilindro de 3,1 m de radio y 12,7 m) que ve el Sol: de costado, 78,7 m²; de punta, el domo menos lo
+    // que tapa adelante el módulo habitable (2,2 m de radio) o atrás el escudo de sombra del reactor (2,05 m)
+    tankShade: { side: 78.7, endFwd: 15.0, endAft: 17.0 },
     cryoCooling: 3_200, cryoPower: 22_000,
     h2Vaporization: 446_000,    // J/kg
   },
   loads: {
     lifeSupport: 15_000, avionics: 8_000, pumps: 12_000, comms: 10_000, lab: 4_000,
   },
-  life: { supplyDays: 140, shelterFactor: 0.25, normalFactor: 0.8 },
-} as const;
+  // dos tripulantes: 900 días de soporte vital (alcanza para ir a Marte o a Venus y volver; las estaciones reponen)
+  life: { supplyDays: 900, shelterFactor: 0.25, normalFactor: 0.8 },
+  // aerofrenado: la nave atraviesa la alta atmósfera con las alas de radiadores de frente (Cd·A ≈ 2,2 × 150 m²). Calor
+  // de molécula libre q = ½ρv³ (W/m²): el piloto IA apunta a 0,25 W/cm² por pasada (como MGS y MRO); desde 0,5 avisa,
+  // desde 1 W/cm² los radiadores se dañan y a 10 W/cm² (o 3 kPa de presión dinámica) la nave no sobrevive: no tiene
+  // escudo térmico, así que una aerocaptura de una sola pasada (cientos de W/cm²) le está vedada.
+  aero: { cdA: 330, qTarget: 2_500, qWarn: 5_000, qDamage: 10_000, qBreak: 100_000, pBreak: 3_000, budgetDays: 120 },
+  /** Motor de pliegue (anillo de 9 t en la masa seca). */
+  warp: true,
+  /** Tanques desmontables: cuántos puede llevar, LH₂ y masa seca de cada uno (la Golondrina no lleva). */
+  dropTank: { slots: 0, lh2: 0, dry: 0 },
+  crew: 2,
+  /** Reserva de LH₂ que el piloto IA no planifica gastar (fracción del tanque central). */
+  reserveFrac: 0.1,
+  /** Potencia eléctrica del reactor al arrancar (fracción de la máxima). */
+  reactorSet0: 0.15,
+};
 
-export const MAIN_VE = SHIP.main.isp * G0;
-export const RCS_VE = SHIP.rcs.isp * G0;
+export type ShipModel = 'golondrina' | 'albatros';
+export type ShipSpec = Omit<typeof GOLONDRINA, 'inertiaDry' | 'inertiaPropFull' | 'inertiaTank'> & { inertiaDry: [number, number, number]; inertiaPropFull: [number, number, number]; inertiaTank: [number, number, number] };
+
+/**
+ * ECL-2 *Albatros*: hasta Neptuno y de vuelta con recargas en los depósitos de los puntos de Lagrange planeta–luna.
+ * Dimensionada con el presupuesto de Δv del viaje (docs/DESIGN.md): un tramo de ≈ 9 años entre el depósito Tierra–Luna y
+ * el de Neptuno–Tritón pide ≈ 16 km/s (bajar el periastro desde el depósito ≈ 1,1, salida en el perigeo ≈ 7, captura en
+ * Neptuno ≈ 4,9 y ≈ 2,6 para igualar al depósito, que gira con Tritón a 340 000 km, más las correcciones). Con motores
+ * nucleares térmicos avanzados (Isp 950 s) hace falta una relación de masas de ≈ 6: núcleo de 106 t con 160 t de LH₂ en el
+ * tanque central y doce tanques desmontables de 40 t (4,8 t de estructura cada uno) que se sueltan al vaciarse. Cargada
+ * pesa ≈ 810 t: ≈ 17 km/s por recarga (con el 4 % del tanque central de reserva). Ocho motores de 300 kN (2,4 MN): la salida por el perigeo
+ * (≈ 7 km/s) dura ≈ 25 min, dentro del paso por el perigeo (más larga, se pierde buena parte del efecto Oberth).
+ * Sin motor de pliegue. Cuatro tripulantes con soporte vital para diez años.
+ */
+const ALBATROS: ShipSpec = {
+  ...GOLONDRINA,
+  id: 'albatros', title: 'ECL-2 Albatros', name: 'Albatros',
+  dryMass: 106_000,           // kg: ocho motores, módulo de cuatro tripulantes con refugio, radiadores, tanque central y
+                              // la celosía de los doce tanques desmontables (sin anillo de pliegue)
+  lh2Max: 160_000,            // kg en el tanque central
+  hydrazineMax: 3_000,
+  length: 72,
+  main: { thrust: 2_400_000, isp: 950, gimbal: 0 },
+  // brazos según el modelo exterior: cuádruples a proa (x = 20,3) y a popa (x = −14, a 12,6 m del eje, fuera de los tanques)
+  rcs: { thrust: 9_000, isp: 220, armPitchYaw: 17, armRoll: 12.6, perAxis: 2, perAxisFwd: 4 },
+  wheels: { torque: 25_000, hMax: 900_000, powerBase: 400, powerPerNm: 0.3 },
+  // inercias de la geometría del modelo exterior (render/albatros.ts): seca, LH₂ del tanque central (r 4,75 × 34 m) y cada
+  // desmontable lleno (44,8 t a 9,9 m del eje). Los doce desmontables dominan el rolido: cargada, 5,8·10⁷ kg·m²
+  inertiaDry: [1.9e6, 6.5e7, 6.5e7],
+  inertiaPropFull: [1.8e6, 1.3e7, 1.3e7],
+  inertiaTank: [4.5e6, 6.7e6, 6.7e6],
+  reactor: { maxElectric: 1_200_000, efficiency: 0.25, thrustModeElectric: 300_000, thrustThermal: 1.1e10, decayFrac: 0.002, decayTau: 300 },
+  battery: { capacity: 4e9, maxRate: 600_000 },
+  accumulator: { capacity: 0, maxCharge: 0, chargeEfficiency: 0.92 },
+  thermal: {
+    ...GOLONDRINA.thermal,
+    primaryC: 6.0e7, cabinC: 6.0e6,
+    radPrimaryArea: 900,
+    // cabina (≈ 55 kW) + criorrefrigeradores (hasta 175 kW) cerca de la Tierra, con su luz y su infrarrojo: ≈ 760 m² de
+    // planta (dos alas fijas de 9 × 40 m arriba y abajo del módulo de servicio y los paneles adosados al habitáculo)
+    radCabinArea: 760,
+    tankLeakBase: 900,
+    tankAbsorb: 0.04,
+    tankShade: { side: 78.7, endFwd: 15.0, endAft: 17.0 },
+    // criorrefrigeradores Brayton inversos: 3,5 kW de extracción a 20 K (la fuga de ≈ 7.000 m² de aislamiento multicapa
+    // más el Sol de costado a 1 UA) con un rendimiento de ≈ 28 % del de Carnot (COP 0,02): 175 kW eléctricos.
+    // (9 kW con 60 kW, como antes, superaba el límite de Carnot a 20 K: COP 0,071)
+    cryoCooling: 3_500, cryoPower: 175_000,
+  },
+  loads: { lifeSupport: 30_000, avionics: 12_000, pumps: 30_000, comms: 15_000, lab: 6_000 },
+  life: { supplyDays: 3_650, shelterFactor: 0.25, normalFactor: 0.8 },
+  aero: { ...GOLONDRINA.aero, cdA: 1_500 },
+  warp: false,
+  dropTank: { slots: 12, lh2: 40_000, dry: 4_800 },
+  crew: 4,
+  reserveFrac: 0.04,
+  /** Potencia eléctrica del reactor al arrancar (fracción de la máxima): los criorrefrigeradores piden 175 kW. */
+  reactorSet0: 0.3,
+};
+
+export const SHIPS: Record<ShipModel, ShipSpec> = { golondrina: GOLONDRINA as ShipSpec, albatros: ALBATROS };
+
+/** Especificación de la nave activa (se reemplaza con `selectShip`). */
+export const SHIP: ShipSpec = structuredClone(GOLONDRINA) as ShipSpec;
+export let MAIN_VE = SHIP.main.isp * G0;
+export let RCS_VE = SHIP.rcs.isp * G0;
+
+/** Pone como activa la especificación de una nave. */
+export function selectShip(model: ShipModel = 'golondrina') {
+  Object.assign(SHIP, structuredClone(SHIPS[model] ?? GOLONDRINA));
+  MAIN_VE = SHIP.main.isp * G0;
+  RCS_VE = SHIP.rcs.isp * G0;
+}
 
 /** Motor de pliegue — POSTULADOS FICTICIOS (ver docs/DESIGN.md §5). */
 export const WARP = {

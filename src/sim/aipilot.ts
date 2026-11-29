@@ -2,10 +2,12 @@
 // una orden de alto nivel sobre el objetivo elegido. No hace trampa: decide con la navegación ESTIMADA (modelo),
 // usa los mismos actuadores que el piloto y paga hidracina y LH₂. El piloto puede tomar el control en todo momento.
 import type { Vec3 } from '../core/vec3.ts';
-import { v3, sub, scale, len, norm, dot } from '../core/vec3.ts';
+import { v3, add, sub, scale, len, norm, dot } from '../core/vec3.ts';
 import { qRotate } from '../core/quat.ts';
 import { fmt, fmtDuration, fmtSpeed, LY } from '../core/units.ts';
-import { planIntercept, planHopCW, inertialToOrbital, modelReference } from '../nav/planner.ts';
+import { planIntercept, planHopCW, inertialToOrbital, modelReference, targetReference, modelSoi } from '../nav/planner.ts';
+import { propagateRel, shootHop } from '../nav/shoot.ts';
+import { depotAutoService } from './stationOps.ts';
 import { transitProgress, transitTime } from '../ship/warp.ts';
 import { starIdForSys } from '../universe/procedural.ts';
 import { burnDuration } from '../ship/autopilot.ts';
@@ -21,7 +23,7 @@ import { fmtKm } from './simulation.ts';
  *  voyage: viajar a otra estrella encadenando saltos de pliegue (ver voyage.ts). */
 export type AiGoal = 'orient' | 'goto' | 'voyage' | 'orbit';
 export type AiPhase = 'orientar' | 'plan' | 'transferencia' | 'igualar' | 'acercamiento' | 'aproximacion' | 'estacion'
-  | 'ruta' | 'escape' | 'carga' | 'armado' | 'confirmar' | 'formacion' | 'transito' | 'salida' | 'llegada' | 'captura' | 'observar';
+  | 'ruta' | 'escape' | 'carga' | 'armado' | 'confirmar' | 'formacion' | 'transito' | 'salida' | 'llegada' | 'captura' | 'observar' | 'aerofrenado' | 'sobrevuelo';
 
 export interface AiPilotState {
   active: boolean;
@@ -45,7 +47,7 @@ export const PHASE_LABEL: Record<AiPhase, string> = {
   orientar: 'ORIENTAR', plan: 'PLANIFICAR', transferencia: 'TRANSFERENCIA', igualar: 'IGUALAR VELOCIDAD',
   acercamiento: 'ACERCAMIENTO', aproximacion: 'APROXIMACIÓN FINAL', estacion: 'EN ESTACIÓN',
   ruta: 'VIAJE', escape: 'SALIR DE LA MAREA', carga: 'CARGA Y ENFRIADO', armado: 'ARMAR EL SALTO', confirmar: 'CONFIRMAR PLIEGUE', formacion: 'FORMACIÓN', transito: 'TRÁNSITO',
-  salida: 'SALIR DE LA ESFERA', llegada: 'AJUSTE DE LLEGADA', captura: 'CAPTURA EN ÓRBITA', observar: 'OBSERVAR',
+  salida: 'SALIR DE LA ESFERA', llegada: 'AJUSTE DE LLEGADA', captura: 'CAPTURA EN ÓRBITA', observar: 'OBSERVAR', aerofrenado: 'AEROFRENADO', sobrevuelo: 'ASISTENCIA GRAVITATORIA',
 };
 
 const NEAR = 25e3;          // m: por debajo, fase terminal (sin transferencia orbital)
@@ -70,11 +72,11 @@ export function gotoBlocker(sim: Simulation, id: string | null): string | null {
     if (R > 0 && 0.33 * h < 1.05 * R + 10e3) return `${tr.name} es chico y está muy adentro del pozo de ${sim.kb.tracks.get(tr.parent)?.name ?? 'su planeta'}: su esfera de Hill llega a ${fmtKm(h - R)} sobre la superficie y la marea no deja ninguna órbita estable a su alrededor (como Fobos). El piloto puede orientarse hacia él, no orbitarlo.`;
     return null;
   }
-  if (!tr.parent || !tr.x) return `${tr.name} todavía no tiene órbita determinada: observalo primero.`;
+  if (!tr.parent || (!tr.x && !tr.lagrange)) return `${tr.name} todavía no tiene órbita determinada: observalo primero.`;
   return null;
 }
 
-export function engageAi(sim: Simulation, goal: AiGoal) {
+export function engageAi(sim: Simulation, goal: AiGoal, then?: string) {
   const ai = sim.ai;
   const id = sim.targetId;
   const name = id ? sim.kb.tracks.get(id)?.name ?? id : '';
@@ -87,28 +89,33 @@ export function engageAi(sim: Simulation, goal: AiGoal) {
       goal = 'orient';
     }
   }
-  if (goal === 'goto' && sim.ship.docked && sim.settings.aiUndock) autoUndock(sim);
-  if (goal === 'goto' && sim.ship.docked) return;
   const tk = sim.kb.tracks.get(id);
   const massive = !!tk && tk.kind !== 'station' && tk.kind !== 'probe';
-  if (goal === 'goto' && massive) goal = 'orbit';
   // una sonda o estación que orbita un planeta lejano: el encuentro se planifica dentro de la esfera del planeta, así que
   // primero la órbita del planeta (si la inserción está habilitada) y después el encuentro
   if (goal === 'goto' && !massive && tk?.parent && sim.settings.aiOrbitInsert !== false) {
     const par = sim.kb.tracks.get(tk.parent), est = sim.shipEst();
     const ref = modelReference(sim.kb, sim.ship.systemId, est.r, sim.t);
-    if (par && par.kind !== 'star' && ref.id !== par.id && sim.kb.predict(par.id, sim.t)) {
-      sim.say('asistente', `Piloto IA: ${name} orbita ${par.name} y estamos fuera de su esfera: primero entro en órbita de ${par.name}, después el encuentro.`);
+    // (un depósito en un punto de Lagrange se planifica alrededor de su primario: alcanza con estar en su esfera, aunque
+    // sea dentro de la de una de sus lunas)
+    const inPar = ref.id === par?.id || (!!tk.lagrange && !!par && (sim.kb.tracks.get(ref.id)?.parent === par.id || ((pp) => !!pp && len(sub(est.r, pp.r)) < modelSoi(sim.kb, par, sim.t))(sim.kb.predict(par.id, sim.t))));
+    if (par && par.kind !== 'star' && !inPar && sim.kb.predict(par.id, sim.t)) {
+      sim.say('asistente', `Piloto IA: ${name} ${tk.lagrange ? `está en un punto de Lagrange de ${par.name}` : `orbita ${par.name}`} y estamos fuera de su esfera: primero entro en órbita de ${par.name}, después el encuentro.`);
       sim.setTarget(par.id);
-      engageAi(sim, 'goto');
-      if (sim.ai.orbit) sim.ai.orbit.then = id;
+      engageAi(sim, 'goto', id);
       return;
     }
   }
+  // hacia un planeta o una luna, la ventana se calcula todavía acoplada (orbiter.tickOrbit): si está lejos, se la
+  // espera en la estación; hacia una estación o una sonda, desacople enseguida
+  if (goal === 'goto' && sim.ship.docked && sim.settings.aiUndock && !(massive && sim.settings.aiOrbitInsert !== false)) autoUndock(sim);
+  if (goal === 'goto' && sim.ship.docked && !(massive && sim.settings.aiUndock && sim.settings.aiOrbitInsert !== false)) return;
+  if (goal === 'goto' && massive) goal = 'orbit';
   Object.assign(ai, newAiPilot(), { active: true, goal, targetId: id, tPhase: sim.t });
   sim.ap.holdQ = null;
   if (goal === 'orbit') {
     startOrbit(sim);
+    if (then && sim.ai.orbit) sim.ai.orbit.then = then;
     sim.say('asistente', `Piloto IA: rumbo a la órbita de ${name}. Planifico con el modelo de navegación.`);
   } else if (goal === 'orient') {
     ai.phase = 'orientar';
@@ -168,10 +175,13 @@ export function tickAi(sim: Simulation, force = false) {
   const tr = sim.kb.tracks.get(id);
   const name = tr?.name ?? id;
   if (ai.goal === 'goto' && s.docked) {
-    if (s.docked === id) { ai.active = false; ai.note = ''; sim.say('asistente', `Piloto IA: acoplados en ${name}. Mando devuelto al piloto.`); }
+    if (s.docked === id && stationDef(id)?.depot) { ai.active = false; ai.note = ''; sim.say('asistente', `Piloto IA: acoplados en ${name}.${depotAutoService(sim, id)} Mando devuelto al piloto.`); }
+    else if (s.docked === id) { ai.active = false; ai.note = ''; sim.say('asistente', `Piloto IA: acoplados en ${name}. Mando devuelto al piloto.`); }
     else disengageAi(sim, 'nave acoplada.');
     return;
   }
+  // hacia un depósito con baliza en alcance: navegación relativa a él (la absoluta, a la distancia de Neptuno, yerra miles de km)
+  if (ai.goal === 'goto' && tr?.lagrange) sim.beaconFix(id);
   const nav = sim.computeNav();
   sim.navCtx = nav;
   const ap = sim.ap;
@@ -204,6 +214,9 @@ export function tickAi(sim: Simulation, force = false) {
   };
   const brake = sim.maneuvers.find(m => m.auto && m.matchTarget && !m.armed);
   const isStation = tr?.kind === 'station';
+  // un depósito en un punto de Lagrange: el arco de Lambert alrededor del planeta no ve a la luna, que en la última hora
+  // desvía cientos de km; desde 3000 km se sigue con saltos por disparo numérico
+  const FARt = tr?.lagrange ? 3_000e3 : FAR;
   const finalRange = isStation ? 3500 : 2500;
   /** Qué hace con un encendido: girando (grados y tiempo que faltan) o encendiendo (Δv y tiempo que faltan). */
   const burnNote = (b: { dvRemaining: Vec3; tStart: number }, what: string) => {
@@ -214,7 +227,24 @@ export function tickAi(sim: Simulation, force = false) {
     return `Encendiendo el motor principal (${what}): faltan ${dv.toFixed(1)} m/s, ≈ ${fmtDuration(tBurn)}.`;
   };
   /** Salto corto (CW) desde el estado relativo medido; arma el encendido. Sin frenado programado: lo hace IGUALAR. */
+  const est0 = est;
   const planHop = (tofWanted: number, tArrFixed?: number) => {
+    // depósito en un punto de Lagrange: disparo numérico con el modelo (la luna pesa tanto como la marea del planeta)
+    if (tr?.lagrange) {
+      // la baliza del depósito da la posición relativa exacta: los saltos parten de ahí (no del error absoluto)
+      const est = sim.beaconFix(id) ? sim.shipEst() : est0;
+      const refB = targetReference(sim.kb, sid, tr, est.r, sim.t), stD = stationDef(id)!;
+      const tB = sim.t + 120, tArr = tArrFixed ?? tB + Math.max(900, Math.min(6 * 3600, Math.max(tofWanted, d / 140)));
+      const shipB = propagateRel(sim.kb, sid, refB.id, { r: sub(est.r, refB.p), v: sub(est.v, refB.v) }, sim.t, tB);
+      const target = (tt: number) => { const p = sim.kb.predict(id, tt), q = sim.kb.predict(refB.id, tt); return p && q ? add(sub(p.r, q.r), scale(sim.portAxis(tt, id), stD.port + 1200)) : v3(); };
+      const sh = shootHop(sim.kb, sid, refB.id, refB.mu, shipB, tB, tArr, target);
+      if (!sh) return null;
+      const dv1 = sub(sh.v1, shipB.v), pT = sim.kb.predict(id, tArr), qT = sim.kb.predict(refB.id, tArr);
+      const dv2 = pT && qT ? len(sub(sh.vArr, sub(pT.v, qT.v))) : 0;
+      sim.maneuvers = [];
+      ap.burn = len(dv1) >= 0.3 ? { active: true, dvRemaining: dv1, tStart: tB, label: `salto corto hacia ${name}` } : null;
+      return { dv1, dv2, period: Infinity, tArr };
+    }
     const ref = modelReference(sim.kb, sid, est.r, sim.t);
     const tg = sim.targetStateEst(id);
     if (!tg) return null;
@@ -234,6 +264,20 @@ export function tickAi(sim: Simulation, force = false) {
   const correct = (standoff: number, lead: number) => {
     ai.tcm++;
     const tB = sim.t + lead;
+    // hacia un depósito: disparo numérico (el arco de Lambert alrededor del planeta no ve a la luna)
+    if (tr?.lagrange) {
+      const refB = targetReference(sim.kb, sid, tr, est.r, sim.t);
+      const shipB = propagateRel(sim.kb, sid, refB.id, { r: sub(est.r, refB.p), v: sub(est.v, refB.v) }, sim.t, tB);
+      const target = (tt: number) => { const p = sim.kb.predict(id, tt), q = sim.kb.predict(refB.id, tt); return p && q ? add(sub(p.r, q.r), aimFor(tt, standoff)) : v3(); };
+      const sh = shootHop(sim.kb, sid, refB.id, refB.mu, shipB, tB, ai.tArrive, target);
+      if (!sh || len(sub(sh.v1, shipB.v)) < 0.3) return;
+      const dvC = sub(sh.v1, shipB.v);
+      sim.maneuvers = sim.maneuvers.filter(m => m !== brake);
+      ap.burn = { active: true, dvRemaining: dvC, tStart: tB, label: `corrección hacia ${name}` };
+      const nb = sim.addManeuver(ai.tArrive, v3(), refB.id); nb.auto = true; nb.matchTarget = id;
+      sim.say('asistente', `Piloto IA: corrección de trayectoria de ${len(dvC).toFixed(1)} m/s (con el modelo completo: la luna incluida); llegada en ${fmtDuration(ai.tArrive - sim.t)}.`);
+      return;
+    }
     const pl = planIntercept(sim.kb, sid, id, est.r, est.v, sim.t, tB, ai.tArrive, aimFor(ai.tArrive, standoff));
     if (!pl.ok || len(pl.dv1) < 0.3) return;
     const sh = sim.shipStateAt(pl.refId, tB);
@@ -247,7 +291,7 @@ export function tickAi(sim: Simulation, force = false) {
 
   switch (ai.phase) {
     case 'plan': {
-      if (d < FAR) { setPhase(sim, 'igualar'); break; }
+      if (d < FARt) { setPhase(sim, 'igualar'); break; }
       if (!sim.planRendezvous(dvAvailable(sim))) { disengageAi(sim, 'no hay una transferencia posible (ver el motivo en la bitácora).'); return; }
       const m2 = sim.maneuvers.find(m => m.auto && m.matchTarget);
       ai.tArrive = m2?.t ?? sim.t; ai.tof = ai.tArrive - sim.t; ai.tcm = 0;
@@ -259,7 +303,7 @@ export function tickAi(sim: Simulation, force = false) {
       if (!burn && !brake && tRem < 1800) {
         // frenado hecho (o llegada): fase terminal o, si quedó lejos, otra transferencia
         sim.say('asistente', `Piloto IA: fin de la transferencia a ${fmtKm(d)} de ${name}, ${fmtSpeed(vrel)} relativa.`);
-        setPhase(sim, d > FAR ? 'plan' : 'igualar');
+        setPhase(sim, d > FARt ? 'plan' : 'igualar');
         break;
       }
       // correcciones a mitad de camino: rehacer el arco con la misma llegada y un punto de espera fuera del objetivo
@@ -278,7 +322,7 @@ export function tickAi(sim: Simulation, force = false) {
         ai.note = burnNote(ap.burn, 'frenado');
         break;
       }
-      if (d > FAR) { setPhase(sim, 'plan'); break; }
+      if (d > FARt) { setPhase(sim, 'plan'); break; }
       if (d < finalRange) { setPhase(sim, 'aproximacion'); sim.say('asistente', `Piloto IA: aproximación final a ${name} con RCS y lidar.`); break; }
       // tras tres saltos se sigue con RCS sólo si ya está cerca; si quedó lejos (más allá de la fase terminal, donde la
       // aproximación lo devolvería acá en el segundo siguiente, sin fin) se planifica una nueva tanda de saltos

@@ -12,11 +12,16 @@ import { buildScenario } from '../universe/scenario.ts';
 import { legacySolElements } from '../universe/procedural.ts';
 import { orbitRadiusFor } from './orbiter.ts';
 import { gravAccel, nearestSurface } from '../universe/system.ts';
+import type { StarSystem } from '../universe/system.ts';
+import { atmosphereOf, atmoTop, density } from '../universe/atmosphere.ts';
+import type { Atmosphere } from '../universe/atmosphere.ts';
+import { aeroRails, shipBeta, aeroSkipRa } from './aerobrake.ts';
 import type { ShipState, Controls, Actuation, InstrumentId } from '../ship/ship.ts';
-import { newShip, actuate, stepAttitude, stepSystems, shipMass, zeroControls, thrustAccelInertial } from '../ship/ship.ts';
+import { newShip, actuate, stepAttitude, stepSystems, shipMass, zeroControls, thrustAccelInertial, lh2Total, drawLH2 } from '../ship/ship.ts';
 import type { WarpState, WarpPlan } from '../ship/warp.ts';
 import { newWarpState, formationBlockers, beginFormation, stepFormation, resolveExit, transitLoads, tensionReading, transitProgress, holdPower } from '../ship/warp.ts';
-import { WARP, SHIP } from '../ship/config.ts';
+import { WARP, SHIP, selectShip } from '../ship/config.ts';
+import type { ShipModel } from '../ship/config.ts';
 import type { AutopilotState, NavContext } from '../ship/autopilot.ts';
 import { newAutopilot, autopilotControls, consumeBurn, burnDuration } from '../ship/autopilot.ts';
 import type { KnowledgeBase } from '../nav/knowledge.ts';
@@ -29,7 +34,8 @@ import type { Maneuver, NavSystemInfo } from '../nav/planner.ts';
 import { modelReference, orbitalToInertial, modelBodies, modelPhi, planRendezvous, inertialToOrbital } from '../nav/planner.ts';
 import { dopri5Integrate, rk4Step } from '../physics/integrators.ts';
 import type { Deriv } from '../physics/integrators.ts';
-import { elementsFromState, stateAt, propagate } from '../physics/kepler.ts';
+import { elementsFromState, stateAt, propagate, orbitSummary } from '../physics/kepler.ts';
+import { fmtDuration } from '../core/units.ts';
 import type { ScienceBoard } from '../science/science.ts';
 import { newScienceBoard, onAmbarThermal, onAmbarSpectrum, onAmbarOrbit, onProbeSample, onInduced, onPetrelData } from '../science/science.ts';
 import type { MissionState } from '../mission/mission.ts';
@@ -37,7 +43,7 @@ import { newMission, updateMission } from '../mission/mission.ts';
 import type { AiPilotState } from './aipilot.ts';
 import { newAiPilot, tickAi, disengageAi } from './aipilot.ts';
 import type { Track } from '../nav/knowledge.ts';
-import { stationService, stopFeeds } from './stationOps.ts';
+import { stationService, stopFeeds, depotAutoService } from './stationOps.ts';
 
 export type LogLevel = 'info' | 'aviso' | 'alarma' | 'ciencia' | 'mision' | 'asistente';
 export interface LogEntry { t: number; level: LogLevel; text: string }
@@ -53,8 +59,10 @@ export interface DroneTask { kind: 'reparar' | 'capturar'; target: string; tEnd:
 export const WARP_LEVELS = [1, 2, 5, 10, 50, 100, 1_000, 10_000, 100_000];
 
 /** Opciones del piloto IA · aiWarpConfirm: en un viaje espera la confirmación antes de formar cada campo · aiUndock:
- *  desacopla solo (despliega los radiadores) · aiOrbitInsert: «Ir al objetivo» a un planeta o una luna entra en órbita. */
-export interface SimSettings { assisted: boolean; aiWarpConfirm?: boolean; aiUndock?: boolean; aiOrbitInsert?: boolean }
+ *  desacopla solo (despliega los radiadores) · aiOrbitInsert: «Ir al objetivo» a un planeta o una luna entra en órbita ·
+ *  aiShade: en las esperas y los cruceros, popa al Sol (sombra del tanque de LH₂) · aiAerobrake: aerofrenado en los
+ *  cuerpos con atmósfera · aiFlyby: asistencias gravitatorias si el viaje directo no alcanza. */
+export interface SimSettings { assisted: boolean; aiWarpConfirm?: boolean; aiUndock?: boolean; aiOrbitInsert?: boolean; aiShade?: boolean; aiAerobrake?: boolean; aiFlyby?: boolean }
 
 /** Captura: nariz a menos de esto del plano del puerto (contacto de los anillos, guiado por los pétalos). */
 export const DOCK_CONTACT = 0.4;
@@ -84,7 +92,7 @@ export class Simulation {
   /** Piloto IA (orden de alto nivel sobre el objetivo). */
   ai: AiPilotState = newAiPilot();
   refId: string | null = null;          // referencia elegida para velocidades (null = automática)
-  settings: SimSettings = { assisted: true, aiWarpConfirm: true, aiUndock: false, aiOrbitInsert: true };
+  settings: SimSettings = { assisted: true, aiWarpConfirm: true, aiUndock: false, aiOrbitInsert: true, aiShade: true, aiAerobrake: true, aiFlyby: true };
   flags: Record<string, boolean | number | string> = {};
   petrelRecovered = false;
   lastAct: Actuation | null = null;
@@ -100,7 +108,9 @@ export class Simulation {
   /** Estación de partida (y de regreso): la elige el piloto al iniciar. */
   homeId = 'umbral';
 
-  constructor(catalog: Catalog | null = null, seed = 7703, start = 'umbral') {
+  constructor(catalog: Catalog | null = null, seed = 7703, start = 'umbral', model: ShipModel = 'golondrina') {
+    // la nave de la partida: su especificación pasa a ser la activa (SHIP, MAIN_VE)
+    selectShip(model);
     const sc = buildScenario();
     this.u = new Universe([sc.home, sc.dest], catalog);
     this.rng = new Rng(seed);
@@ -123,7 +133,9 @@ export class Simulation {
     this.science = newScienceBoard();
     this.mission = newMission();
     this.kb.ship = { systemId: hs.systemId, err: v3(), errV: v3(), sigR: 5, sigV: 0.005, fixTime: 0 };
-    this.say('mision', `${hs.name}, ${hs.place}. La Golondrina está acoplada al puerto cenital.`);
+    this.say('mision', `${hs.name}, ${hs.place}. La ${SHIP.name} está acoplada al puerto ${hs.depot ? 'del depósito' : 'cenital'}.`);
+    // la Albatros no hace la expedición de la Golondrina: su viaje (Neptuno y vuelta) lo sigue la pestaña MISIÓN
+    if (model === 'albatros') this.mission.free = hs.short;
   }
 
   /**
@@ -141,12 +153,13 @@ export class Simulation {
     const x = norm(cross(n, Math.abs(n.z) < 0.9 ? v3(0, 0, 1) : v3(1, 0, 0))), y = norm(cross(n, x));
     const s = this.ship;
     s.docked = null; s.radDeployed = true; s.lh2 = SHIP.lh2Max; s.n2h4 = SHIP.hydrazineMax;
+    s.tanks = Array.from({ length: SHIP.dropTank.slots }, () => SHIP.dropTank.lh2);
     s.r = add(st.r, scale(x, r)); s.v = add(st.v, scale(y, Math.sqrt((G * b.mass) / r))); s.w = v3();
     s.q = qLookAt(y, n);
     this.targetId = null; this.refId = null;
     this.mission.free = b.name;
     this.log = [];
-    this.say('mision', `La Golondrina en órbita de ${b.name}: ${fmtKm(r - b.radius)} de altitud, tanques llenos. Viaje libre: elegí un destino (Tab o la consola NAV) y encargale el viaje al piloto IA (tecla Y); la ruta depende de dónde están hoy los cuerpos.`);
+    this.say('mision', `La ${SHIP.name} en órbita de ${b.name}: ${fmtKm(r - b.radius)} de altitud, tanques llenos. Viaje libre: elegí un destino (Tab o la consola NAV) y encargale el viaje al piloto IA (tecla Y); la ruta depende de dónde están hoy los cuerpos.`);
     return true;
   }
 
@@ -172,8 +185,12 @@ export class Simulation {
 
   /** keepWarp: una alarma que no corta la aceleración temporal (p. ej. la vibración en el tránsito, que no pide
    *  ninguna acción inmediata del piloto). */
+  /** Último aviso del piloto IA (por qué no hace lo que se le pidió): la consola NAV y el HUD lo muestran un rato. */
+  aiNotice: { text: string; target: string | null; wall: number } | null = null;
+
   say(level: LogLevel, text: string, keepWarp = false) {
     this.log.push({ t: this.t, level, text });
+    if (level === 'aviso' && text.startsWith('Piloto IA:')) this.aiNotice = { text: text.slice(10).trim(), target: this.targetId, wall: Date.now() };
     if (this.log.length > 500) this.log.shift();
     if (level === 'alarma' && !keepWarp) this.stopRequested = true;
   }
@@ -211,10 +228,65 @@ export class Simulation {
     return { ...r, auto: true };
   }
 
+  /** Calor aerodinámico del último paso (para la telemetría y los daños): W/m², presión dinámica y el cuerpo. */
+  aeroNow: { q: number; p: number; id: string; name: string } | null = null;
+
+  /** Contexto del arrastre para un paso: el cuerpo de referencia si tiene atmósfera y la nave puede entrar en ella. */
+  private dragContext(sys: StarSystem, refId: string, r: Vec3, v: Vec3, t: number, h: number, mass: number) {
+    const b = sys.byId.get(refId), atm = atmosphereOf(b);
+    if (!b || !atm) return null;
+    const st = sys.stateOf(refId, t), top = atmoTop(atm);
+    const alt = len(sub(r, st.r)) - b.radius;
+    if (alt > top + len(sub(v, st.v)) * h * 1.2 + 1e3) return null;
+    return { p: st.r, v: st.v, R: b.radius, atm, top, cdAm: SHIP.aero.cdA / mass, id: b.id, name: b.name };
+  }
+
+  private aeroHeat(dg: { p: Vec3; v: Vec3; R: number; atm: Atmosphere; top: number; id: string; name: string }, t: number) {
+    const sys = this.u.sys(this.ship.systemId), st = sys.stateOf(dg.id, t);
+    const alt = len(sub(this.ship.r, st.r)) - dg.R;
+    if (alt > dg.top) return null;
+    const rho = density(dg.atm, Math.max(alt, -dg.R * 0.5)), u = len(sub(this.ship.v, st.v));
+    return { q: 0.5 * rho * u ** 3, p: 0.5 * rho * u * u, id: dg.id, name: dg.name };
+  }
+
+  /** Calentamiento aerodinámico: aviso, daño a los radiadores y, muy por encima del límite, la nave no sobrevive. */
+  private aeroEffects(a: { q: number; p: number; id: string; name: string }, h: number) {
+    const A = SHIP.aero, s = this.ship;
+    s.tel.aeroQ = a.q;
+    if (this.flags.crashed) return;
+    if (a.q > A.qBreak || a.p > A.pBreak) {
+      this.flags.crashed = true; this.warpIdx = 0;
+      this.say('alarma', `La nave se desintegró en la atmósfera de ${a.name}: ${(a.q / 1e4).toFixed(0)} W/cm² y ${(a.p / 1000).toFixed(1)} kPa de presión dinámica (no tiene escudo térmico). La simulación se detiene.`);
+      return;
+    }
+    const key = `aero:${a.id}`;
+    // fuera de la pasada (las colas de baja densidad): se rearman los avisos para la próxima
+    if (a.q < 0.1 * A.qWarn) { delete this.flags[key]; delete this.flags[key + ':dmg']; return; }
+    if (a.q > A.qWarn && !this.flags[key]) { this.flags[key] = true; this.say('alarma', `Calentamiento aerodinámico en ${a.name}: ${(a.q / 1e4).toFixed(2)} W/cm² sobre los radiadores (el aerofrenado apunta a ${(A.qTarget / 1e4).toFixed(2)}; desde ${(A.qDamage / 1e4).toFixed(1)} se dañan). Subí el periastro.`); }
+    if (a.q > A.qDamage) {
+      const loss = h * 2e-3 * (a.q / A.qDamage - 1);
+      for (const id of ['rad_p1', 'rad_p2', 'rad_s1', 'rad_s2']) {
+        const c = s.components[id];
+        c.health = Math.max(0, c.health - loss);
+        if (c.health < 0.2 && c.status !== 'falla') { c.status = 'falla'; c.note = `Quemado en la atmósfera de ${a.name}.`; }
+        else if (c.health < 0.7 && c.status === 'ok') { c.status = 'degradado'; c.note = `Recalentado en la atmósfera de ${a.name}.`; }
+      }
+      if (!this.flags[key + ':dmg']) { this.flags[key + ':dmg'] = true; this.say('alarma', `Los radiadores se recalientan en la atmósfera de ${a.name} (${(a.q / 1e4).toFixed(1)} W/cm²): se están dañando.`); }
+    }
+  }
+
+  /** Unitario de la nave hacia la estrella del sistema (la estrella se ve siempre: no hace falta el modelo). */
+  starDir(): Vec3 | null {
+    const s = this.ship;
+    if (s.systemId === 'transito') return null;
+    const sys = this.u.sys(s.systemId), d = sub(sys.posOf(sys.star.id, this.t), s.r);
+    return len(d) > 0 ? norm(d) : null;
+  }
+
   computeNav(): NavContext {
     const est = this.shipEst();
     const ref = this.reference();
-    const ctx: NavContext = { vRelRef: ref ? sub(est.v, ref.v) : v3(1, 0, 0), rRelRef: ref ? sub(est.r, ref.p) : v3(0, 0, 1), target: null, nodeDir: null };
+    const ctx: NavContext = { vRelRef: ref ? sub(est.v, ref.v) : v3(1, 0, 0), rRelRef: ref ? sub(est.r, ref.p) : v3(0, 0, 1), target: null, nodeDir: null, starDir: this.starDir() };
     if (this.targetId && this.ship.systemId !== 'transito') {
       const tr = this.kb.tracks.get(this.targetId);
       if (tr && tr.systemId === this.ship.systemId) {
@@ -312,11 +384,167 @@ export class Simulation {
     return { idx: WARP_LEVELS.length - 1, why: '' };
   }
 
+  /**
+   * ¿Se puede saltar el tiempo hasta tEnd? Devuelve el motivo si no. El salto es para esperas largas en vuelo libre
+   * (una ventana de lanzamiento, un encendido programado para dentro de meses): nada que maniobrar en el medio.
+   */
+  skipBlocker(tEnd: number): string | null {
+    const s = this.ship;
+    if (!(tEnd > this.t + 3600)) return 'falta poco: alcanza con la aceleración temporal';
+    if (s.systemId === 'transito' || this.warp.phase !== 'idle') return 'el motor de pliegue está activo';
+    if (this.flags.crashed) return 'la nave se estrelló';
+    if (this.pilot.throttle > 0 || len(this.pilot.trans) > 0.01 || len(this.pilot.rot) > 0.01) return 'estás pilotando a mano';
+    if (this.ap.trans !== 'off') return 'el asistente está maniobrando con el RCS';
+    if (this.ap.burn?.active && this.ap.burn.tStart < tEnd + 600) return 'hay un encendido programado antes';
+    if (this.dockCapture) return 'el acople todavía no terminó';
+    if (this.obs) return 'hay una observación en curso';
+    if (this.flags.tugEta) return 'el remolcador está en camino';
+    if (s.drone === 'out') return 'el dron está afuera';
+    // sin suministros la tripulación aguanta 60 días: un salto que la deje más tiempo sin ellos no se hace
+    if (!s.docked && (tEnd - this.t) / 86400 - s.supplies + (s.hunger ?? 0) > 50) return `los suministros alcanzan para ${s.supplies.toFixed(0)} días: la tripulación no sobreviviría el salto (reponelos en una estación o un depósito)`;
+    if (!s.docked) {
+      const sys = this.u.sys(s.systemId), ref = sys.referenceBody(s.r, this.t), st = sys.stateOf(ref.id, this.t);
+      const sum = orbitSummary({ r: sub(s.r, st.r), v: sub(s.v, st.v) }, G * ref.mass);
+      if (!sum.bound) return `la trayectoria no es una órbita cerrada alrededor de ${ref.name}`;
+      // en pleno aerofrenado del piloto IA, el periastro va por la alta atmósfera a propósito: las pasadas van sobre rieles
+      const aeroOk = this.ai.active && this.ai.orbit?.aero?.phase === 'passes' && !!atmosphereOf(ref);
+      if (sum.rp < ref.radius + 100e3 && !aeroOk) return `el periastro pasa a menos de 100 km de ${ref.name}`;
+      if (sum.ra > 0.7 * sys.soiRadius(ref.id)) return `la órbita llega al borde de la esfera de influencia de ${ref.name}`;
+    }
+    return null;
+  }
+
+  /** Aviso (no impide el salto): en órbita, los suministros de a bordo no alcanzan para la espera. Acoplada, la
+   *  estación abastece a la tripulación. */
+  skipWarning(tEnd: number): string | null {
+    const s = this.ship, days = (tEnd - this.t) / 86400;
+    return !s.docked && s.supplies < days ? `los suministros de a bordo alcanzan para ${s.supplies.toFixed(0)} días y la espera es de ${days.toFixed(0)}: conviene esperar acoplada a una estación, que los repone` : null;
+  }
+
+  /**
+   * Salto de tiempo hasta tEnd (esperar una ventana de lanzamiento, el crucero entre correcciones) sin minutos de
+   * aceleración temporal. Aproximación declarada, por tramos de hasta 30 días:
+   *  1. una muestra simulada entera (6 h, o la décima parte del tramo) mide los consumos que se acumulan (ebullición del
+   *     LH₂, suministros, hidracina de la desaturación, dosis, reloj propio);
+   *  2. el resto del tramo la órbita avanza sobre rieles keplerianos alrededor del cuerpo de referencia (sin las mareas de
+   *     los demás) y los consumos se extrapolan; si los rieles entran en la esfera de otro cuerpo (o salen de la propia),
+   *     el salto termina un rato antes, para que eso se simule entero.
+   * Temperaturas y energía quedan en el equilibrio de la última muestra. Al final, una fijación de posición, como la
+   * que la tripulación haría durante la espera. Por tramos, en un crucero los consumos siguen la distancia al Sol.
+   */
+  timeSkip(tEnd: number, what: string): boolean {
+    const why = this.skipBlocker(tEnd);
+    if (why) { this.say('aviso', `No se puede saltar el tiempo: ${why}.`); return false; }
+    const s = this.ship, tA = this.t;
+    const warn = this.skipWarning(tEnd);
+    this.warpIdx = 0;
+    const take = () => ({ lh2: lh2Total(s), n2h4: s.n2h4, boiloff: s.boiloff, supplies: s.supplies, dose: s.dose, pto: s.properTimeOffset });
+    const x0 = take();
+    const CHUNK = 30 * 86400;
+    let stop = '';
+    while (this.t < tEnd - 1 && !stop) {
+      const tC = Math.min(tEnd, this.t + CHUNK), tS = this.t;
+      // 1 · muestra entera
+      const xs = take(), S = Math.min(6 * 3600, (tC - tS) / 10);
+      while (this.t < tS + S - 1e-6) {
+        this.step(Math.min(300, tS + S - this.t));
+        if (this.flags.crashed) break;
+      }
+      const late = this.flags.crashed ? 'la nave se estrelló' : this.skipBlocker(tEnd);
+      if (late) { stop = late; break; }
+      const xe = take(), ds = this.t - tS;
+      const rate = (k: keyof typeof xs) => (xe[k] - xs[k]) / ds;
+      // 2 · el resto del tramo sobre rieles (acoplada, la nave sigue a la estación)
+      let tR = tC;
+      const sys = this.u.sys(s.systemId);
+      if (s.docked) {
+        this.t = tR - 1;
+        this.step(1);
+      } else {
+        const ref = sys.referenceBody(s.r, this.t), st0 = sys.stateOf(ref.id, this.t), mu = G * ref.mass;
+        const rel0 = { r: sub(s.r, st0.r), v: sub(s.v, st0.v) }, t0 = this.t;
+        // alrededor de la estrella (crucero entre planetas), la trayectoria se integra con toda la gravedad, como en la
+        // simulación pero con pasos largos: sobre rieles keplerianos se perdía el tirón del planeta recién dejado (más
+        // allá de su esfera todavía suma ≈ μ/(v·r): ≈ 90 m/s de error al salir de la Tierra hacia Marte). Alrededor de
+        // un planeta o una luna, la órbita cerrada va sobre rieles (integrarla años con pasos de minutos costaría segundos)
+        const heli = ref.id === sys.star.id;
+        const f: Deriv = (tt, y, out) => {
+          const g = gravAccel(v3(y[0], y[1], y[2]), sys.gravBodies(tt)), c = sys.frameAccel(ref.id, tt);
+          out[0] = y[3]; out[1] = y[4]; out[2] = y[5]; out[3] = g.x + c.x; out[4] = g.y + c.y; out[5] = g.z + c.z;
+        };
+        let yI: Float64Array = Float64Array.from([s.r.x, s.r.y, s.r.z, s.v.x, s.v.y, s.v.z]), tI = t0, hI = 600;
+        // aerofrenado: entre periastros sobre rieles keplerianos y, en cada pasada, el Δv del arrastre (modelo analítico)
+        const atm = heli ? null : atmosphereOf(ref);
+        const raStop = aeroSkipRa(this.ai.orbit?.aero?.rFinal ?? ref.radius + atmoTop(atm ?? { rho0: 1e-11, h0: 0, H: 1 }) + 300e3, ref.radius);
+        const aeroAt = atm && orbitSummary(rel0, mu).rp - ref.radius < atmoTop(atm) ? aeroRails(rel0, mu, ref.radius, atm, shipBeta(shipMass(s)), t0, raStop) : null;
+        const at = (t: number) => {
+          if (aeroAt) { const o = aeroAt(t), st = sys.stateOf(ref.id, t); return { r: add(st.r, o.r), v: add(st.v, o.v) }; }
+          if (!heli) { const o = propagate(rel0, mu, t - t0), st = sys.stateOf(ref.id, t); return { r: add(st.r, o.r), v: add(st.v, o.v) }; }
+          const res = dopri5Integrate(f, tI, yI, t, { atol: Float64Array.from([10, 10, 10, 1e-5, 1e-5, 1e-5]), rtol: 1e-10, hInit: hI, hMax: 86400, hMin: 1 });
+          yI = res.y; tI = t; hI = res.h;
+          return { r: v3(yI[0], yI[1], yI[2]), v: v3(yI[3], yI[4], yI[5]) };
+        };
+        // control de esferas: 80 muestras del tramo; al primer cambio de cuerpo de referencia, se corta dos muestras antes
+        const N = 80, hist: { t: number; r: Vec3; v: Vec3 }[] = [{ t: t0, r: s.r, v: s.v }];
+        let cut: { t: number; r: Vec3; v: Vec3 } | null = null;
+        for (let k = 1; k <= N; k++) {
+          const t = t0 + ((tR - t0) * k) / N, x = at(t), rb = sys.referenceBody(x.r, t);
+          hist.push({ t, ...x });
+          if (aeroAt?.done) {
+            cut = hist[Math.max(0, k - 1)];
+            stop = `el aerofrenado llegó a su apoastro final: desde acá se simula entera`;
+            break;
+          }
+          if (rb.id !== ref.id) {
+            cut = hist[Math.max(0, k - 2)];
+            stop = `la nave entraría en la esfera de ${rb.id === sys.star.id ? 'la estrella' : rb.name}${ref.id !== sys.star.id && rb.id === sys.star.id ? ` (sale de la de ${ref.name})` : ''}: desde acá se simula entera`;
+            break;
+          }
+        }
+        const fin = cut ?? hist[hist.length - 1];
+        tR = fin.t;
+        const dtR = tR - this.t;
+        s.r = fin.r; s.v = fin.v; s.w = v3();
+        this.kb.ship.err = add(this.kb.ship.err, scale(this.kb.ship.errV, dtR));
+        this.kb.ship.sigR += this.kb.ship.sigV * dtR;
+        this.t = tR;
+      }
+      const rest = this.t - tS - ds;
+      // del LH₂ se extrapola la ebullición: un encendido que caiga en la muestra (una maniobra del aerofrenado) no se repite
+      drawLH2(s, Math.max(0, rate('boiloff')) * rest);
+      s.n2h4 = Math.max(0, s.n2h4 + rate('n2h4') * rest);
+      s.boiloff += Math.max(0, rate('boiloff') * rest);
+      const supN = s.supplies + rate('supplies') * rest;
+      if (supN < 0) s.hunger = (s.hunger ?? 0) - supN;
+      s.supplies = Math.max(0, Math.min(SHIP.life.supplyDays, supN));
+      s.dose += Math.max(0, rate('dose') * rest);
+      s.properTimeOffset += rate('pto') * rest;
+      s.mt = this.t;
+    }
+    this.dopriH = 10;
+    if (!s.docked && this.t > tA + 1) this.navFix();
+    this.navCtx = this.computeNav();
+    updateMission(this.mission, this);
+    const x1 = take(), used = (k: 'lh2' | 'supplies' | 'dose' | 'n2h4' | 'boiloff') => k === 'boiloff' ? x1.boiloff - x0.boiloff : x0[k] - x1[k];
+    if (this.t - tA < 60) { this.say('aviso', `Salto de tiempo detenido: ${stop || 'nada que saltar'}.`); return false; }
+    this.say('info', `Salto de tiempo: ${fmtDuration(this.t - tA)} hasta ${stop ? 'poco antes de lo previsto' : what}. En el lapso se perdieron ${Math.max(0, Math.round(used('boiloff')))} kg de LH₂ por ebullición${used('lh2') - used('boiloff') > 5 ? ` (y ${Math.round(used('lh2') - used('boiloff'))} kg en encendidos)` : ''}${used('n2h4') > 0.5 ? ` y ${used('n2h4').toFixed(1)} kg de hidracina` : ''}, ${s.docked ? 'la estación mantuvo los suministros' : `se consumieron ${used('supplies').toFixed(0)} días de suministros`} y la dosis subió ${((s.dose - x0.dose) * 1e3).toFixed(1)} mSv.`);
+    if (stop) this.say('aviso', `Salto de tiempo detenido ${fmtDuration(Math.max(0, tEnd - this.t))} antes: ${stop}.`);
+    if (warn && x0.supplies > 0) this.say('aviso', `Salto de tiempo: ${warn}. Quedan ${s.supplies.toFixed(0)} días de suministros.`);
+    if (s.dose > 0.25 && x0.dose <= 0.25) this.say('aviso', `Salto de tiempo: la dosis acumulada (${(s.dose * 1e3).toFixed(0)} mSv) supera el límite de misión de 250 mSv${s.docked ? '' : '. Acoplada, la tripulación vive en los módulos blindados de la estación y recibe la cuarta parte'}.`);
+    return true;
+  }
+
   setWarp(idx: number) {
     const mx = this.maxWarpIdx();
     this.warpIdx = Math.max(0, Math.min(idx, mx));
-    if (idx > mx) { const w = this.warpLimit(); this.say('aviso', `Aceleración temporal limitada a ×${WARP_LEVELS[mx].toLocaleString('es-AR')}: ${w.why || 'es el máximo'}.`); }
+    if (idx > mx) {
+      // el mismo límite por el mismo motivo se avisa una vez (pedir más a cada rato llenaba la bitácora)
+      const w = this.warpLimit(), key = `${mx}:${w.why.replace(/[\d.,]+/g, '#')}`;
+      if (key !== this.lastWarpLimit) this.say('aviso', `Aceleración temporal limitada a ×${WARP_LEVELS[mx].toLocaleString('es-AR')}: ${w.why || 'es el máximo'}.`);
+      this.lastWarpLimit = key;
+    } else this.lastWarpLimit = '';
   }
+  private lastWarpLimit = '';
 
   advance(realDt: number) {
     realDt = Math.min(realDt, 0.1);
@@ -358,7 +586,7 @@ export class Simulation {
     const t0 = this.t;
     tickAi(this);
     // sin LH₂ un encendido no termina nunca (y mantendría frenada la aceleración temporal): se cancela y se avisa
-    if (this.ap.burn?.active && t0 >= this.ap.burn.tStart && s.lh2 <= 1) { this.ap.burn = null; this.ap.point = 'hold'; this.ap.holdQ = null; this.say('alarma', 'Sin LH₂: el motor principal no enciende y la maniobra quedó incompleta.'); }
+    if (this.ap.burn?.active && t0 >= this.ap.burn.tStart && lh2Total(s) <= 1) { this.ap.burn = null; this.ap.point = 'hold'; this.ap.holdQ = null; this.say('alarma', 'Sin LH₂: el motor principal no enciende y la maniobra quedó incompleta.'); }
     // maniobras encadenadas (p. ej. el frenado de un encuentro): el asistente las arma 30 min antes
     if (!this.ap.burn?.active && !s.docked && s.systemId !== 'transito') {
       const nx = this.maneuvers.find(m => m.auto && !m.armed && m.t - t0 < 1800);
@@ -369,6 +597,8 @@ export class Simulation {
     // el vector del encendido cambia dentro del cuadro (encendidos armados en este subpaso, guiado en lazo cerrado de la
     // captura): la proa sigue el de ahora, no el del principio del cuadro (a ×100 000 un cuadro son casi 3 h)
     if (this.ap.burn?.active && len(this.ap.burn.dvRemaining) > 1e-6) nav.nodeDir = norm(this.ap.burn.dvRemaining);
+    // la dirección al Sol también, para la sombra del tanque (en un salto de tiempo el contexto es de semanas antes)
+    if (this.ap.point === 'sombra') nav.starDir = this.starDir();
     let ctrl = autopilotControls(this.ap, s, this.pilot, nav, t0, h);
     if (s.docked) ctrl = zeroControls();
     else if (this.warp.phase === 'transit') ctrl = { ...ctrl, throttle: 0, trans: v3() };
@@ -399,10 +629,23 @@ export class Simulation {
       const sys = this.u.sys(s.systemId);
       // referencia fija durante el paso: la corrección del marco (rieles keplerianos) es la de ese cuerpo
       const refId = sys.referenceBody(s.r, t0).id;
+      // arrastre en la alta atmósfera del cuerpo de referencia (respecto de su centro: la rotación de la atmósfera, unos
+      // cientos de m/s contra los km/s de la nave, queda afuera)
+      const dg = this.dragContext(sys, refId, s.r, s.v, t0, h, mass);
       const f: Deriv = (tt, y, out) => {
         const g = gravAccel(v3(y[0], y[1], y[2]), sys.gravBodies(tt)), c = sys.frameAccel(refId, tt);
+        let dx = 0, dy = 0, dz = 0;
+        if (dg) {
+          const d = tt - t0, rx = y[0] - dg.p.x - dg.v.x * d, ry = y[1] - dg.p.y - dg.v.y * d, rz = y[2] - dg.p.z - dg.v.z * d;
+          const alt = Math.sqrt(rx * rx + ry * ry + rz * rz) - dg.R;
+          if (alt < dg.top) {
+            const ux = y[3] - dg.v.x, uy = y[4] - dg.v.y, uz = y[5] - dg.v.z, u = Math.sqrt(ux * ux + uy * uy + uz * uz);
+            const k = -0.5 * density(dg.atm, Math.max(alt, -dg.R * 0.5)) * u * dg.cdAm;
+            dx = k * ux; dy = k * uy; dz = k * uz;
+          }
+        }
         out[0] = y[3]; out[1] = y[4]; out[2] = y[5];
-        out[3] = g.x + c.x + aT.x; out[4] = g.y + c.y + aT.y; out[5] = g.z + c.z + aT.z;
+        out[3] = g.x + c.x + aT.x + dx; out[4] = g.y + c.y + aT.y + dy; out[5] = g.z + c.z + aT.z + dz;
       };
       const y0 = Float64Array.from([s.r.x, s.r.y, s.r.z, s.v.x, s.v.y, s.v.z]);
       let y: Float64Array;
@@ -415,6 +658,7 @@ export class Simulation {
         y = res.y; this.dopriH = res.h;
       }
       s.r = v3(y[0], y[1], y[2]); s.v = v3(y[3], y[4], y[5]);
+      this.aeroNow = dg ? this.aeroHeat(dg, t0 + h) : null;
       // propagar error del estimador propio
       this.kb.ship.err = add(this.kb.ship.err, scale(this.kb.ship.errV, h));
       this.kb.ship.sigR += this.kb.ship.sigV * h;
@@ -441,9 +685,16 @@ export class Simulation {
 
     // ── sistemas ──
     const envSys = s.systemId;
-    const env = computeEnvironment(this.u, s.systemId, s.r, s.v, t0);
+    // la nave ya está en t0 + h: el entorno (sombra, infrarrojo del planeta) con los cuerpos a esa misma hora (a 100 km de
+    // Marte, con los cuerpos 300 s atrás la nave quedaba «adentro» del planeta y el infrarrojo hervía la cabina)
+    const env = computeEnvironment(this.u, s.systemId, s.r, s.v, t0 + h);
     const evs = stepSystems(s, env, { act, warpPowerDraw: wl.power, warpHeatToRing: wl.heat, stationUmbilical: !!s.docked }, h, () => this.rng.next());
     if (s.docked) stationService(this, h);   // trasvase de propulsante ordenado desde la sala de mando
+    if ((s.hunger ?? 0) > 60 && !this.flags.crashed) {
+      this.flags.crashed = true; this.flags.crewLost = true; this.warpIdx = 0;
+      this.say('alarma', `La tripulación de la ${SHIP.name} no sobrevivió: ${Math.floor(s.hunger ?? 0)} días sin suministros. La simulación se detiene.`);
+    }
+    if (this.aeroNow) this.aeroEffects(this.aeroNow, h);
     for (const e of evs) this.say(e.startsWith('¡IMPACTO') || e.startsWith('Desconexión') || e.includes('excesiva') ? 'alarma' : 'aviso', e);
     if (s.instruments.ir && s.irCool < 1) s.irCool = Math.min(1, s.irCool + h / 1200);
     if (!s.instruments.ir) s.irCool = Math.max(0, s.irCool - h / 600);
@@ -493,6 +744,7 @@ export class Simulation {
       case 'antitarget': return nav.target ? norm(scale(nav.target.rRel, -1)) : null;
       case 'node': return nav.nodeDir;
       case 'custom': return this.ap.customDir;
+      case 'sombra': return nav.starDir ? scale(nav.starDir, -1) : null;
       default: return null;
     }
   }
@@ -507,7 +759,9 @@ export class Simulation {
       if (b && ns.alt < Math.max(50e3, b.radius * 0.3)) {
         const p = sys.stateOf(ns.id, this.t);
         const closing = dot(sub(s.v, p.v), norm(sub(p.r, s.r)));
-        if (closing > 0 && ns.alt / closing < 1800 && !this.flags[`alt:${ns.id}`]) { this.flags[`alt:${ns.id}`] = true; this.say('alarma', `Altímetro: ${(ns.alt / 1e3).toFixed(0)} km sobre ${b.name}, acercándose a ${closing.toFixed(0)} m/s.`); }
+        // en el aerofrenado del piloto IA cada pasada baja a la alta atmósfera a propósito: sin alarma (frenaría el tiempo)
+        const aeroPass = this.ai.active && this.ai.phase === 'aerofrenado' && ns.alt > 50e3;
+        if (closing > 0 && ns.alt / closing < 1800 && !this.flags[`alt:${ns.id}`] && !aeroPass) { this.flags[`alt:${ns.id}`] = true; this.say('alarma', `Altímetro: ${(ns.alt / 1e3).toFixed(0)} km sobre ${b.name}, acercándose a ${closing.toFixed(0)} m/s.`); }
         if (ns.alt < 0) { this.flags.crashed = true; this.say('alarma', `Impacto contra ${b.name}. La simulación se detiene.`); this.warpIdx = 0; }
       } else if (b) delete this.flags[`alt:${ns.id}`];
     }
@@ -572,8 +826,13 @@ export class Simulation {
     if (d < DOCK_CONTACT && rv < 0.35 && ang < 10) {
       this.dockCapture = { t0: this.t, off: sub(this.ship.r, add(st.r, scale(this.portAxis(this.t, sid), sd.port + SHIP.length / 2))), q0: { ...this.ship.q } };
       this.ship.docked = sid; this.ap.trans = 'off'; this.flags.dockArmed = false;
-      if (this.ai.active) { this.ai.active = false; this.ai.note = ''; this.ap.point = 'hold'; this.ap.holdQ = null; this.say('asistente', `Piloto IA: acoplados en ${sd.name}. Mando devuelto al piloto.`); }
+      if (this.ai.active) { this.ai.active = false; this.ai.note = ''; this.ap.point = 'hold'; this.ap.holdQ = null; this.say('asistente', `Piloto IA: acoplados en ${sd.name}.${sd.depot ? depotAutoService(this, sid) : ''} Mando devuelto al piloto.`); }
       this.say('mision', `Contacto y captura en el puerto de ${sd.short} (${rv.toFixed(2)} m/s, ${ang.toFixed(1)}°).`);
+      // viaje de la Albatros: Neptuno y vuelta
+      if (this.ship.model === 'albatros' && sd.depot) {
+        if (sid === 'dep-neptuno' && this.flags['alb:neptuno'] === undefined) { this.flags['alb:neptuno'] = this.t; this.say('mision', `La Albatros llegó al depósito de Neptuno: ${fmtDuration(this.t)} desde la partida.`); }
+        if (sid === 'dep-tierra' && this.flags['alb:neptuno'] !== undefined && this.flags['alb:vuelta'] === undefined) { this.flags['alb:vuelta'] = this.t; this.say('mision', `La Albatros volvió al depósito Tierra–Luna: viaje a Neptuno y vuelta completo en ${fmtDuration(this.t)}.`); }
+      }
       return true;
     }
     return false;
@@ -669,7 +928,7 @@ export class Simulation {
     let tr = this.kb.tracks.get(id);
     const est = this.shipEst();
     if (!tr) {
-      tr = this.kb.addTrack({ id, name: `${sys.def.name} — objeto nuevo (${id === 'tizon' ? 'c' : id})`, kind: b.kind, parent: b.parent, systemId: sys.def.id, provenance: 'Descubierto por la Golondrina' });
+      tr = this.kb.addTrack({ id, name: `${sys.def.name} — objeto nuevo (${id === 'tizon' ? 'c' : id})`, kind: b.kind, parent: b.parent, systemId: sys.def.id, provenance: `Descubierto por la ${SHIP.name}` });
       this.say('ciencia', `¡Descubrimiento! Objeto no catalogado en ${sys.def.name}. Designación provisoria: ${tr.name}.`);
       tr.radius = { v: b.radius * (1 + this.rng.gauss(0, 0.3)), s: b.radius * 0.4 };
       if (b.mass > 1e18) tr.mass = { v: b.mass * (1 + this.rng.gauss(0, 0.5)), s: b.mass * 0.6 };
@@ -902,6 +1161,45 @@ export class Simulation {
   }
 
   // ── Navegación: fijar posición, maniobras ────────────────────────────────────
+  /**
+   * Navegación relativa a un cuerpo cercano: altimetría con el radar en el periastro y Doppler de la portadora, como la
+   * determinación de órbita de las misiones que aerofrenan. Deja la posición y la velocidad estimadas RELATIVAS al
+   * cuerpo (según su efeméride en el modelo) a ±150 m y ±5 cm/s; la absoluta sigue con el error de la efeméride. El
+   * rastreador estelar solo da ±1 µrad de la distancia al Sol (cientos de km en Marte): no alcanza para un corredor de
+   * pocos km de alto.
+   */
+  relFix(bodyId: string): boolean {
+    const s = this.ship;
+    if (s.systemId === 'transito' || s.docked) return false;
+    const p = this.kb.predict(bodyId, this.t), sys = this.u.sys(s.systemId), b = sys.byId.get(bodyId);
+    if (!p || !b) return false;
+    const st = sys.stateOf(bodyId, this.t);
+    if (len(sub(s.r, st.r)) > 50 * b.radius) return false;
+    const n = (sg: number) => v3(this.rng.gauss(0, sg), this.rng.gauss(0, sg), this.rng.gauss(0, sg));
+    const relR = add(sub(s.r, st.r), n(150 / Math.sqrt(3))), relV = add(sub(s.v, st.v), n(0.05 / Math.sqrt(3)));
+    const nav = this.kb.ship;
+    nav.err = sub(add(p.r, relR), s.r); nav.errV = sub(add(p.v, relV), s.v);
+    nav.fixTime = this.t;
+    return true;
+  }
+
+  /**
+   * Fijación con la baliza de una estación o un depósito en alcance: la posición y la velocidad estimadas quedan exactas
+   * RESPECTO DE ELLA (±5 m, ±1 cm/s), aunque la absoluta tenga el error de las efemérides (a la distancia de Neptuno, el
+   * rastreador estelar da la posición a miles de km). Los saltos hacia el puerto se calculan con eso.
+   */
+  beaconFix(stationId: string): boolean {
+    const s = this.ship, d = STATIONS[stationId];
+    if (!d || s.systemId !== d.systemId || s.docked) return false;
+    const sys = this.u.sys(d.systemId), st = sys.stateOf(stationId, this.t), p = this.kb.predict(stationId, this.t);
+    if (!p || len(sub(s.r, st.r)) > d.beaconRange) return false;
+    const n = (sg: number) => v3(this.rng.gauss(0, sg), this.rng.gauss(0, sg), this.rng.gauss(0, sg));
+    const nav = this.kb.ship;
+    nav.err = sub(add(p.r, add(sub(s.r, st.r), n(3))), s.r); nav.errV = sub(add(p.v, add(sub(s.v, st.v), n(0.006))), s.v);
+    nav.fixTime = this.t;
+    return true;
+  }
+
   navFix() {
     const s = this.ship;
     if (s.systemId === 'transito') return;
@@ -1343,11 +1641,12 @@ export class Simulation {
 
   static load(json: string, catalog: Catalog | null = null): Simulation {
     const d = JSON.parse(json, (_k, v) => (v === 'Infinity' ? Infinity : v === '-Infinity' ? -Infinity : v));
-    const sim = new Simulation(catalog, 7703, d.homeId ?? 'umbral');
+    const sim = new Simulation(catalog, 7703, d.homeId ?? 'umbral', d.ship?.model ?? 'golondrina');
     sim.log = [];
     // sistemas generados en la partida: se regeneran igual (semilla fija por estrella) antes de restaurar el conocimiento
     for (const id of (d.generated ?? []) as string[]) sim.u.ensureCatalogSystem(id);
-    sim.t = d.t; sim.warpIdx = d.warpIdx; sim.ship = d.ship; sim.warp = d.warp; sim.ap = d.ap; sim.ai = d.ai ?? newAiPilot();
+    sim.t = d.t; sim.warpIdx = d.warpIdx; sim.ship = d.ship;
+    sim.ship.model ??= 'golondrina'; sim.ship.tanks ??= []; sim.ship.hunger ??= 0; sim.warp = d.warp; sim.ap = d.ap; sim.ai = d.ai ?? newAiPilot();
     sim.rng.load(d.rng); sim.science = d.science; sim.mission = d.mission; sim.maneuvers = d.maneuvers; sim.maneuverId = d.maneuverId;
     sim.obs = d.obs; sim.probes = d.probes; sim.drone = d.drone; sim.log = d.log; sim.targetId = d.targetId; sim.refId = d.refId; sim.settings = d.settings;
     sim.flags = d.flags; sim.petrelRecovered = d.petrelRecovered; sim.dopriH = d.dopriH; sim.lastRef = d.lastRef; sim.lastIllum = d.lastIllum; sim.lastDustAlarm = d.lastDustAlarm; sim.lastTension = d.lastTension;

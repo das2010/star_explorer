@@ -23,14 +23,25 @@ export interface StationOps {
   sarT: number;
   /** Depósito de la estación (kg). */
   lh2: number; n2h4: number;
+  /** Depósitos de combustible: tanques desmontables llenos disponibles y cambio de tanques en curso. */
+  tanks: number; swap: boolean; swapT: number;
 }
 
 /** Depósitos: Selene produce LH₂ con el hielo de los cráteres polares (lo usa el módulo de descenso); Umbral es el
  *  depósito de la expedición. */
-export const DEPOT: Record<string, { lh2: number; n2h4: number }> = {
+export const DEPOT: Record<string, { lh2: number; n2h4: number; tanks?: number }> = {
   selene: { lh2: 120_000, n2h4: 2_400 },
   umbral: { lh2: 400_000, n2h4: 8_000 },
+  // depósitos de los puntos de Lagrange: tanques desmontables de 40 t llenos y LH₂ para el tanque central
+  'dep-tierra': { lh2: 1_500_000, n2h4: 20_000, tanks: 30 },
+  'dep-marte': { lh2: 800_000, n2h4: 10_000, tanks: 20 },
+  'dep-jupiter': { lh2: 800_000, n2h4: 10_000, tanks: 20 },
+  'dep-saturno': { lh2: 800_000, n2h4: 10_000, tanks: 20 },
+  'dep-urano': { lh2: 800_000, n2h4: 10_000, tanks: 20 },
+  'dep-neptuno': { lh2: 1_000_000, n2h4: 12_000, tanks: 24 },
 };
+/** Brazo robótico de un depósito: un tanque desmontable cambiado o acoplado cada 30 min. */
+export const SWAP_EACH = 1800;
 /** Caudales del trasvase (kg/s): el LH₂ por la línea criogénica del puerto (≈ 10 h para llenar la nave), la hidracina
  *  por la de propulsante de actitud. */
 export const FEED = { lh2: 0.8, n2h4: 0.02 };
@@ -46,6 +57,7 @@ export function stationOps(sim: Simulation, id: string): StationOps {
     thr: g<ThrMode>('thr', 'auto'), hga: g('hga', true), floods: g('floods', true), lights: g<LightMode>('lights', 2),
     feedLH2: g('feedLH2', false), feedN2H4: g('feedN2H4', false), sarT: g('sarT', 0),
     lh2: g('lh2', d.lh2), n2h4: g('n2h4', d.n2h4),
+    tanks: g('tanks', d.tanks ?? 0), swap: g('swap', false), swapT: g('swapT', 0),
   };
 }
 
@@ -69,7 +81,11 @@ export function thrustLevel(o: StationOps, t: number): number {
 export function stationService(sim: Simulation, dt: number) {
   const s = sim.ship, id = s.docked;
   if (!id || !STATIONS[id]) return;
-  const o = stationOps(sim, id), name = STATIONS[id].short;
+  const o = stationOps(sim, id), name = STATIONS[id].short, isDepot = !!STATIONS[id].depot;
+  // la estación abastece a la tripulación acoplada: los suministros se reponen (un día neto por día) hasta llenarse; un
+  // depósito los carga en módulos (todo el soporte vital de la nave en dos días)
+  if (s.supplies < SHIP.life.supplyDays) s.supplies = Math.min(SHIP.life.supplyDays, s.supplies + (isDepot ? (SHIP.life.supplyDays * dt) / (2 * 86400) : (2 * dt) / 86400));
+  if (isDepot && o.swap && sim.t >= o.swapT) depotSwapStep(sim, id, o);
   if (o.sarT > 0 && sim.t >= o.sarT) {
     setStationOp(sim, id, 'sarT', 0);
     sim.say('info', `${name}: pasada del radar completa; ${(14 + Math.round((sim.t / 600) % 9))} GB de imágenes en cola para bajar a la Tierra.`);
@@ -92,7 +108,45 @@ export function stationService(sim: Simulation, dt: number) {
   }
 }
 
+/**
+ * Un paso del brazo robótico de un depósito: acopla un tanque lleno en un lugar libre o cambia uno a medio llenar por uno
+ * lleno (el LH₂ que le quedaba vuelve al depósito). Cuando no hay nada más que hacer (o no quedan tanques llenos), para.
+ */
+export function depotSwapStep(sim: Simulation, id: string, o = stationOps(sim, id)) {
+  const s = sim.ship, name = STATIONS[id].short, D = SHIP.dropTank;
+  s.tanks ??= [];
+  const done = (msg: string) => { setStationOp(sim, id, 'swap', false); sim.say('info', msg); };
+  if (!D.slots) { done(`${name}: la ${SHIP.name} no lleva tanques desmontables.`); return; }
+  if (o.tanks <= 0) { done(`${name}: no quedan tanques llenos (la nave tiene ${s.tanks.length} de ${D.slots}).`); return; }
+  const partial = s.tanks.findIndex(t => t < 0.98 * D.lh2);
+  if (s.tanks.length < D.slots) s.tanks.unshift(D.lh2);          // los nuevos van adentro: se vacían últimos
+  else if (partial >= 0) { setStationOp(sim, id, 'lh2', o.lh2 + s.tanks[partial]); s.tanks[partial] = D.lh2; }
+  else { done(`${name}: los ${D.slots} tanques desmontables están llenos.`); return; }
+  setStationOp(sim, id, 'tanks', o.tanks - 1);
+  setStationOp(sim, id, 'swapT', sim.t + SWAP_EACH);
+  const left = s.tanks.filter(t => t >= 0.98 * D.lh2).length;
+  if (left >= D.slots) done(`${name}: cambio de tanques completo: ${D.slots} desmontables llenos acoplados (quedan ${o.tanks - 1} en el depósito).`);
+}
+
+/** Cambio de tanques en un depósito: empieza (un tanque cada 30 min) o se detiene. */
+export function startDepotSwap(sim: Simulation, id: string, on = true) {
+  setStationOp(sim, id, 'swap', on);
+  if (on) { setStationOp(sim, id, 'swapT', sim.t + SWAP_EACH); sim.say('info', `${STATIONS[id].short}: el brazo robótico empieza a cambiar los tanques desmontables (uno cada ${SWAP_EACH / 60} min).`); }
+}
+
+/** Al acoplar en un depósito con el piloto IA: cambio de tanques, carga del central y de la hidracina, sin pedirlo.
+ *  Devuelve lo que se pidió, para el mensaje. */
+export function depotAutoService(sim: Simulation, id: string): string {
+  const s = sim.ship, o = stationOps(sim, id), D = SHIP.dropTank;
+  const fullT = (s.tanks ?? []).filter(x => x >= 0.98 * D.lh2).length;
+  const parts: string[] = [];
+  if (D.slots > 0 && fullT < D.slots && o.tanks > 0) { startDepotSwap(sim, id); parts.push(`el cambio de tanques (${D.slots - fullT} × ${SWAP_EACH / 60} min)`); }
+  if (s.lh2 < SHIP.lh2Max - 1 && o.lh2 > 0) { setStationOp(sim, id, 'feedLH2', true); parts.push('la carga del tanque central'); }
+  if (s.n2h4 < SHIP.hydrazineMax - 1 && o.n2h4 > 0) { setStationOp(sim, id, 'feedN2H4', true); parts.push('la hidracina'); }
+  return parts.length ? ` Pido ${parts.join(', ')}; los suministros se cargan solos.` : '';
+}
+
 /** Un trasvase no sigue con la nave desacoplada. */
 export function stopFeeds(sim: Simulation, id: string) {
-  setStationOp(sim, id, 'feedLH2', false); setStationOp(sim, id, 'feedN2H4', false);
+  setStationOp(sim, id, 'feedLH2', false); setStationOp(sim, id, 'feedN2H4', false); setStationOp(sim, id, 'swap', false);
 }

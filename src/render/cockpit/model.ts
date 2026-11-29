@@ -523,8 +523,8 @@ export function buildCockpit(): CockpitModel {
     const PW = 3072, PH = Math.round(3072 * 0.068 / 0.84);
     const keys: TouchKey[] = [];
     const L0 = 236, gap = 12, kh = Math.floor((PH - 3 * gap) / 2), y1 = gap, y2 = gap * 2 + kh;
-    const point: [string, string][] = [['off', 'MANUAL'], ['hold', 'MANTENER'], ['killrot', 'ANULAR ROT.'], ['prograde', 'PRÓGRADO'], ['retrograde', 'RETRÓGRADO'], ['normal', 'NORMAL'], ['antinormal', 'ANTINORMAL'], ['radialout', 'RADIAL +'], ['radialin', 'RADIAL −'], ['target', 'OBJETIVO'], ['antitarget', 'OPUESTO OBJ.']];
-    const pointHint: Record<string, string> = { hold: 'T', killrot: 'R', prograde: 'B', retrograde: 'G' };
+    const point: [string, string][] = [['off', 'MANUAL'], ['hold', 'MANTENER'], ['killrot', 'ANULAR ROT.'], ['prograde', 'PRÓGRADO'], ['retrograde', 'RETRÓGRADO'], ['normal', 'NORMAL'], ['antinormal', 'ANTINORMAL'], ['radialout', 'RADIAL +'], ['radialin', 'RADIAL −'], ['target', 'OBJETIVO'], ['antitarget', 'OPUESTO OBJ.'], ['sombra', 'SOMBRA LH₂']];
+    const pointHint: Record<string, string> = { hold: 'T', killrot: 'R', prograde: 'B', retrograde: 'G', sombra: 'U' };
     const kw = Math.floor((PW - L0 - gap - point.length * gap) / point.length);
     point.forEach(([v, t], i) => keys.push({ id: 'pt_' + v, act: 'point', v, label: t, color: '#ffb347', group: 'ACTITUD', x: L0 + i * (kw + gap), y: y1, w: kw, h: kh, hint: pointHint[v] }));
     const trans: [string, string][] = [['matchvel', 'IGUALAR VELOCIDAD'], ['approach', 'APROXIMACIÓN'], ['off', 'TRASLACIÓN MANUAL']];
