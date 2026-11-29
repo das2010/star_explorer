@@ -97,8 +97,16 @@ const applyPrefs = () => {
 panels.onPrefs = applyPrefs;
 applyPrefs();
 
+/** Momento (reloj real) del último guardado, manual o automático: para no perder la expedición al cerrar la pestaña. */
+let lastSaveMs = 0;
+// Ctrl baja el acelerador y Ctrl+W cierra la pestaña: antes de cerrar o recargar con progreso sin guardar, el navegador
+// pregunta. Sólo en la versión publicada (en desarrollo, Vite recarga la página solo)
+window.addEventListener('beforeunload', e => {
+  if (import.meta.env.DEV || !started || (lastSaveMs > 0 && performance.now() - lastSaveMs < 30_000)) return;
+  e.preventDefault(); e.returnValue = '';
+});
 panels.onSave = () => {
-  try { localStorage.setItem('star-explorer-save', sim.save()); sim.say('info', 'Expedición guardada.'); }
+  try { localStorage.setItem('star-explorer-save', sim.save()); lastSaveMs = performance.now(); sim.say('info', 'Expedición guardada.'); }
   catch { sim.say('aviso', 'No se pudo guardar en este navegador.'); }
 };
 panels.onLoad = () => {
@@ -111,6 +119,23 @@ panels.onLoad = () => {
 };
 panels.audioToggle = () => { audio.start(); panels.prefs.sound = !panels.prefs.sound; applyPrefs(); };
 // ajustes del juego: pulsador AJUSTES del tablero, tecla O o la bitácora; la simulación queda en pausa mientras está abierto
+// ── ayuda de controles (F1) ──
+const helpEl = document.createElement('div');
+helpEl.id = 'help';
+const HK = (rows: [string, string][]) => `<div class="hk">${rows.map(([k, d]) => `<b>${k}</b><span>${d}</span>`).join('')}</div>`;
+helpEl.innerHTML = `<div class="help-card" role="dialog" aria-label="Controles"><h2>CONTROLES · F1</h2><div class="help-cols"><div>
+  <h3>Actitud y empuje</h3>${HK([['W/S A/D Q/E', 'cabeceo · guiñada · rolido'], ['H/N J/L I/K', 'trasladar con RCS'], ['Shift / Ctrl', 'subir / bajar el acelerador'], ['Z / X', 'empuje máximo / corte (X también con una consola abierta)'], ['T · R', 'mantener actitud · anular rotación'], ['B · G', 'apuntar prógrado · retrógrado (acoplada, G: sala de mando)']])}
+  <h3>Objetivo y piloto IA</h3>${HK([['Tab · Shift+Tab', 'objetivo siguiente · anterior (por distancia)'], ['clic en el cielo', 'el contacto más cercano al puntero'], ['Y', 'piloto IA: ir al objetivo o desconectarlo (también con una consola abierta)']])}
+  <h3>Tiempo</h3>${HK([[', · .', 'menos · más aceleración temporal'], ['/', 'tiempo real']])}
+  </div><div>
+  <h3>Consolas</h3>${HK([['1 · 2 · 3 · 4', 'navegación · sistemas · ciencia · bitácora (la misma tecla vuelve al frente)'], ['Esc', 'cerrar la consola y mirar al frente'], ['clic', 'teclas, pulsadores, pantallas y consolas']])}
+  <h3>Vista</h3>${HK([['arrastrar', 'mirar · rueda: inclinarse hacia lo que se mira'], ['doble clic', 'volver al frente'], ['C', 'vista libre con el ratón'], ['V', 'vista exterior (arrastrar: orbitar · rueda: distancia)'], ['F · + · −', 'telescopio · acercar · alejar'], ['P', 'parasol'], ['M', 'telemetría extensa']])}
+  <h3>Partida</h3>${HK([['O', 'ajustes'], ['F1', 'esta ayuda']])}
+  </div></div><p class="note">Con una consola abierta, los mandos de vuelo del teclado quedan bloqueados (salvo X y Y) para no maniobrar sin querer.</p></div>`;
+document.body.appendChild(helpEl);
+const toggleHelp = (open = !helpEl.classList.contains('open')) => helpEl.classList.toggle('open', open);
+helpEl.addEventListener('pointerdown', () => toggleHelp(false));
+
 const settings = new SettingsMenu({ panels, audio, applyPrefs, gfxInfo: () => ({ ...scene.bufferSize(), fov: scene.baseFov, msaaActive: msaaBoot }), onToggle: open => { cockpit.settingsOpen = open; if (open) { keys.clear(); focusConsole(null); } } });
 panels.onSettings = () => settings.toggle();
 panels.sonifyToggle = () => { audio.sonifyParticles = !audio.sonifyParticles; sim.say('info', `Sonificación del detector de partículas ${audio.sonifyParticles ? 'activada' : 'desactivada'} (cuentas convertidas en clics).`); };
@@ -121,6 +146,7 @@ let started = false;
 function focusConsole(id: string | null) {
   if (id && consoles.focused === id) id = null;            // la misma tecla vuelve al frente
   consoles.setFocused(id);
+  if (!id) lockNoticeFor = null;
   for (const h of panels.hosts) h.focused = h.id === id;
   if (id) {
     const a = cockpit.model.deployed.get(id) ?? cockpit.model.anchors.get(id)!;
@@ -137,6 +163,8 @@ function focusScreen(id: string) {
   cockpit.view.focusOn(`scr:${id}`, { pos: scr.center, normal: scr.normal, heightM: g.height, widthM: g.width }, 0.7);
 }
 const flightLocked = () => !!consoles.focused;
+/** Consola para la que ya se avisó que bloquea los mandos de vuelo (se vuelve a avisar al abrir otra). */
+let lockNoticeFor: string | null = null;
 
 // ── teclado ──
 const keys = new Set<string>();
@@ -149,6 +177,9 @@ window.addEventListener('keydown', e => {
   }
   if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') { if (e.code === 'Escape') (e.target as HTMLElement).blur(); return; }
   if (!started) return;
+  // ayuda de controles: F1 la abre y la cierra; Esc también la cierra (el resto del teclado sigue andando)
+  if (e.code === 'F1') { e.preventDefault(); if (!e.repeat) toggleHelp(); return; }
+  if (e.code === 'Escape' && helpEl.classList.contains('open')) { toggleHelp(false); return; }
   if (e.code === 'Escape' && scene.external) { scene.extTarget.set(0, 0, 0); scene.extDist = 52; return; }
   if (e.code === 'Escape') {
     if (document.pointerLockElement) document.exitPointerLock();
@@ -174,15 +205,25 @@ window.addEventListener('keydown', e => {
     case 'Comma': sim.setWarp(sim.warpIdx - 1); cockpit.flashKey('warp', '-1', performance.now() / 1000); return;
     case 'Period': sim.setWarp(sim.warpIdx + 1); cockpit.flashKey('warp', '1', performance.now() / 1000); return;
     case 'Slash': sim.setWarp(0); cockpit.flashKey('warp', '0', performance.now() / 1000); return;
-    case 'Tab': e.preventDefault(); if (!e.repeat) { panels.runAction('tgt', '1'); cockpit.flashKey('tgt', '1', performance.now() / 1000); } return;
+    case 'Tab': e.preventDefault(); if (!e.repeat) { const d = e.shiftKey ? '-1' : '1'; panels.runAction('tgt', d); cockpit.flashKey('tgt', d, performance.now() / 1000); } return;
+    // órdenes, no mandos de vuelo: también con una consola abierta (la de NAV ofrece «Piloto IA · tecla Y», y cortar
+    // el empuje es la orden de seguridad)
+    case 'KeyY': if (!e.repeat) { panels.runAction('ai', 'toggle'); cockpit.flashKey('ai', 'toggle', performance.now() / 1000); } return;
+    case 'KeyX': sim.manualOverride('corte de empuje.'); sim.pilot.throttle = 0; if (sim.ap.burn) sim.ap.burn.active = false; return;
   }
-  // mandos de vuelo: bloqueados mientras se opera una consola (sin maniobras accidentales)
-  if (flightLocked()) return;
+  // mandos de vuelo: bloqueados mientras se opera una consola (sin maniobras accidentales); la primera vez que se aprieta
+  // uno con la consola abierta se dice por qué no responde (una vez por consola abierta)
+  if (flightLocked()) {
+    const FLIGHT = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'KeyH', 'KeyN', 'KeyJ', 'KeyL', 'KeyI', 'KeyK', 'KeyZ', 'KeyT', 'KeyR', 'KeyB', 'KeyG', 'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight'];
+    if (!e.repeat && FLIGHT.includes(e.code) && lockNoticeFor !== consoles.focused) {
+      lockNoticeFor = consoles.focused;
+      sim.say('info', 'Consola abierta: los mandos de vuelo del teclado están bloqueados para no maniobrar sin querer (X corta el empuje y Y maneja el piloto IA igual). Esc vuelve al frente.');
+    }
+    return;
+  }
   keys.add(e.code);
   switch (e.code) {
     case 'KeyZ': sim.manualOverride('empuje manual.'); sim.pilot.throttle = 1; break;
-    case 'KeyX': sim.manualOverride('corte de empuje.'); sim.pilot.throttle = 0; if (sim.ap.burn) sim.ap.burn.active = false; break;
-    case 'KeyY': if (!e.repeat) { panels.runAction('ai', 'toggle'); cockpit.flashKey('ai', 'toggle', performance.now() / 1000); } break;
     case 'KeyT': sim.manualOverride('orden de actitud manual.'); sim.ap.point = 'hold'; sim.ap.holdQ = null; cockpit.flashKey('point', 'hold', performance.now() / 1000); break;
     case 'KeyR': sim.manualOverride('orden de actitud manual.'); sim.ap.point = 'killrot'; cockpit.flashKey('point', 'killrot', performance.now() / 1000); break;
     case 'KeyB': sim.manualOverride('orden de actitud manual.'); sim.ap.point = 'prograde'; cockpit.flashKey('point', 'prograde', performance.now() / 1000); break;
@@ -426,9 +467,10 @@ intro.innerHTML = `<div class="card">
     <select id="st-body" style="display:none" title="Cuerpo de partida: la nave empieza en su órbita estándar">${bodyOptions()}</select></div>
   <p id="intro-p1">${STARTS.umbral.p1}</p>
   <p id="intro-p2">${STARTS.umbral.p2}</p>
-  <div class="keys"><b>W/S A/D Q/E</b> rotar · <b>H/N J/L I/K</b> trasladar (RCS)<br><b>Shift/Ctrl</b> acelerador · <b>Z/X</b> máximo/corte<br><b>T</b> mantener actitud · <b>R</b> anular rotación<br><b>Tab</b> o clic en el cielo: objetivo · <b>Y</b> piloto IA<br><b>, . /</b> aceleración temporal<br><b>Arrastrar</b> con el ratón: mirar · <b>rueda</b>: inclinarse · <b>Esc</b> al frente<br><b>1–4</b> consolas: navegación, sistemas, ciencia, bitácora<br><b>Clic</b> en teclas, pulsadores y pantallas · <b>C</b> vista libre · <b>V</b> exterior · <b>M</b> modo técnico</div>
+  <div class="keys"><b>W/S A/D Q/E</b> rotar · <b>H/N J/L I/K</b> trasladar (RCS)<br><b>Shift/Ctrl</b> acelerador · <b>Z/X</b> máximo/corte<br><b>T</b> mantener actitud · <b>R</b> anular rotación<br><b>Tab</b> o clic en el cielo: objetivo · <b>Y</b> piloto IA<br><b>, . /</b> aceleración temporal<br><b>Arrastrar</b> con el ratón: mirar · <b>rueda</b>: inclinarse · <b>Esc</b> al frente<br><b>1–4</b> consolas: navegación, sistemas, ciencia, bitácora<br><b>Clic</b> en teclas, pulsadores y pantallas · <b>C</b> vista libre · <b>V</b> exterior · <b>M</b> modo técnico<br><b>F1</b> todos los controles, en el juego</div>
   <p class="note">Estrellas: catálogo real (SIMBAD vía Imperial). Sistema Solar: planetas y lunas principales con sus órbitas reales. Los demás planetas y lunas, las estaciones y la sonda: generados para esta misión. El motor de pliegue es ficción; sus reglas están en docs/DESIGN.md.</p>
-  <div class="row"><button class="big on" id="start-a">Tomar el mando — modo Asistido</button><button class="big" id="start-e">Modo Experto</button></div></div>`;
+  <div class="row"><button class="big on" id="start-a">Tomar el mando — modo Asistido</button><button class="big" id="start-e">Modo Experto</button></div>
+  <div class="row" id="resume-row"></div></div>`;
 const pickStart = (id: string) => {
   startAt = id;
   for (const k of Object.keys(STARTS)) document.getElementById(`st-${k}`)!.classList.toggle('on', k === id);
@@ -451,6 +493,38 @@ const begin = (assisted: boolean) => {
 document.getElementById('start-a')!.onclick = () => begin(true);
 document.getElementById('start-e')!.onclick = () => begin(false);
 
+// ── continuar: la última expedición (autoguardado) o la guardada a mano ──
+const AUTOSAVE_KEY = 'star-explorer-autosave', AUTOSAVE_EVERY = 120_000;
+let lastAutoMs = 0;
+function readSave(key: string): { json: string; t: number; at: number } | null {
+  try { const json = localStorage.getItem(key); if (!json) return null; const d = JSON.parse(json) as { t?: number; savedAt?: number }; return { json, t: d.t ?? 0, at: d.savedAt ?? 0 }; }
+  catch { return null; }
+}
+const ago = (ms: number) => { const m = Math.round((Date.now() - ms) / 60000); return !ms ? '' : m < 1 ? 'hace un momento' : m < 60 ? `hace ${m} min` : m < 1440 ? `hace ${Math.round(m / 60)} h` : `hace ${Math.round(m / 1440)} d`; };
+function resumeFrom(json: string, what: string) {
+  try { sim = Simulation.load(json, catalog); } catch { sim.say('aviso', 'No se pudo leer la expedición guardada.'); return; }
+  sim.warpIdx = 0;   // se retoma en tiempo real: la aceleración guardada sorprendería al volver
+  panels.sim = sim; intro.style.display = 'none'; started = true; lastSaveMs = performance.now();
+  audio.start(); cockpit.boot(performance.now() / 1000); panels.render(true);
+  sim.say('info', `Expedición restaurada (${what}).`);
+}
+{
+  const row = document.getElementById('resume-row')!;
+  const auto = readSave(AUTOSAVE_KEY), man = readSave('star-explorer-save');
+  const btns: string[] = [];
+  if (auto) btns.push(`<button class="big" id="resume-auto">Continuar la última expedición${auto.at ? ` <span class="note">· autoguardado ${ago(auto.at)}</span>` : ''}</button>`);
+  if (man) btns.push(`<button id="resume-man">Cargar la guardada a mano${man.at ? ` <span class="note">· ${ago(man.at)}</span>` : ''}</button>`);
+  row.innerHTML = btns.join('');
+  document.getElementById('resume-auto')?.addEventListener('click', () => resumeFrom(auto!.json, 'autoguardado'));
+  document.getElementById('resume-man')?.addEventListener('click', () => resumeFrom(man!.json, 'guardada a mano'));
+}
+/** Autoguardado cada 2 minutos de juego en su propia ranura (no pisa la guardada a mano). */
+function autosave(nowMs: number) {
+  if (!started || nowMs - lastAutoMs < AUTOSAVE_EVERY || sim.warp.phase === 'forming') return;
+  lastAutoMs = nowMs;
+  try { localStorage.setItem(AUTOSAVE_KEY, sim.save()); lastSaveMs = nowMs; } catch { /* sin almacenamiento: se sigue sin autoguardado */ }
+}
+
 // ── bucle ──
 function resize() {
   const r = view.getBoundingClientRect();
@@ -470,7 +544,7 @@ function frame(nowMs: number) {
   const dt = Math.min(0.1, Math.max(0, (nowMs - last) / 1000));
   last = nowMs;
   const now = nowMs / 1000;
-  if (started && !settings.open) { readPilot(dt); sim.advance(dt); sim.tryDock(); }
+  if (started && !settings.open) { readPilot(dt); sim.advance(dt); sim.tryDock(); autosave(nowMs); }
   // efectos de presencia: aceleración propia en el marco de la nave
   const act = sim.lastAct;
   const mass = sim.ship.tel.mass || 72_000;

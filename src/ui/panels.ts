@@ -73,10 +73,12 @@ export class Panels {
     gfxPreset: 'alta', ...GFX_PRESETS.alta, exposure: 1, fovScale: 1, fpsCap: 0, showFps: false, msaa: true, dynRes: true, dynMin: 0.5,
   };
   // estado de formularios
-  nav = { zoom: 0, center: 'ref' as 'ref' | 'ship', when: 'apo' as 'now' | 'apo' | 'peri' | 'min', minutes: 10, dv: v3(0, 0, 0), traj: null as ReturnType<typeof predictTrajectory> | null, trajT: -1e9 };
+  nav = { q: '', zoom: 0, center: 'ref' as 'ref' | 'ship', when: 'apo' as 'now' | 'apo' | 'peri' | 'min', minutes: 10, dv: v3(0, 0, 0), traj: null as ReturnType<typeof predictTrajectory> | null, trajT: -1e9 };
   wp = { dest: 'gj784', center: 'gj784', az: 180, el: 0, vEff: 400, reserve: true, alt: true, zoom: 0, sol: null as WarpSolution | null, alts: null as WarpSolution | null, solT: -1e9, key: '' };
   sci = { inst: 'cam' as InstrumentId, dur: 60, mode: 'medir' as 'medir' | 'barrido' | 'seguir' };
   gal = { yaw: 0.6, pitch: 0.5, radius: 24, q: '', sel: null as string | null, pts: [] as { id: string; x: number; y: number }[], routeKey: '', route: null as Route | null, routeWhy: '' as string | null, final: '' };
+  /** Último objetivo que vio cada consola NAV (para mostrar el nuevo en la lista sin pisar el desplazamiento). */
+  private navSeenTarget = new Map<string, string | null>();
   onSave: () => void = () => {};
   onLoad: () => void = () => {};
   audioToggle: () => void = () => {};
@@ -118,6 +120,13 @@ export class Panels {
     host.body.addEventListener('input', e => { hold(); this.onInput(e.target as HTMLInputElement); });
     host.body.addEventListener('change', e => { this.onInput(e.target as HTMLInputElement); this.renderHost(host, true); });
     host.body.addEventListener('click', e => this.onClick(e));
+    // buscador de objetivos: Enter elige el primero de la lista filtrada; Esc borra la búsqueda
+    host.body.addEventListener('keydown', e => {
+      const t = e.target as HTMLInputElement;
+      if (t.dataset?.bind !== 'tgtq') return;
+      if (e.key === 'Enter') { const first = host.body.querySelector<HTMLElement>('.tlist .trow'); if (first?.dataset.v) { this.runAction('tgt', first.dataset.v); this.nav.q = ''; this.renderHost(host, true); } e.preventDefault(); }
+      else if (e.key === 'Escape' && t.value) { this.nav.q = ''; this.renderHost(host, true); e.stopPropagation(); }
+    });
     host.body.addEventListener('wheel', e => {
       const t = e.target as HTMLElement;
       if (t.id === 'navmap') { this.nav.zoom += e.deltaY > 0 ? 0.25 : -0.25; e.preventDefault(); this.renderHost(host, true); }
@@ -147,6 +156,10 @@ export class Panels {
     h.lastRender = now;
     for (const b of h.tabsEl.querySelectorAll('button')) b.classList.toggle('on', (b as HTMLElement).dataset.tab === h.tab);
     const scrollTop = h.body.scrollTop;
+    // las listas con desplazamiento propio (objetivos, catálogo, bitácora) también lo conservan: el cuerpo se reescribe
+    // entero en cada repintado y, si no, volvían arriba mientras el piloto las recorría
+    const INNER = '.tlist, .logbox';
+    const innerScroll = [...h.body.querySelectorAll<HTMLElement>(INNER)].map(e => e.scrollTop);
     const ae = document.activeElement as HTMLInputElement | null;
     const keep = ae && h.body.contains(ae) && ae.dataset.bind && ae.type !== 'range' ? { bind: ae.dataset.bind, a: ae.selectionStart, b: ae.selectionEnd } : null;
     let html = '';
@@ -160,6 +173,18 @@ export class Panels {
     }
     h.body.innerHTML = html;
     h.body.scrollTop = scrollTop;
+    h.body.querySelectorAll<HTMLElement>(INNER).forEach((e, i) => { if (innerScroll[i]) e.scrollTop = innerScroll[i]; });
+    // objetivo nuevo (Tab, clic en el cielo): la lista se corre lo justo para mostrarlo; si no cambió, se respeta
+    // el desplazamiento del piloto
+    if (h.tab === 'nav' && this.navSeenTarget.get(h.id) !== this.sim.targetId) {
+      this.navSeenTarget.set(h.id, this.sim.targetId);
+      const row = h.body.querySelector<HTMLElement>('.tlist .trow.on'), list = row?.parentElement;
+      if (row && list && list.clientHeight > 0) {
+        const r = row.getBoundingClientRect(), l = list.getBoundingClientRect();
+        if (r.top < l.top) list.scrollTop -= l.top - r.top + 4;
+        else if (r.bottom > l.bottom) list.scrollTop += r.bottom - l.bottom + 4;
+      }
+    }
     if (keep) {
       const el = h.body.querySelector(`[data-bind="${keep.bind}"]`) as HTMLInputElement | null;
       if (el) { el.focus({ preventScroll: true }); try { if (keep.a !== null) el.setSelectionRange(keep.a, keep.b); } catch { /* tipo sin selección */ } }
@@ -217,15 +242,24 @@ export class Panels {
     const s = this.sim;
     const ai = s.ai;
     const KIND: Record<string, string> = { planet: 'planeta', moon: 'luna', station: 'estación', probe: 'sonda', asteroid: 'asteroide', comet: 'cometa' };
-    const rows = s.targetCandidates().map(({ tr, d }) => {
+    // buscador (con muchos contactos: el sistema solar tiene más de 30): sin acentos ni mayúsculas
+    const norm = (x: string) => x.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+    const all = s.targetCandidates(), q = norm(this.nav.q.trim());
+    const shown = q ? all.filter(({ tr }) => norm(tr.name).includes(q)) : all;
+    const rows = shown.map(({ tr, d }) => {
       const sel = tr.id === s.targetId;
-      return `<button class="trow ${sel ? 'on' : ''}" data-act="tgt" data-v="${tr.id}"><span>${sel ? '◆' : '◇'} ${esc(tr.name)}</span><span class="dim">${KIND[tr.kind] ?? tr.kind}${tr.status !== 'observado' ? ' · ' + tr.status : ''}</span><span class="num">${Number.isFinite(d) ? fmtKm(d) : '—'}</span></button>`;
+      // con muchas lunas, de quién es cada una (y qué orbita una estación o una sonda): «luna de Marte»
+      const par = tr.parent ? s.kb.tracks.get(tr.parent) : null;
+      const parName = par && par.kind !== 'star' ? ({ Tierra: 'la Tierra', Luna: 'la Luna' } as Record<string, string>)[par.name] ?? par.name : '';
+      const kind = (KIND[tr.kind] ?? tr.kind) + (parName ? (tr.kind === 'moon' ? ` de ${parName}` : ` · ${parName}`) : '');
+      return `<button class="trow ${sel ? 'on' : ''}" data-act="tgt" data-v="${tr.id}"><span>${sel ? '◆' : '◇'} ${esc(tr.name)}</span><span class="dim">${esc(kind)}${tr.status !== 'observado' ? ' · ' + tr.status : ''}</span><span class="num">${Number.isFinite(d) ? fmtKm(d) : '—'}</span></button>`;
     }).join('');
     const block = gotoBlocker(s, s.targetId);
     const name = s.targetId ? s.kb.tracks.get(s.targetId)?.name ?? s.targetId : '';
     const on = (g: string) => (ai.active && ai.goal === g ? 'on' : '');
     return `<h3>Objetivo <span class="note">· Tab · clic sobre él en el cielo</span></h3>
-      <div class="tlist">${rows || '<p class="note">Sin contactos en este sistema.</p>'}</div>
+      ${all.length > 8 || q ? `<div class="row"><input type="search" class="tsearch" data-bind="tgtq" placeholder="Buscar por nombre… (Enter elige el primero)" value="${esc(this.nav.q)}"></div>` : ''}
+      <div class="tlist">${rows || `<p class="note">${q ? 'Ningún contacto con ese nombre.' : 'Sin contactos en este sistema.'}</p>`}</div>
       <div class="row"><button data-act="pointtarget" ${s.targetId ? '' : 'disabled'}>Apuntar</button><button data-act="tgt" data-v="" ${s.targetId ? '' : 'disabled'}>Liberar</button></div>
       <h3>Piloto IA <span class="note">· tecla Y</span></h3>
       <div class="row"><button data-act="ai" data-v="orient" class="${on('orient')}" ${s.targetId ? '' : 'disabled'}>Orientar al objetivo</button><button data-act="ai" data-v="goto" class="big ${on('goto')} ${on('orbit')}" ${block ? `disabled data-why="${esc(block)}"` : ''}>Ir al objetivo</button><button data-act="ai" data-v="off" ${ai.active ? '' : 'disabled'}>Desconectar</button></div>
@@ -881,6 +915,7 @@ export class Panels {
       case 'reactor': s.ship.reactorSet = +v; break;
       case 'accset': s.ship.accChargeSet = +v; break;
       case 'galq': this.gal.q = v as string; this.render(true); return;
+      case 'tgtq': this.nav.q = v as string; this.render(true); return;
       case 'galfinal': this.gal.final = v as string; break;
     }
     const lbl = el.closest('.row')?.querySelector('.lbl');

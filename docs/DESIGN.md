@@ -329,6 +329,17 @@ La presentación se organiza alrededor de una cabina tridimensional (`render/coc
   * **Piso y cableado:** almohadillas antideslizantes con presillas para los pies, haces de cables con precintos y abrazaderas, y franjas fotoluminiscentes verdes que se notan más a oscuras.
   * **Luminarias del techo:** dos difusores que siguen la luz de cabina; de noche, rojos y tenues.
   * **Emergencia:** máscara de O₂ con su manguera, linterna en sus clips, botiquín en el mamparo y el parche de la misión.
+* **Usabilidad del puesto de mando (diez iteraciones):**
+  * **F1** abre una hoja con todos los controles agrupados por categoría; Esc o un clic la cierran. El inicio lo anuncia.
+  * **Tab / Mayús+Tab** recorren los objetivos hacia adelante y hacia atrás.
+  * **X** (corte del empuje) e **Y** (piloto IA) funcionan también con una consola abierta: son los dos mandos que pueden hacer falta mientras se lee un panel.
+  * Las demás teclas de vuelo siguen bloqueadas con una consola abierta, y eso se avisa una sola vez por consola, no en cada pulsación.
+  * La lista de objetivos de NAV y el registro conservan el desplazamiento al refrescarse (cada 450 ms), y cuando el objetivo cambia la lista lo trae a la vista.
+  * **Buscador en NAV** cuando hay más de 8 candidatos: ignora tildes y mayúsculas («encel» encuentra Encélado), Enter elige el primero y Esc lo borra.
+  * Cada fila dice a quién pertenece el cuerpo («luna de Saturno», «· la Tierra»).
+  * Si la aceleración temporal se limita, el mensaje da el motivo real: formación del campo, pilotaje manual, asistente RCS, aproximación al puerto, cercanía de una estación, distancia a la superficie, motor encendido o maniobra en menos de 2 min.
+  * **Autoguardado** cada 2 min, salvo durante la formación del campo. La pantalla de inicio ofrece «Continuar la última expedición», con su antigüedad, y «Cargar la guardada a mano».
+  * Al cerrar la pestaña con la partida empezada y sin guardar en los últimos 30 s, el navegador pide confirmación (no en desarrollo, para no molestar al recargar).
 * **Audio espacial interior (HRTF):** reactor detrás, ventilación según la carga térmica de la cabina, motor, RCS, CMG bajo el piso, relés en la posición de cada control, anclajes en el puerto y alarmas en la lámpara maestra. El oyente sigue la cabeza. Las teclas táctiles suenan como un blip electrónico, distinto del relé de los pulsadores físicos. Hay un acorde al completar un paso de la misión, dos tonos de precaución para los avisos, ignición y corte del motor, y un aviso breve cuando la guía cambia de control.
 
 ### 10.2 La nave por fuera (vista V, `exterior.ts`)

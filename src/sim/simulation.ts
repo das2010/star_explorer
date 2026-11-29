@@ -284,32 +284,38 @@ export class Simulation {
   }
 
   // ── Bucle principal ──────────────────────────────────────────────────────────
-  maxWarpIdx(): number {
+  maxWarpIdx(): number { return this.warpLimit().idx; }
+
+  /** Tope de la aceleración temporal y su motivo, para decírselo al piloto cuando pide más. */
+  warpLimit(): { idx: number; why: string } {
     // topes: ×10 para pilotar a mano con el RCS, acoplar y formar el campo de pliegue; ×1000 para el viaje normal
     // (encendidos del motor principal, órbitas bajas y cercanías de una estación); sin tope en el crucero lejos de todo
     const X10 = WARP_LEVELS.indexOf(10), X1000 = WARP_LEVELS.indexOf(1000);
     const manual = len(this.pilot.trans) > 0.01 || len(this.pilot.rot) > 0.01;
     const burnSoon = this.ap.burn && this.ap.burn.active && this.t > this.ap.burn.tStart - 120;
-    if (this.warp.phase === 'forming' || manual || this.ap.trans !== 'off') return X10;
+    if (this.warp.phase === 'forming') return { idx: X10, why: 'se está formando el campo de pliegue' };
+    if (manual) return { idx: X10, why: 'estás pilotando a mano (rotación o RCS)' };
+    if (this.ap.trans !== 'off') return { idx: X10, why: 'el asistente está maniobrando con el RCS (aproximación o estación)' };
     if (this.ship.systemId !== 'transito' && !this.ship.docked) {
       const tgt = stationDef(this.targetId)?.systemId === this.ship.systemId ? len(sub(this.portPos(this.t, this.targetId!), this.ship.r)) : Infinity;
       if (tgt < 2e3) {
         // a menos de 2 km del puerto: ×10 si se acerca (maniobras de acople); alejándose, nada que chocar
         const st = this.u.sys(this.ship.systemId).stateOf(this.targetId!, this.t);
-        if (dot(sub(this.ship.r, this.portPos(this.t, this.targetId!)), sub(this.ship.v, st.v)) <= 0) return X10;
+        if (dot(sub(this.ship.r, this.portPos(this.t, this.targetId!)), sub(this.ship.v, st.v)) <= 0) return { idx: X10, why: `te acercás al puerto de ${stationDef(this.targetId)?.short ?? 'la estación'} (a ${len(sub(this.portPos(this.t, this.targetId!), this.ship.r)).toFixed(0)} m)` };
       }
-      if (tgt < 50e3) return X1000;
+      if (tgt < 50e3) return { idx: X1000, why: `estás a menos de 50 km de ${stationDef(this.targetId)?.short ?? 'la estación'}` };
       const ns = nearestSurface(this.ship.r, this.u.sys(this.ship.systemId).gravBodies(this.t));
-      if (ns.alt < 2e6) return X1000;
+      if (ns.alt < 2e6) return { idx: X1000, why: `estás a ${fmtKm(ns.alt)} de la superficie de ${this.u.sys(this.ship.systemId).byId.get(ns.id)?.name ?? 'un cuerpo'}` };
     }
-    if (this.pilot.throttle > 0 || burnSoon) return X1000;
-    return WARP_LEVELS.length - 1;
+    if (this.pilot.throttle > 0) return { idx: X1000, why: 'el motor principal está encendido' };
+    if (burnSoon) return { idx: X1000, why: 'hay un encendido programado en menos de 2 minutos' };
+    return { idx: WARP_LEVELS.length - 1, why: '' };
   }
 
   setWarp(idx: number) {
     const mx = this.maxWarpIdx();
     this.warpIdx = Math.max(0, Math.min(idx, mx));
-    if (idx > mx) this.say('aviso', `Aceleración temporal limitada a ×${WARP_LEVELS[mx]} (pilotaje a mano, acople, formación del campo, encendido o cercanía).`);
+    if (idx > mx) { const w = this.warpLimit(); this.say('aviso', `Aceleración temporal limitada a ×${WARP_LEVELS[mx].toLocaleString('es-AR')}: ${w.why || 'es el máximo'}.`); }
   }
 
   advance(realDt: number) {
@@ -1283,7 +1289,7 @@ export class Simulation {
   save(): string {
     const kbTracks = [...this.kb.tracks.values()].map(tr => ({ ...tr, x: tr.x ? Array.from(tr.x) : null, P: tr.P ? { n: 6, m: 6, d: Array.from(tr.P.d) } : null }));
     return JSON.stringify({
-      v: 2, homeId: this.homeId, t: this.t, warpIdx: this.warpIdx, ship: this.ship, warp: this.warp, generated: this.u.generated,
+      v: 2, savedAt: Date.now(), homeId: this.homeId, t: this.t, warpIdx: this.warpIdx, ship: this.ship, warp: this.warp, generated: this.u.generated,
       kb: { tracks: kbTracks, starMass: [...this.kb.starMass], ship: this.kb.ship, log: this.kb.log, planeNormal: [...this.kb.planeNormal] },
       ap: this.ap, ai: this.ai, rng: this.rng.save(), science: this.science, mission: this.mission, maneuvers: this.maneuvers, maneuverId: this.maneuverId,
       obs: this.obs, probes: this.probes, drone: this.drone, log: this.log, targetId: this.targetId, refId: this.refId, settings: this.settings,
