@@ -88,7 +88,7 @@ export class PilotView {
     // vibración localizada: motor principal, RCS, formación del campo, tránsito; nada en vuelo inercial
     const st = inp.storm ?? 0;
     // la tormenta no pasa por el ajuste de efectos de cabeza: la nave entera se sacude (con un mínimo aunque estén bajos)
-    const amp = k * (0.0016 * inp.mainFrac + (inp.rcs ? 0.00035 : 0) + (inp.forming ? 0.0009 : 0) + (inp.transit ? 0.00025 : 0) + this.kick * 0.006) + Math.max(0.35, k) * (st * 0.006 + this.kick * 0.004 * st);
+    const amp = k * (0.0016 * Math.min(1, Math.max(0, inp.mainFrac)) + (inp.rcs ? 0.00035 : 0) + (inp.forming ? 0.0009 : 0) + (inp.transit ? 0.00025 : 0) + this.kick * 0.006) + Math.max(0.35, k) * (st * 0.006 + this.kick * 0.004 * st);
     this.kick = Math.max(0, this.kick - dt * 2.5);
     if (amp > 1e-6) {
       const t = this.time;

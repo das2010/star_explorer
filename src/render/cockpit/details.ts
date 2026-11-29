@@ -38,7 +38,7 @@ function ribbon(points: V[], width: number, facing: V, thickness = 0.003): THREE
   return g;
 }
 
-export function addCabinDetails(ctx: DetailCtx): { domeMat: THREE.MeshStandardMaterial; floorGlow: THREE.MeshBasicMaterial } {
+export function addCabinDetails(ctx: DetailCtx): { domeMat: THREE.MeshStandardMaterial; floorGlow: THREE.MeshBasicMaterial; relabel: (model: string) => void } {
   const { add, label, orient, M } = ctx;
   const mesh = (geo: THREE.BufferGeometry, mat: THREE.Material) => add(new THREE.Mesh(geo, mat)) as THREE.Mesh;
   const placed = (geo: THREE.BufferGeometry, mat: THREE.Material, r: V, u: V, n: V, pos: V) => { const m = new THREE.Mesh(geo, mat); orient(m, r, u, n, pos); add(m); return m; };
@@ -46,25 +46,27 @@ export function addCabinDetails(ctx: DetailCtx): { domeMat: THREE.MeshStandardMa
   const R = { r: V3(-1, 0, 0), u: V3(0, 0, 1), n: V3(0, 1, 0) };     // pared derecha (y ≈ −0,96)
   const B = { r: V3(0, -1, 0), u: V3(0, 0, 1), n: V3(1, 0, 0) };     // mamparo trasero (x ≈ −0,98)
 
+  let card!: THREE.CanvasTexture, patch!: THREE.CanvasTexture;
+  let drawCard!: (x: CanvasRenderingContext2D, model: string) => void, drawPatch!: (x: CanvasRenderingContext2D, model: string) => void;
   // ── ola 4 · lista de verificación en su sujetapapeles y lapicera atada (pared izquierda, al alcance) ──
   {
-    const card = canvasTexture(256, 340, x => {
+    drawCard = (x: CanvasRenderingContext2D, model: string) => {
       x.fillStyle = '#e9e6dc'; x.fillRect(0, 0, 256, 340);
       x.fillStyle = '#1d2a44'; x.font = '700 20px "Segoe UI", sans-serif'; x.fillText('LISTA · ACOPLE', 16, 34);
-      x.fillStyle = '#7a1d14'; x.font = '600 12px "Segoe UI", sans-serif'; x.fillText('GOLONDRINA ECV-7 · REV. 4', 16, 54);
+      x.fillStyle = '#7a1d14'; x.font = '600 12px "Segoe UI", sans-serif'; x.fillText(model === 'albatros' ? 'ALBATROS ECL-2 · REV. 2' : 'GOLONDRINA ECV-7 · REV. 4', 16, 54);
       x.strokeStyle = '#1d2a44'; x.lineWidth = 1;
       const items = ['Lidar ENCENDIDO', 'Radiadores DESPLEGADOS', 'Asistente APROXIMACIÓN', 'Velocidad < 0,35 m/s', 'Ángulo < 10°', 'Captura blanda', 'Retracción · pestillos', 'Presión igualada', 'Abrir escotilla'];
       items.forEach((t, i) => { const y = 84 + i * 27; x.strokeRect(16, y - 12, 12, 12); if (i < 3) { x.beginPath(); x.moveTo(18, y - 6); x.lineTo(22, y - 2); x.lineTo(27, y - 11); x.stroke(); } x.fillStyle = '#20242c'; x.font = '500 14px "Segoe UI", sans-serif'; x.fillText(t, 36, y - 1); });
       x.fillStyle = 'rgba(60,40,20,0.12)'; x.beginPath(); x.ellipse(190, 300, 40, 16, 0.4, 0, 7); x.fill();   // mancha de dedo
-    });
+    };
+    card = canvasTexture(256, 340, x => drawCard(x, 'golondrina'));
     const c0 = V3(-0.62, 0.957, -0.12);
     placed(new RoundedBoxGeometry(0.17, 0.235, 0.008, 2, 0.004), M.composite, L.r, L.u, L.n, c0.clone().addScaledVector(L.n, 0.004));
     placed(new THREE.PlaneGeometry(0.15, 0.2), new THREE.MeshStandardMaterial({ map: card, roughness: 0.92, metalness: 0 }), L.r, L.u, L.n, c0.clone().addScaledVector(L.n, 0.0092).addScaledVector(L.u, -0.01));
     placed(new RoundedBoxGeometry(0.08, 0.025, 0.012, 2, 0.004), M.aluminum, L.r, L.u, L.n, c0.clone().addScaledVector(L.u, 0.105).addScaledVector(L.n, 0.012));   // pinza
     const penC = V3(-0.49, 0.95, -0.14);
     placed(new RoundedBoxGeometry(0.025, 0.07, 0.004, 2, 0.0015), M.rubber, L.r, L.u, L.n, V3(-0.49, 0.9575, -0.14));                                            // abrojo
-    placed(new THREE.CylinderGeometry(0.0045, 0.004, 0.13, 10), new THREE.MeshStandardMaterial({ color: 0x23356b, roughness: 0.4, metalness: 0.3 }), L.r, L.u, L.n, penC);
-    mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([penC.clone().add(V3(0, 0, 0.065)), V3(-0.52, 0.948, -0.03), V3(-0.56, 0.95, 0.0), c0.clone().add(V3(0.04, -0.004, 0.105))]), 24, 0.0012, 5), M.cable);   // cordón
+    void penC;   // la lapicera y su cordón están en cabinLife.ts: flotan y siguen a la aceleración
   }
 
   // ── ola 5 · rejillas orientables de ventilación (paredes, a la altura de la cabeza) dirigidas al piloto ──
@@ -141,13 +143,29 @@ export function addCabinDetails(ctx: DetailCtx): { domeMat: THREE.MeshStandardMa
     placed(new THREE.PlaneGeometry(0.2, 0.15), new THREE.MeshStandardMaterial({ map: kitTex, roughness: 0.92 }), B.r, B.u, B.n, kc.clone().addScaledVector(B.n, 0.0305));
     for (const dz of [-0.05, 0.05]) placed(new RoundedBoxGeometry(0.24, 0.02, 0.066, 2, 0.006), M.cable, B.r, B.u, B.n, kc.clone().add(V3(0, 0, dz)));
     // parche de la misión (pared derecha)
-    const patch = canvasTexture(256, 256, x => {
+    drawPatch = (x: CanvasRenderingContext2D, model: string) => {
+      x.clearRect(0, 0, 256, 256);
       const g = x.createRadialGradient(128, 128, 20, 128, 128, 128); g.addColorStop(0, '#16233f'); g.addColorStop(1, '#0b1224'); x.fillStyle = g; x.beginPath(); x.arc(128, 128, 124, 0, 7); x.fill();
       x.strokeStyle = '#c9a23a'; x.lineWidth = 8; x.beginPath(); x.arc(128, 128, 118, 0, 7); x.stroke();
-      x.fillStyle = '#e8eef4'; x.beginPath(); x.moveTo(60, 140); x.quadraticCurveTo(110, 100, 128, 128); x.quadraticCurveTo(150, 90, 200, 96); x.quadraticCurveTo(160, 120, 140, 140); x.lineTo(170, 182); x.lineTo(128, 150); x.quadraticCurveTo(100, 160, 60, 140); x.fill();   // golondrina
-      x.fillStyle = '#c9a23a'; x.font = '700 22px "Segoe UI", sans-serif'; x.textAlign = 'center'; x.fillText('GOLONDRINA', 128, 62); x.font = '600 16px "Segoe UI", sans-serif'; x.fillText('HR 7703 · GJ 784', 128, 214);
-    });
+      x.fillStyle = '#e8eef4';
+      if (model === 'albatros') {
+        // albatros: alas largas y finas, planeando
+        x.beginPath(); x.moveTo(30, 122); x.quadraticCurveTo(80, 104, 120, 124); x.quadraticCurveTo(128, 116, 136, 124); x.quadraticCurveTo(176, 104, 226, 122); x.quadraticCurveTo(176, 118, 140, 136); x.lineTo(132, 150); x.lineTo(124, 136); x.quadraticCurveTo(80, 118, 30, 122); x.fill();
+        x.fillStyle = '#7fa6c9'; x.beginPath(); x.arc(196, 174, 10, 0, 7); x.fill();   // Neptuno
+        x.fillStyle = '#4a7fc0'; x.beginPath(); x.arc(62, 172, 7, 0, 7); x.fill();     // Tierra
+      } else {
+        x.beginPath(); x.moveTo(60, 140); x.quadraticCurveTo(110, 100, 128, 128); x.quadraticCurveTo(150, 90, 200, 96); x.quadraticCurveTo(160, 120, 140, 140); x.lineTo(170, 182); x.lineTo(128, 150); x.quadraticCurveTo(100, 160, 60, 140); x.fill();   // golondrina
+      }
+      x.fillStyle = '#c9a23a'; x.font = '700 22px "Segoe UI", sans-serif'; x.textAlign = 'center'; x.fillText(model === 'albatros' ? 'ALBATROS' : 'GOLONDRINA', 128, 62); x.font = '600 16px "Segoe UI", sans-serif'; x.fillText(model === 'albatros' ? 'TIERRA · NEPTUNO' : 'HR 7703 · GJ 784', 128, 214);
+    };
+    patch = canvasTexture(256, 256, x => drawPatch(x, 'golondrina'));
     placed(new THREE.CircleGeometry(0.05, 32), new THREE.MeshStandardMaterial({ map: patch, roughness: 0.85 }), R.r, R.u, R.n, V3(-0.45, -0.9555, -0.25));
   }
-  return { domeMat, floorGlow };
+  // rotulación según la nave: la cabina se arma antes de elegirla
+  const relabel = (model: string) => {
+    for (const [tex, draw] of [[card, drawCard], [patch, drawPatch]] as [THREE.CanvasTexture, (x: CanvasRenderingContext2D, m: string) => void][]) {
+      draw((tex.image as HTMLCanvasElement).getContext('2d')!, model); tex.needsUpdate = true;
+    }
+  };
+  return { domeMat, floorGlow, relabel };
 }

@@ -28,6 +28,8 @@ export class Cockpit {
   masterActive = false;
   /** Panel de ajustes abierto (enciende el pulsador AJUSTES). */
   settingsOpen = false;
+  /** Nave para la que se rotularon la lista y el parche. */
+  private labelModel: string | undefined;
   /** Iluminación nocturna: luces de cabina rojas y tenues (la vista se adapta a la oscuridad). */
   night = false;
   /** Brillo de las pantallas (1 mínimo … 5 máximo). También atenúa su reflejo en el parabrisas. */
@@ -392,7 +394,13 @@ export class Cockpit {
       const pxScale = this.pxH / (2 * Math.tan(THREE.MathUtils.degToRad(this.view.fovDeg) / 2));
       this.dust.points.visible = this.particles > 0 && !external;
       if (this.dust.points.visible) this.dust.update(dt, { accel, sun, sunK: sunK * (1 - this.visorSunBlock * 0.8), eye: this.view.localPos(), density: this.particles, glow: scrArr[1].power }, pxScale);
+      // objetos sueltos, cinta de la rejilla, dosímetro e instrumentos de respaldo
+      if (!external) M.life.update(sim, dt, now, accel, powered, !!act && act.thrustMain > 0);
     }
+    // rotulación según la nave (la cabina se arma antes de elegirla)
+    if (s.model !== this.labelModel) { this.labelModel = s.model; M.cabinFx.relabel(s.model ?? 'golondrina'); }
+    // escarcha en los vidrios si la cabina se enfría por debajo de ≈ 13 °C (crece y se va despacio)
+    { const want = Math.max(0, Math.min(1, (286 - s.tCabin) / 10)); M.glassFx.frost.opacity += (want * 0.9 - M.glassFx.frost.opacity) * Math.min(1, dt * 0.05); }
 
     // ── simbología del parabrisas ──
     const eye = new THREE.Vector3(); this.rig.getWorldPosition(eye);

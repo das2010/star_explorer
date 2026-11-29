@@ -10,6 +10,8 @@ import { glassSmudgeTexture, paneReflector } from './glass.ts';
 import type { Reflector } from 'three/addons/objects/Reflector.js';
 import { mergeStatic } from '../merge.ts';
 import { addCabinDetails } from './details.ts';
+import { addCabinLife } from './cabinLife.ts';
+import type { CabinLife } from './cabinLife.ts';
 
 type V = THREE.Vector3;
 const V3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
@@ -56,9 +58,11 @@ export interface CockpitModel {
   mats: CockpitMaterials;
   pickables: THREE.Object3D[];
   /** Capas del parabrisas: polvo (contraluz) y reflejo de pantallas. */
-  glassFx: { dust: THREE.MeshBasicMaterial; smudge: THREE.MeshBasicMaterial; mirrors: Reflector[]; mirrorFront: Reflector; screenGhosts: THREE.MeshBasicMaterial[] };
+  glassFx: { dust: THREE.MeshBasicMaterial; smudge: THREE.MeshBasicMaterial; frost: THREE.MeshStandardMaterial; mirrors: Reflector[]; mirrorFront: Reflector; screenGhosts: THREE.MeshBasicMaterial[] };
   /** Luminarias del techo y franjas del piso (su brillo sigue a la luz de cabina). */
-  cabinFx: { domeMat: THREE.MeshStandardMaterial; floorGlow: THREE.MeshBasicMaterial };
+  cabinFx: { domeMat: THREE.MeshStandardMaterial; floorGlow: THREE.MeshBasicMaterial; relabel: (model: string) => void };
+  /** Objetos que responden al estado de la nave (lapicera, bolsa, cinta, dosímetro, instrumentos de respaldo). */
+  life: CabinLife;
   /** Películas antirreflejo de pantallas y paneles (brillo según el sol que las alcanza). */
   films: SunFilm[];
 }
@@ -296,6 +300,9 @@ export function buildCockpit(): CockpitModel {
   glassLayer(W.baseR, W.baseL, W.topL, W.topR, dustMat);
   glassLayer(W.sillR, W.baseR, W.topR, W.topR, dustMat);
   glassLayer(W.baseL, W.sillL, W.topL, W.topL, dustMat);
+  // escarcha: aparece en la cara interior si la cabina se enfría (calefacción de los vidrios sin energía, falla térmica)
+  const frostMat = new THREE.MeshStandardMaterial({ map: glassFrostTexture(), transparent: true, opacity: 0, depthWrite: false, roughness: 0.9, metalness: 0, side: THREE.DoubleSide });
+  for (const q of [[W.baseR, W.baseL, W.topL, W.topR], [W.topR, W.topL, W.roofL, W.roofR], [W.baseL, W.sillL, W.topL, W.topL], [W.sillL, W.sideBL, W.roofL, W.topL], [W.sillR, W.baseR, W.topR, W.topR], [W.sideBR, W.sillR, W.topR, W.roofR]]) glassLayer(q[0], q[1], q[2], q[3], frostMat, 0.008);
   const edgeMat = new THREE.MeshBasicMaterial({ map: glassEdgeTexture(), transparent: true, opacity: 0.55, depthWrite: false, side: THREE.DoubleSide });
   glassLayer(W.baseR, W.baseL, W.topL, W.topR, edgeMat, 0.006);
   // reflejo de las pantallas en la parte baja del parabrisas (sigue a su encendido)
@@ -746,6 +753,7 @@ export function buildCockpit(): CockpitModel {
 
   // ════════════════════════════ DETALLES DE USO ════════════════════════════
   const cabinFx = addCabinDetails({ add, label, orient, M });
+  const life = addCabinLife({ add, label, orient, M });
 
   // ════════════════════════════ ILUMINACIÓN INTERIOR ════════════════════════════
   // Cada luz puntual se evalúa en cada píxel de cada material de la cabina: son pocas y bien puestas. Dos focos
@@ -837,7 +845,7 @@ export function buildCockpit(): CockpitModel {
   // rendimiento: las piezas de menos de 3 cm (bulones, remaches, tornillos) no se ven en el reflejo del vidrio
   g.updateMatrixWorld(true);
   g.traverse(o => { const mm = o as THREE.Mesh; if (!mm.isMesh || mirrors.includes(mm as unknown as Reflector)) return; mm.geometry.computeBoundingSphere(); const sc = mm.getWorldScale(new THREE.Vector3()); if (mm.geometry.boundingSphere!.radius * Math.max(sc.x, sc.y, sc.z) < 0.03) noReflect.push(mm); });
-  const model = { group: g, screens, controls, lamps, anchors, deployed, sciArm, interiorLights: { flood, warn, warp, screenGlow }, throttleLever, stick, visor, throttleLeds, thumbMat, mats: M, pickables, glassFx: { dust: dustMat, smudge: smudgeMat, mirrors, mirrorFront, screenGhosts }, films, cabinFx };
+  const model = { group: g, screens, controls, lamps, anchors, deployed, sciArm, interiorLights: { flood, warn, warp, screenGlow }, throttleLever, stick, visor, throttleLeds, thumbMat, mats: M, pickables, glassFx: { dust: dustMat, smudge: smudgeMat, frost: frostMat, mirrors, mirrorFront, screenGhosts }, films, cabinFx, life };
   // rendimiento: lo que no se anima ni recibe clics se fusiona por material (todo lo referenciado por el modelo queda aparte)
   const keep = new Set<THREE.Object3D>();
   const visit = (v: unknown, depth: number): void => {
@@ -872,6 +880,42 @@ function glassDustTexture(): THREE.CanvasTexture {
     x.strokeStyle = `rgba(255,255,255,${0.06 + rnd() * 0.1})`; x.lineWidth = 0.8;
     const sx = rnd() * W, sy = rnd() * H, l = 20 + rnd() * 90, an = rnd() * Math.PI;
     x.beginPath(); x.moveTo(sx, sy); x.lineTo(sx + Math.cos(an) * l, sy + Math.sin(an) * l); x.stroke();
+  }
+  // picaduras de micrometeoroides y de basura orbital en el vidrio exterior (años de vuelo: el del transbordador volvía
+  // con decenas): un cráter brillante de 0,1–1 mm con su anillo de astillado y unas grietas radiales cortas
+  for (let i = 0; i < 26; i++) {
+    const px = rnd() * W, py = rnd() * H, r0 = 1.2 + rnd() * (i < 3 ? 5 : 2.2);
+    const gr = x.createRadialGradient(px, py, 0, px, py, r0 * 3); gr.addColorStop(0, 'rgba(255,252,245,0.95)'); gr.addColorStop(0.35, 'rgba(255,250,240,0.35)'); gr.addColorStop(1, 'rgba(255,250,240,0)');
+    x.fillStyle = gr; x.beginPath(); x.arc(px, py, r0 * 3, 0, 7); x.fill();
+    x.strokeStyle = 'rgba(255,255,255,0.5)'; x.lineWidth = 0.7;
+    const n = 3 + Math.floor(rnd() * 4);
+    for (let k = 0; k < n; k++) { const an = rnd() * Math.PI * 2, l = r0 * (2 + rnd() * 4); x.beginPath(); x.moveTo(px + Math.cos(an) * r0, py + Math.sin(an) * r0); x.lineTo(px + Math.cos(an) * l, py + Math.sin(an) * l); x.stroke(); }
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/** Escarcha en los vidrios: cristales que crecen desde los bordes (más en las esquinas), como en una ventana fría. */
+function glassFrostTexture(): THREE.CanvasTexture {
+  const W = 512, H = 512, c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d')!;
+  let seed = 23; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  x.clearRect(0, 0, W, H);
+  // velo blanquecino junto a los bordes
+  for (const [gx, gy, gw, gh] of [[0, 0, W, 70], [0, H - 90, W, 90], [0, 0, 70, H], [W - 70, 0, 70, H]]) {
+    const vertical = gw < gh, g = vertical ? x.createLinearGradient(gx === 0 ? 0 : W, 0, gx === 0 ? 70 : W - 70, 0) : x.createLinearGradient(0, gy === 0 ? 0 : H, 0, gy === 0 ? 70 : H - 90);
+    g.addColorStop(0, 'rgba(230,240,248,0.55)'); g.addColorStop(1, 'rgba(230,240,248,0)'); x.fillStyle = g; x.fillRect(gx, gy, gw, gh);
+  }
+  // helechos de escarcha: ramas que nacen del borde y se bifurcan
+  const branch = (px: number, py: number, an: number, l: number, w: number, depth: number) => {
+    const ex = px + Math.cos(an) * l, ey = py + Math.sin(an) * l;
+    x.strokeStyle = `rgba(240,248,255,${0.25 + 0.4 * w})`; x.lineWidth = w * 2.2; x.beginPath(); x.moveTo(px, py); x.lineTo(ex, ey); x.stroke();
+    if (depth > 0) for (let k = 1; k <= 3; k++) { const f = k / 4, bx = px + (ex - px) * f, by = py + (ey - py) * f; for (const s of [1, -1]) if (rnd() < 0.8) branch(bx, by, an + s * (0.7 + rnd() * 0.4), l * 0.42, w * 0.6, depth - 1); }
+  };
+  for (let i = 0; i < 46; i++) {
+    const side = Math.floor(rnd() * 4), t = rnd();
+    const [px, py, an] = side === 0 ? [t * W, 0, Math.PI / 2] : side === 1 ? [t * W, H, -Math.PI / 2] : side === 2 ? [0, t * H, 0] : [W, t * H, Math.PI];
+    branch(px, py, an + (rnd() - 0.5) * 0.9, 40 + rnd() * 70, 1, 2);
   }
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
   return t;

@@ -961,6 +961,17 @@ En este equipo el tiempo de GPU es ruidoso (la comparte el resto de la aplicaci�
   8. **Radiadores:** cada panel tiene su tono (el recubrimiento cerámico blanco envejece distinto).
   9. **Detalle fino:** cables, mangueras, poleas, resortes, trabas, pasamanos y pernos se dejan de dibujar a más de 120 m, donde ocupan menos de un píxel y parpadearían.
   10. **Ojos de buey:** seis en los camarotes, en los flancos bajos del habitáculo, con luz cálida adentro que de noche se nota más.
+* **Realismo de la cabina: diez revisiones** (`render/cockpit/cabinLife.ts`, `details.ts`, `model.ts`). La cabina es la misma en las dos naves:
+  1. **Rotulación según la nave:** la lista de acople y el parche de la misión dicen ALBATROS ECL-2 (con su albatros, la Tierra y Neptuno) o GOLONDRINA ECV-7. La cabina se arma antes de elegir la nave y se vuelve a rotular al empezar.
+  2. **Lapicera atada:** flota en ingravidez sujeta por su cordón (masa puntual con la cuerda como restricción y la pared como tope). Con el empuje se va hacia popa y queda colgando, vibra con los motores y el aire de la ventilación la hace derivar despacio. El cordón cuelga flojo hacia la aceleración aparente.
+  3. **Bolsa de café con pajita:** pegada con abrojo, gira sobre su lengüeta con la aceleración y el abrojo la devuelve a su lugar.
+  4. **Cinta en la boquilla de ventilación:** flamea extendida hacia el piloto mientras el soporte vital mueve aire. Sin energía o con el soporte vital caído queda floja, colgando hacia la aceleración o enrulada en ingravidez: un indicador real que usan las tripulaciones.
+  5. **Picaduras de micrometeoroides en el vidrio exterior:** cráteres de 0,1 a 1 mm con su astillado y grietas cortas, que destellan a contraluz junto con el polvo.
+  6. **Escarcha en los vidrios:** si la cabina baja de ≈ 13 °C (calefacción de los vidrios sin energía o falla térmica), crecen helechos de escarcha desde los bordes, despacio, y se van igual.
+  7. **Dosímetro personal:** en la pared izquierda, con su pantalla de cristal líquido (pila propia), que muestra la dosis acumulada real y la tasa en µSv/h.
+  8. **Instrumentos analógicos de respaldo:** presión, temperatura y CO₂ de cabina, con agujas que funcionan sin el bus de aviónica. La temperatura es la real de la cabina, y el CO₂ sube lentamente si se corta el depurador del soporte vital.
+  9. **Extintor de agua nebulizada:** en su soporte de la pared derecha, con seguro, palanca, boquilla y rótulo.
+  10. **Objetos personales:** una foto de casa y notas adhesivas («Filtro CO₂ cada 90 días», «Llamar a casa»), como en las estaciones espaciales.
 * **Mecanismos de los radiadores.** Se revisaron contra las alas de paneles solares y los radiadores desplegables de la estación espacial:
   * **Acordeón:** las charnelas estaban todas corridas hacia el mismo lado, y al plegar el tercer panel quedaba dentro del primero. Ahora alternan cara de arriba y cara de abajo: plegados, los paneles quedan cara contra cara (cuatro de 5 cm); desplegados, en el mismo plano (antes formaban escalones de 9 cm).
   * **Raíz:** la bisagra estaba sobre la cara de la celosía y el paquete plegado la atravesaba. Ahora va sobre tres brazos triangulares de 45 cm, con motor y reductor (freno y traba) más allá del borde del panel. El refrigerante cruza por dos juntas rotativas, a las que llegan los lazos de los Brayton.

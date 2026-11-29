@@ -2,7 +2,7 @@
 // Cada sonido corresponde a una operación o un estado: reactor y bombas, ventilación (carga térmica de la cabina),
 // motor principal, RCS, ruedas/CMG, relés de los controles, anclajes, formación del campo y tránsito.
 import type { Simulation } from '../sim/simulation.ts';
-import { WARP } from '../ship/config.ts';
+import { WARP, SHIP } from '../ship/config.ts';
 import { synthMetal } from './metal.ts';
 import type { MetalKind } from './metal.ts';
 
@@ -247,10 +247,11 @@ export class ShipAudio {
     this.ventGain.gain.setTargetAtTime(vent, now, 0.6);
     this.ventFilter.frequency.setTargetAtTime(this.inRoom ? 380 : 500 + Math.min(900, s.tel.heatCabinIn / 100), now, 1);
     const act = sim.lastAct;
-    const thr = act ? act.thrustMain / 60_000 : 0;
+    const thr = act ? Math.min(1, act.thrustMain / SHIP.main.thrust) : 0;   // fracción del empuje de la nave elegida
     this.rumbleGain.gain.setTargetAtTime(thr * 0.9, now, 0.15);
     this.rcsGain.gain.setTargetAtTime(act && act.mdotRcs > 1e-4 ? 0.12 : 0, now, 0.03);
-    const wh = Math.max(Math.abs(s.hw.x), Math.abs(s.hw.y), Math.abs(s.hw.z)) / 6000;
+    // momento de las ruedas respecto de su capacidad (la de la Albatros es 36 veces la de la Golondrina)
+    const wh = Math.min(4, Math.max(Math.abs(s.hw.x), Math.abs(s.hw.y), Math.abs(s.hw.z)) / (SHIP.wheels.hMax / 4));
     this.whine.frequency.setTargetAtTime(300 + wh * 2200, now, 0.2);
     this.whineGain.gain.setTargetAtTime(powered ? 0.01 + wh * 0.03 : 0, now, 0.2);
     // pliegue: la formación sube de tono con la energía invertida; el tránsito queda como un zumbido grave

@@ -20,6 +20,7 @@ import { tipFor, tipForScreen, tipForConsole } from './ui/tooltips.ts';
 import type { TipInfo } from './ui/tooltips.ts';
 import { tipForPanelEl } from './ui/paneltips.ts';
 import { v3, len, sub } from './core/vec3.ts';
+import { SHIP } from './ship/config.ts';
 
 const catalog = catalogJson as unknown as Catalog;
 let sim = new Simulation(catalog);
@@ -601,7 +602,8 @@ function frame(nowMs: number) {
     }
   }
   audio.setStorm(storm);
-  cockpit.view.update(dt, { accelBody, mainFrac: act ? act.thrustMain / 60_000 : 0, rcs: !!act && act.mdotRcs > 1e-5, forming: sim.warp.phase === 'forming', transit: sim.warp.phase === 'transit', storm });
+  cockpit.view.update(dt, { accelBody, mainFrac: act ? Math.min(1, act.thrustMain / SHIP.main.thrust) : 0,   // fracción del empuje de ESTA nave (60 kN fijos daban ×40 con la Albatros)
+    rcs: !!act && act.mdotRcs > 1e-5, forming: sim.warp.phase === 'forming', transit: sim.warp.phase === 'transit', storm });
   if (sim.ship.docked === null && prevDocked) cockpit.view.impulse(0.6);
   prevDocked = sim.ship.docked;
   // rango de la pantalla táctica: lo que importa ahora (objetivo o referencia)
