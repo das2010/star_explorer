@@ -452,16 +452,21 @@ const STARTS: Record<string, { h2: string; p1: string; p2: string }> = {
     p2: 'La mecánica orbital manda: una ventana de lanzamiento puede estar a meses o años, y un destino puede pedir más Δv del que lleva la nave (≈ 4 km/s). Las lunas chicas muy adentro del pozo de su planeta (Fobos, Deimos, Mimas) no tienen órbita estable a su alrededor.',
   },
 };
-/** Textos de la partida con la Albatros (larga distancia dentro del Sistema Solar, sin pliegue). */
+/** Textos de la partida con la Albatros (larga distancia: depósitos en el Sistema Solar y motor de pliegue). */
 const STARTS_ALB: Record<string, { h2: string; p1: string; p2: string }> = {
+  umbral: {
+    h2: 'EXPEDICIÓN ALBATROS · HR 7703 → GJ 784',
+    p1: 'Hace tres años y dos meses la sonda automática <b>Petrel</b> llegó a GJ 784, una enana roja a 3,22 años luz de la estación Umbral. Su último mensaje hablaba de un gigante gaseoso, dos lunas y <i>calor inexplicable</i> en una de ellas. Después, silencio.',
+    p2: 'La <b>Albatros</b> (ECL-2) lleva un motor de pliegue para una burbuja doce veces la de la Golondrina: 48 GJ para formarla, un acumulador de 120 GJ que tarda un día y medio en cargarse y ≈ 200 c sin vaciarlo (3,22 años luz en unos seis días). Y ≈ 17 km/s de Δv con sus tanques desmontables, soporte vital para diez años y depósitos en el Sistema Solar.',
+  },
   'dep-tierra': {
     h2: 'ALBATROS · DEPÓSITO TIERRA–LUNA → NEPTUNO → TIERRA',
-    p1: 'La <b>Albatros</b> (ECL-2) parte acoplada al <b>depósito Tierra–Luna L1</b>, con el tanque central de 160 t y los doce tanques desmontables de 40 t llenos (≈ 17 km/s de Δv). Ocho motores nucleares térmicos, cuatro tripulantes y soporte vital para diez años. Sin motor de pliegue.',
+    p1: 'La <b>Albatros</b> (ECL-2) parte acoplada al <b>depósito Tierra–Luna L1</b>, con el tanque central de 160 t y los doce tanques desmontables de 46 t llenos (≈ 17 km/s de Δv). Ocho motores nucleares térmicos, cuatro tripulantes, soporte vital para diez años y motor de pliegue.',
     p2: 'El depósito de <b>Neptuno</b> está en el L1 de Neptuno y Tritón: elegilo como objetivo y el piloto IA planifica el viaje (unos nueve años), la captura y el encuentro; ahí se cambian los tanques y se reponen los suministros para volver. La mecánica orbital decide todo lo demás.',
   },
   selene: {
     h2: 'ALBATROS · TIERRA → NEPTUNO → TIERRA',
-    p1: 'La <b>Albatros</b> (ECL-2) es la nave de larga distancia del Sistema Solar: ocho motores nucleares térmicos, un tanque central de 160 t de LH₂ y doce tanques desmontables de 40 t que suelta al vaciarlos. Cuatro tripulantes y soporte vital para diez años. Sin motor de pliegue.',
+    p1: 'La <b>Albatros</b> (ECL-2) es la nave de larga distancia del Sistema Solar: ocho motores nucleares térmicos, un tanque central de 160 t de LH₂ y doce tanques desmontables de 46 t que suelta al vaciarlos. Cuatro tripulantes, soporte vital para diez años y un motor de pliegue para ir a otras estrellas.',
     p2: 'En los puntos de Lagrange de la Tierra y la Luna, de Marte y de las lunas grandes de los gigantes hay <b>depósitos</b> con tanques llenos y suministros: se encuentran por su baliza, se acopla y se cambian los tanques vacíos por llenos. Un tramo hasta Neptuno dura unos nueve años y pide unos 16 km/s; la mecánica orbital decide todo lo demás.',
   },
   cuerpo: {
@@ -488,7 +493,7 @@ function bodyOptions(): string {
 }
 intro.innerHTML = `<div class="card">
   <h1>STAR - EXPLORER</h1><h2 id="intro-h2">${STARTS.umbral.h2}</h2>
-  <div class="row"><span class="lbl">Nave</span><button class="on" id="sh-golondrina">Golondrina · entre estrellas (pliegue)</button><button id="sh-albatros">Albatros · larga distancia en el Sistema Solar</button></div>
+  <div class="row"><span class="lbl">Nave</span><button class="on" id="sh-golondrina">Golondrina · entre estrellas (pliegue)</button><button id="sh-albatros">Albatros · larga distancia (depósitos y pliegue)</button></div>
   <div class="row"><span class="lbl">Partir de</span><button class="on" id="st-umbral">Estación Umbral · órbita de Ceniza (HR 7703)</button><button id="st-selene">Estación Selene · órbita de la Luna (Sol)</button><button id="st-dep-tierra">Depósito Tierra–Luna L1 (Sol)</button><button id="st-cuerpo">Planeta o luna (Sistema Solar)</button>
     <select id="st-body" style="display:none" title="Cuerpo de partida: la nave empieza en su órbita estándar">${bodyOptions()}</select></div>
   <p id="intro-p1">${STARTS.umbral.p1}</p>
@@ -498,11 +503,8 @@ intro.innerHTML = `<div class="card">
   <div class="row"><button class="big on" id="start-a">Tomar el mando — modo Asistido</button><button class="big" id="start-e">Modo Experto</button></div>
   <div class="row" id="resume-row"></div></div>`;
 const pickStart = (id: string) => {
-  // la Albatros no tiene pliegue: sólo parte del Sistema Solar
-  if (shipAt === 'albatros' && id === 'umbral') id = 'selene';
   startAt = id;
   for (const k of Object.keys(STARTS)) document.getElementById(`st-${k}`)!.classList.toggle('on', k === id);
-  (document.getElementById('st-umbral') as HTMLButtonElement).disabled = shipAt === 'albatros';
   const txt = (shipAt === 'albatros' ? STARTS_ALB[id] : undefined) ?? STARTS[id];
   document.getElementById('intro-h2')!.innerHTML = txt.h2;
   document.getElementById('intro-p1')!.innerHTML = txt.p1;
@@ -513,7 +515,7 @@ for (const k of Object.keys(STARTS)) document.getElementById(`st-${k}`)!.onclick
 for (const m of ['golondrina', 'albatros'] as const) document.getElementById(`sh-${m}`)!.onclick = () => {
   shipAt = m;
   for (const k of ['golondrina', 'albatros']) document.getElementById(`sh-${k}`)!.classList.toggle('on', k === m);
-  pickStart(m === 'albatros' && (startAt === 'umbral' || startAt === 'selene') ? 'dep-tierra' : startAt);
+  pickStart(startAt);   // las dos naves parten de cualquier lado (la Albatros tiene pliegue)
 };
 const begin = (assisted: boolean) => {
   // la partida por omisión ya está creada (Umbral); otra estación de partida crea una nueva

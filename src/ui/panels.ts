@@ -15,7 +15,7 @@ import { INSTRUMENTS } from '../sensors/instruments.ts';
 import { STEPS, stepText } from '../mission/mission.ts';
 import { stationDef } from '../universe/stations.ts';
 import { stationOps, setStationOp, startDepotSwap } from '../sim/stationOps.ts';
-import { transitProgress, holdPower } from '../ship/warp.ts';
+import { transitProgress, holdPower, holdBudget } from '../ship/warp.ts';
 import { burnDuration } from '../ship/autopilot.ts';
 import { engageAi, disengageAi, gotoBlocker, PHASE_LABEL, aiTrip } from '../sim/aipilot.ts';
 import type { AiPhase } from '../sim/aipilot.ts';
@@ -725,7 +725,7 @@ export class Panels {
         <span class="k">Dispersión del campo</span><span>±${fmtKm(sol.sigmaDisp)}</span>
         <span class="k">Error del modelo</span><span class="${sol.sigmaModel > 5e8 ? 'warnc' : ''}">±${fmtKm(sol.sigmaModel)}</span>
         <span class="k">Energía requerida</span><span class="${sol.energy > s.ship.accumulator ? 'bad' : ''}">${fmtEnergy(sol.energy)} (acumulador ${fmtEnergy(s.ship.accumulator)})</span>
-        <span class="k">Potencia de sostén</span><span>${fmtPower(sol.holdP)}${sol.holdP > 420_000 ? ' <span class="warnc">(supera la generación: usa acumulador)</span>' : ''}</span>
+        <span class="k">Potencia de sostén</span><span>${fmtPower(sol.holdP)}${sol.holdP > holdBudget() ? ' <span class="warnc">(supera la generación: usa acumulador)</span>' : ''}</span>
         <span class="k">Calor de sostén</span><span>${fmtEnergy(sol.heatEstimate)} al circuito primario (+${fmtEnergy(WARP.formationEnergy * WARP.formationHeatFrac + WARP.exitHeat)} al anillo)</span>
       </div>
       ${sol.problems.length ? `<div class="box alarm">${sol.problems.map(esc).join('<br>')}</div>` : ''}
@@ -1130,9 +1130,9 @@ export class Panels {
       <div class="hyp ${albV !== undefined ? 'apoyada' : albN !== undefined ? 'debilitada' : ''}"><b>Volver al depósito Tierra–Luna</b> ${albV !== undefined ? `<span class="ok">✓ ${fmtDuration(albV)}</span>` : albN !== undefined ? '<span class="warnc">en curso</span>' : ''}
         ${albN !== undefined && albV === undefined ? '<div class="note">Con los tanques cambiados y los suministros repuestos, elegí el depósito Tierra–Luna y el piloto IA hace el viaje de vuelta.</div>' : ''}</div>
       <div class="kv"><span class="k">Δv a bordo</span><span>${fmt(dvAvailable(s) / 1e3, 2)} km/s</span><span class="k">Tanques desmontables</span><span>${s.ship.tanks?.length ?? 0} de ${SHIP.dropTank.slots}</span><span class="k">Suministros</span><span>${fmt(s.ship.supplies, 0)} días</span></div>`;
-    const mission = s.ship.model === 'albatros' ? albatros : m.free
+    const mission = s.ship.model === 'albatros' && s.home.systemId === 'sol' ? albatros : m.free
       ? `<h3>Viaje libre — desde ${esc(m.free)}</h3><div class="hyp debilitada"><b>Sin pasos guiados</b><div class="note">Elegí un destino (Tab, un clic en el cielo o la lista de NAV) y encargale el viaje al piloto IA (tecla Y, o los botones de NAV). La ruta, la ventana y el costo dependen de dónde están hoy los cuerpos del sistema: si no alcanza el LH₂, el piloto lo dice antes de gastar nada.</div></div>`
-      : `<h3>Expedición Golondrina — ${s.homeId === 'umbral' ? 'HR 7703 → GJ 784 → HR 7703' : `${esc(s.home.short)} (Sol) → GJ 784 → ${esc(s.home.short)}`}</h3>${steps}
+      : `<h3>Expedición ${esc(SHIP.name)} — ${s.homeId === 'umbral' ? 'HR 7703 → GJ 784 → HR 7703' : `${esc(s.home.short)} (Sol) → GJ 784 → ${esc(s.home.short)}`}</h3>${steps}
       <h3>Opcional</h3><div class="hyp ${m.optional.petrel !== undefined ? 'apoyada' : ''}">Rescatar la Petrel y su registrador ${m.optional.petrel !== undefined ? '<span class="ok">✓</span>' : ''}<div class="note">Su RTG debería seguir tibio: el infrarrojo puede encontrarla aunque no transmita.</div></div>`;
     return `${debrief}${mission}
       <h3>Registro de a bordo</h3><div class="logbox">${log}</div>

@@ -52,6 +52,8 @@ const GOLONDRINA = {
   aero: { cdA: 330, qTarget: 2_500, qWarn: 5_000, qDamage: 10_000, qBreak: 100_000, pBreak: 3_000, budgetDays: 120 },
   /** Motor de pliegue (anillo de 9 t en la masa seca). */
   warp: true,
+  /** Volumen de la burbuja de pliegue respecto del de la Golondrina (≈ 20,5 m de radio: las alas de radiadores). */
+  warpVolume: 1,
   /** Tanques desmontables: cuántos puede llevar, LH₂ y masa seca de cada uno (la Golondrina no lleva). */
   dropTank: { slots: 0, lh2: 0, dry: 0 },
   crew: 2,
@@ -70,16 +72,17 @@ export type ShipSpec = Omit<typeof GOLONDRINA, 'inertiaDry' | 'inertiaPropFull' 
  * el de Neptuno–Tritón pide ≈ 16 km/s (bajar el periastro desde el depósito ≈ 1,1, salida en el perigeo ≈ 7, captura en
  * Neptuno ≈ 4,9 y ≈ 2,6 para igualar al depósito, que gira con Tritón a 340 000 km, más las correcciones). Con motores
  * nucleares térmicos avanzados (Isp 950 s) hace falta una relación de masas de ≈ 6: núcleo de 106 t con 160 t de LH₂ en el
- * tanque central y doce tanques desmontables de 40 t (4,8 t de estructura cada uno) que se sueltan al vaciarse. Cargada
+ * tanque central y doce tanques desmontables de 46 t (5,5 t de estructura cada uno) que se sueltan al vaciarse. Cargada
  * pesa ≈ 810 t: ≈ 17 km/s por recarga (con el 4 % del tanque central de reserva). Ocho motores de 300 kN (2,4 MN): la salida por el perigeo
  * (≈ 7 km/s) dura ≈ 25 min, dentro del paso por el perigeo (más larga, se pierde buena parte del efecto Oberth).
- * Sin motor de pliegue. Cuatro tripulantes con soporte vital para diez años.
+ * Motor de pliegue con un anillo de 30 t (burbuja 12 veces la de la Golondrina). Cuatro tripulantes con soporte vital para diez años.
  */
 const ALBATROS: ShipSpec = {
   ...GOLONDRINA,
   id: 'albatros', title: 'ECL-2 Albatros', name: 'Albatros',
-  dryMass: 106_000,           // kg: ocho motores, módulo de cuatro tripulantes con refugio, radiadores, tanque central y
-                              // la celosía de los doce tanques desmontables (sin anillo de pliegue)
+  dryMass: 121_000,           // kg: ocho motores, módulo de cuatro tripulantes con refugio, radiadores, tanque central, la
+                              // celosía de los doce tanques desmontables y el anillo de pliegue de 15 t (bobinas y un
+                              // sumidero de calor de litio: la burbuja es 12 veces la de la Golondrina)
   lh2Max: 160_000,            // kg en el tanque central
   hydrazineMax: 3_000,
   length: 72,
@@ -88,16 +91,23 @@ const ALBATROS: ShipSpec = {
   rcs: { thrust: 9_000, isp: 220, armPitchYaw: 17, armRoll: 12.6, perAxis: 2, perAxisFwd: 4 },
   wheels: { torque: 25_000, hMax: 900_000, powerBase: 400, powerPerNm: 0.3 },
   // inercias de la geometría del modelo exterior (render/albatros.ts): seca, LH₂ del tanque central (r 4,75 × 34 m) y cada
-  // desmontable lleno (44,8 t a 9,9 m del eje). Los doce desmontables dominan el rolido: cargada, 5,8·10⁷ kg·m²
-  inertiaDry: [1.9e6, 6.5e7, 6.5e7],
+  // desmontable lleno (51,5 t a 10,5 m del eje). Los doce desmontables dominan el rolido: cargada, 7,8·10⁷ kg·m²
+  inertiaDry: [5.3e6, 6.8e7, 6.8e7],    // con el anillo de pliegue (15 t a 15,2 m del eje)
   inertiaPropFull: [1.8e6, 1.3e7, 1.3e7],
-  inertiaTank: [4.5e6, 6.7e6, 6.7e6],
+  inertiaTank: [5.9e6, 8.0e6, 8.0e6],   // 51,5 t a 10,5 m del eje
   reactor: { maxElectric: 1_200_000, efficiency: 0.25, thrustModeElectric: 300_000, thrustThermal: 1.1e10, decayFrac: 0.002, decayTau: 300 },
   battery: { capacity: 4e9, maxRate: 600_000 },
-  accumulator: { capacity: 0, maxCharge: 0, chargeEfficiency: 0.92 },
+  // acumulador: dos formaciones de 48 GJ (salto y aborto, R9) más la nivelación de 807 t (≈ 16 GJ con ΔΦ = 2·10⁴ J/kg);
+  // carga con hasta 1 MW del reactor (≈ 36 h de vacío a lleno)
+  accumulator: { capacity: 120e9, maxCharge: 1_000_000, chargeEfficiency: 0.92 },
   thermal: {
     ...GOLONDRINA.thermal,
     primaryC: 6.0e7, cabinC: 6.0e6,
+    // anillo de 15,2 m de radio alrededor de la cuna, con un sumidero de litio (3,6 kJ/kg·K; se funde a 454 K, por encima
+    // del límite de formación): los calores de formación y de salida escalan con la burbuja (×12) y la capacidad, ×6, así
+    // que cada formación lo calienta ≈ 130 K y cada salida ≈ 90 K (el doble que a la Golondrina). Intercambiador al tamaño
+    // del sostén (3 MW a 400 c); superficie radiante del toroide (4π²·15,2·0,8 ≈ 480 m²)
+    ringC: 5.4e7, ringToPrimaryK: 54_000, ringArea: 480,
     radPrimaryArea: 900,
     // cabina (≈ 55 kW) + criorrefrigeradores (hasta 175 kW) cerca de la Tierra, con su luz y su infrarrojo: ≈ 760 m² de
     // planta (dos alas fijas de 9 × 40 m arriba y abajo del módulo de servicio y los paneles adosados al habitáculo)
@@ -113,8 +123,13 @@ const ALBATROS: ShipSpec = {
   loads: { lifeSupport: 30_000, avionics: 12_000, pumps: 30_000, comms: 15_000, lab: 6_000 },
   life: { supplyDays: 3_650, shelterFactor: 0.25, normalFactor: 0.8 },
   aero: { ...GOLONDRINA.aero, cdA: 1_500 },
-  warp: false,
-  dropTank: { slots: 12, lh2: 40_000, dry: 4_800 },
+  // motor de pliegue: la burbuja tiene que encerrar la nave con las alas de radiadores desplegadas (94 m de punta a
+  // punta: ≈ 47,5 m de radio contra ≈ 20,5 m de la Golondrina) → 12 veces el volumen. Por R12: 48 GJ para formarla y
+  // 3 MW de sostén a 400 c; con ≈ 840 kW de excedente del reactor, viaja a ≈ 200 c sin vaciar el acumulador
+  warp: true,
+  warpVolume: 12,
+  // 46 t (no 40): con el anillo de pliegue en la masa seca, 40 t dejaban 15,2 km/s; así vuelve a ≈ 16,8
+  dropTank: { slots: 12, lh2: 46_000, dry: 5_520 },
   crew: 4,
   reserveFrac: 0.04,
   /** Potencia eléctrica del reactor al arrancar (fracción de la máxima): los criorrefrigeradores piden 175 kW. */
@@ -133,10 +148,12 @@ export function selectShip(model: ShipModel = 'golondrina') {
   Object.assign(SHIP, structuredClone(SHIPS[model] ?? GOLONDRINA));
   MAIN_VE = SHIP.main.isp * G0;
   RCS_VE = SHIP.rcs.isp * G0;
+  Object.assign(WARP, WARP_BASE);
+  for (const k of WARP_BY_VOLUME) WARP[k] = WARP_BASE[k] * SHIP.warpVolume;
 }
 
-/** Motor de pliegue — POSTULADOS FICTICIOS (ver docs/DESIGN.md §5). */
-export const WARP = {
+/** Motor de pliegue — POSTULADOS FICTICIOS (ver docs/DESIGN.md §5). Valores de la Golondrina (burbuja de referencia). */
+const WARP_BASE = {
   tauMax: 1e-9,               // s⁻² (≈ 44 000 km de Ceniza; con 1e-10 eran ≈ 96 000 km y ≈ 33 h de escape)
   formationTime: 90,          // s
   formationEnergy: 4e9,       // J
@@ -154,4 +171,9 @@ export const WARP = {
   altExitEnergy: 0.5e9,
   tensionSensingFrac: 0.15,
   minRange: 1e8,              // m: el campo no se estabiliza en tramos más cortos
-} as const;
+};
+/** Motor de pliegue de la nave activa: por R12, la energía de formación, la potencia de sostén y los calores de salida
+ *  escalan con el volumen de la burbuja (`SHIP.warpVolume`, relativo a la de la Golondrina); la nivelación (R4) escala
+ *  sola con la masa. Se reemplaza con `selectShip`. */
+export const WARP = { ...WARP_BASE };
+const WARP_BY_VOLUME = ['formationEnergy', 'pRef', 'exitHeat', 'forcedHeat', 'altExitEnergy'] as const;

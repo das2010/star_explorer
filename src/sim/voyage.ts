@@ -14,7 +14,8 @@ import { burnDuration } from '../ship/autopilot.ts';
 import { orbitSummary as orbitSummaryV } from '../physics/kepler.ts';
 import { shipMass } from '../ship/ship.ts';
 import { SHIP, WARP } from '../ship/config.ts';
-import { transitProgress } from '../ship/warp.ts';
+import { transitProgress, vEffPowered } from '../ship/warp.ts';
+import { shipMass as massOf } from '../ship/ship.ts';
 import { sysIdForStar, starIdForSys, displayName } from '../universe/procedural.ts';
 import { addCatalogPriors } from './priors.ts';
 import { newAiPilot, autoUndock, engageAi, stationTooClose } from './aipilot.ts';
@@ -36,7 +37,9 @@ export interface VoyageState extends FoldCtl {
 /** Velocidades efectivas que prueba, de la preferida (equilibrio tiempo / energía / dispersión) a las extremas. */
 const VEFF_TRY = [400, 300, 600, 200, 800, 150, 1200, 100];
 /** Energía que espera tener antes de formar: la formación y la reserva para abortar (el plan se resuelve con reserva). */
-const ENERGY_NEED = 2 * WARP.formationEnergy + 0.4e9;
+/** Energía para un salto con aborto de reserva y la nivelación (≈ 5,6 kJ/kg: 0,4 GJ con las 72 t de la Golondrina). Depende
+ *  de la nave activa (por eso no es una constante del módulo). */
+const energyNeed = (s: Simulation['ship']) => 2 * WARP.formationEnergy + 5.6e3 * massOf(s);
 
 /** Ruta desde el sistema actual a una estrella del catálogo (null si no hay, con el motivo). */
 export function voyageRoute(sim: Simulation, destStarId: string): { route: ReturnType<typeof planRoute>; why: string | null } {
@@ -75,8 +78,10 @@ export function engageVoyage(sim: Simulation, destStarId: string, finalTarget: s
   sim.ap.holdQ = null;
   setVPhase(sim, 'ruta');
   const dest = names[names.length - 1];
-  const tTransit = route.totalLy / 400 * YEAR;
-  sim.say('asistente', `Piloto IA: viaje a ${dest}, ${route.totalLy.toFixed(1)} ly en ${route.legs.length} ${route.legs.length === 1 ? 'salto' : 'saltos'}${route.legs.length > 1 ? ` (${names.join(' → ')})` : ''}. Tránsito ≈ ${fmtDuration(tTransit)} a 400 c, más la preparación de cada salto.`);
+  // a la velocidad que el reactor sostiene solo (la primera que prueba el plan de cada salto): 400 c la Golondrina, ≈ 200 c la Albatros
+  const vTrip = VEFF_TRY.filter(v => v <= vEffPowered())[0] ?? VEFF_TRY[VEFF_TRY.length - 1];
+  const tTransit = route.totalLy / vTrip * YEAR;
+  sim.say('asistente', `Piloto IA: viaje a ${dest}, ${route.totalLy.toFixed(1)} ly en ${route.legs.length} ${route.legs.length === 1 ? 'salto' : 'saltos'}${route.legs.length > 1 ? ` (${names.join(' → ')})` : ''}. Tránsito ≈ ${fmtDuration(tTransit)} a ${vTrip} c, más la preparación de cada salto.`);
   if (finalTarget) sim.say('asistente', `Piloto IA: al llegar sigo hacia ${sim.kb.tracks.get(finalTarget)?.name ?? finalTarget}.`);
   if (carry) sim.say('asistente', `Piloto IA: ${sim.kb.tracks.get(carry.planet)?.name} está en otro nivel de energía que el de partida: el último salto no puede salir dentro de su esfera. Llevo la velocidad orbital: salgo de la esfera de este planeta antes del primer salto, en ${route.legs.length > 1 ? 'la última escala espero' : 'el origen espero'} a que esa velocidad apunte hacia donde se mueve ${sim.kb.tracks.get(carry.planet)?.name} y, al llegar, una transferencia con el motor me lleva a él. Suma meses al viaje.`);
   if (sim.ship.docked && !sim.settings.aiUndock) sim.say('asistente', 'Piloto IA: la nave está acoplada; desacoplá (pedestal DESACOPLE) para partir.');
@@ -228,6 +233,7 @@ export function foldStep(sim: Simulation, ctl: FoldCtl, destSys: string, centerI
 
   // ── energía (en paralelo con el resto): radiadores afuera, reactor arriba y carga del acumulador ──
   if (!s.radDeployed) { s.radDeployed = true; sim.say('asistente', 'Piloto IA: despliego los radiadores para subir la potencia del reactor.'); }
+  const ENERGY_NEED = energyNeed(s);
   if (s.accumulator < ENERGY_NEED) { s.reactorSet = Math.max(s.reactorSet, 0.95); s.accChargeSet = SHIP.accumulator.maxCharge; }
   else if (s.accChargeSet > 0) s.accChargeSet = 0;
 
@@ -282,7 +288,9 @@ export function foldStep(sim: Simulation, ctl: FoldCtl, destSys: string, centerI
     setVPhase(sim, 'armado');
     const from = sim.navInfo(s.systemId), dest = sim.navInfo(destSys);
     let sol = null as ReturnType<typeof solveWarp> | null, vEff = VEFF_TRY[0];
-    for (const ve of VEFF_TRY) { sol = solveWarp(sim.kb, from, est.r, est.v, sim.t, dest, centerId, dir, ve, shipMass(s), true); vEff = ve; if (sol.ok) break; }
+    // primero las velocidades que el reactor sostiene solo (la burbuja de la Albatros pide 12 veces más potencia)
+    const vMaxP = vEffPowered(), tries = [...VEFF_TRY.filter(v => v <= vMaxP), ...VEFF_TRY.filter(v => v > vMaxP)];
+    for (const ve of tries) { sol = solveWarp(sim.kb, from, est.r, est.v, sim.t, dest, centerId, dir, ve, shipMass(s), true); vEff = ve; if (sol.ok) break; }
     if (!sol?.ok) {
       ctl.fails++;
       ai.note = `Sin solución de pliegue hacia ${destName}: ${(sol?.problems ?? []).join(' ')}`;

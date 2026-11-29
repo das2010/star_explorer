@@ -10,7 +10,8 @@ import { skipTarget } from '../src/sim/timeskip.ts';
 import { dvAvailable } from '../src/sim/orbiter.ts';
 import { startDepotSwap, setStationOp, stationOps } from '../src/sim/stationOps.ts';
 import { shipMass, lh2Total, fuelState, fsBurn, fsDv, fsLH2, inertia } from '../src/ship/ship.ts';
-import { SHIP } from '../src/ship/config.ts';
+import { SHIP, WARP } from '../src/ship/config.ts';
+import { vEffPowered, formationBlockers } from '../src/ship/warp.ts';
 import { STATIONS } from '../src/universe/stations.ts';
 import { add, sub, len, scale, norm, cross, v3 } from '../src/core/vec3.ts';
 import type { Catalog } from '../src/universe/universe.ts';
@@ -18,12 +19,12 @@ import type { Catalog } from '../src/universe/universe.ts';
 const catalog = JSON.parse(readFileSync(new URL('../src/data/catalog.json', import.meta.url), 'utf8')) as Catalog;
 const DAY = 86400;
 
-test('Albatros: ≈ 810 t cargada, ≈ 17 km/s por etapas con doce tanques desmontables; la Golondrina sigue en ≈ 4 km/s', () => {
+test('Albatros: ≈ 900 t cargada, ≈ 17 km/s por etapas con doce tanques desmontables; la Golondrina sigue en ≈ 4 km/s', () => {
   const a = new Simulation(catalog, 41, 'selene', 'albatros');
   assert.equal(a.ship.model, 'albatros');
   assert.equal(a.ship.tanks?.length, 12);
   const m = shipMass(a.ship) / 1e3, dv = dvAvailable(a) / 1e3;
-  assert.ok(m > 790 && m < 830, `${m.toFixed(0)} t`);
+  assert.ok(m > 880 && m < 920, `${m.toFixed(0)} t`);
   assert.ok(dv > 16.5 && dv < 17.5, `${dv.toFixed(2)} km/s`);
   // por etapas rinde más que el mismo LH₂ en un solo tanque (los vacíos se sueltan)
   const f = fuelState(a.ship), single = { base: f.base + f.tanks.length * SHIP.dropTank.dry, core: fsLH2(f), tanks: [] };
@@ -37,16 +38,16 @@ test('Albatros: ≈ 810 t cargada, ≈ 17 km/s por etapas con doce tanques desmo
   assert.equal(SHIP.warp, true);
 });
 
-test('Albatros: la inercia sale de la geometría; los desmontables, a 9,9 m del eje, dominan el rolido', () => {
+test('Albatros: la inercia sale de la geometría; los desmontables, a 10,5 m del eje, dominan el rolido', () => {
   const sim = new Simulation(catalog, 41, 'selene', 'albatros');
   const full = inertia(sim.ship);
-  assert.ok(full.x > 5e7 && full.x < 6.5e7, `rolido cargada ${full.x.toExponential(2)}`);
+  assert.ok(full.x > 7e7 && full.x < 8.5e7, `rolido cargada ${full.x.toExponential(2)}`);
   assert.ok(full.y > 1.4e8 && full.y < 1.8e8, `cabeceo cargada ${full.y.toExponential(2)}`);
-  sim.ship.tanks = [40000, 40000];   // quedan dos (un par opuesto)
+  sim.ship.tanks = [46000, 46000];   // quedan dos (un par opuesto)
   const two = inertia(sim.ship);
   sim.ship.tanks = [];
   const none = inertia(sim.ship);
-  assert.ok(none.x < 5e6 && two.x > none.x + 8e6, `rolido sin tanques ${none.x.toExponential(2)}, con dos ${two.x.toExponential(2)}`);
+  assert.ok(none.x < 8e6 && two.x > none.x + 8e6, `rolido sin tanques ${none.x.toExponential(2)}, con dos ${two.x.toExponential(2)}`);
 });
 
 test('Albatros: un encendido vacía los tanques desmontables de afuera para adentro y los suelta', () => {
@@ -60,7 +61,23 @@ test('Albatros: un encendido vacía los tanques desmontables de afuera para aden
   assert.ok(dropped >= 2, `${dropped} soltados`);
   assert.equal(sim.ship.tanks?.length, 12 - dropped);
   assert.equal(sim.ship.lh2, SHIP.lh2Max, 'el tanque central, intacto');
-  assert.equal(SHIP.warp, false, 'sin motor de pliegue');
+  assert.equal(SHIP.warp, true, 'con motor de pliegue');
+});
+
+test('Albatros con pliegue: burbuja 12 veces la de la Golondrina (R12) y ≈ 200 c sin vaciar el acumulador', () => {
+  const a = new Simulation(catalog, 41, 'umbral', 'albatros');
+  assert.equal(a.ship.systemId, 'hr7703', 'parte de Umbral');
+  assert.equal(WARP.formationEnergy, 48e9);
+  assert.equal(WARP.pRef, 3e6);
+  assert.equal(WARP.phiTolerance, 2e4, 'la nivelación no escala con el volumen (escala sola con la masa)');
+  const v = vEffPowered();
+  assert.ok(v > 190 && v < 230, `${v.toFixed(0)} c`);
+  assert.ok(a.ship.accumulator > 2 * WARP.formationEnergy, 'arranca con energía para formar y abortar');
+  assert.ok(!formationBlockers(a.u, a.ship, null, a.t, { mainOn: false }).some(b => /no tiene motor de pliegue/.test(b)));
+  assert.notEqual(a.mission.free, 'Umbral', 'desde Umbral hace la expedición');
+  const g = new Simulation(catalog, 41, 'umbral');
+  assert.equal(WARP.formationEnergy, 4e9, 'la Golondrina vuelve a sus números');
+  void g;
 });
 
 test('Sin suministros la tripulación aguanta 60 días; el salto no deja pasar más', () => {
@@ -92,7 +109,7 @@ test('Depósitos: en el L1 de cada par planeta–luna, con baliza (el modelo los
 test('Depósito: el brazo robótico cambia los tanques, se carga el central y los suministros', () => {
   const sim = new Simulation(catalog, 41, 'dep-tierra', 'albatros');
   assert.equal(sim.ship.docked, 'dep-tierra');
-  sim.ship.tanks = [40000, 12000, 3000]; sim.ship.lh2 = 50_000; sim.ship.supplies = 100;
+  sim.ship.tanks = [46000, 12000, 3000]; sim.ship.lh2 = 50_000; sim.ship.supplies = 100;
   const t0Tanks = stationOps(sim, 'dep-tierra').tanks;
   startDepotSwap(sim, 'dep-tierra'); setStationOp(sim, 'dep-tierra', 'feedLH2', true);
   const t0 = sim.t;

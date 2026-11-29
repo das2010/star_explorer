@@ -107,7 +107,7 @@ export function newShip(systemId: string, r: Vec3, v: Vec3, mt: number): ShipSta
     model: SHIP.id, tanks: Array.from({ length: SHIP.dropTank.slots }, () => SHIP.dropTank.lh2), hunger: 0,
     systemId, r, v, q: qIdentity(), w: v3(), hw: v3(),
     lh2: SHIP.lh2Max, n2h4: SHIP.hydrazineMax,
-    battery: SHIP.battery.capacity * 0.95, accumulator: 8.2e9,
+    battery: SHIP.battery.capacity * 0.95, accumulator: 0.82 * SHIP.accumulator.capacity,
     reactorSet: SHIP.reactorSet0, accChargeSet: 0,
     tPrimary: 330, tRing: 285, tCabin: 294,
     coolant: { port: 1, stbd: 1 },

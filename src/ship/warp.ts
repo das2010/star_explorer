@@ -45,6 +45,11 @@ export interface WarpState {
 export const newWarpState = (): WarpState => ({ phase: 'idle', plan: null, transit: null, formEnergyPaid: 0, log: [] });
 
 export const holdPower = (vEffC: number) => WARP.pRef * Math.pow(vEffC / WARP.vRefC, 2);
+/** Potencia que el reactor puede dar al sostén del campo sin tocar el acumulador (≈ 70 % de su máximo eléctrico: el resto
+ *  son las cargas de a bordo). La Golondrina: 420 kW; la Albatros: 840 kW. */
+export const holdBudget = () => 0.7 * SHIP.reactor.maxElectric;
+/** Velocidad efectiva más alta que el reactor sostiene solo (Golondrina ≈ 520 c, Albatros ≈ 210 c). */
+export const vEffPowered = () => WARP.vRefC * Math.sqrt(holdBudget() / WARP.pRef);
 export const exitSigma = (distance: number, vEffC: number) => WARP.precisionK * distance * Math.pow(vEffC / WARP.vRefC, 1.5);
 export const transitTime = (distance: number, vEffC: number) => distance / (vEffC * C);
 
@@ -171,7 +176,7 @@ export function beginFormation(w: WarpState, u: Universe, ship: ShipState, t: nu
   w.transit = null;
   w.log.push(`Formación del campo iniciada (${WARP.formationTime} s).`);
   // calor inmediato de formación
-  ship.tRing += (WARP.formationEnergy * WARP.formationHeatFrac) / 9.0e6;
+  ship.tRing += (WARP.formationEnergy * WARP.formationHeatFrac) / SHIP.thermal.ringC;
   void u; void t;
 }
 
@@ -260,7 +265,7 @@ export function resolveExit(w: WarpState, u: Universe, ship: ShipState, t: numbe
     dphi = u.phi(sid, x, t) - tr.phiEntry;
   }
   if (dphi > 0) ship.accumulator = Math.max(0, ship.accumulator - m * dphi);  // subir cuesta energía
-  else ship.tRing += (m * -dphi) / 9.0e6;                                       // bajar descarga calor
+  else ship.tRing += (m * -dphi) / SHIP.thermal.ringC;                                       // bajar descarga calor
   let slide = len(sub(x, planned));
   // R10: salida dentro de una zona de marea
   if (u.tau(sid, x, t) >= WARP.tauMax) {
@@ -281,7 +286,7 @@ export function resolveExit(w: WarpState, u: Universe, ship: ShipState, t: numbe
   const ref = refFrame(u, sid, x, t);
   const v = add(ref.v, tr.vRelEntry);
   ship.systemId = sid; ship.r = x; ship.v = v;
-  ship.tRing += (forced ? WARP.forcedHeat : WARP.exitHeat) / 9.0e6;
+  ship.tRing += (forced ? WARP.forcedHeat : WARP.exitHeat) / SHIP.thermal.ringC;
   if (forced) {
     const ring = ship.components.ring;
     ring.health = Math.max(0, ring.health - WARP.forcedRingDamage);

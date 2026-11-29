@@ -134,8 +134,9 @@ export class Simulation {
     this.mission = newMission();
     this.kb.ship = { systemId: hs.systemId, err: v3(), errV: v3(), sigR: 5, sigV: 0.005, fixTime: 0 };
     this.say('mision', `${hs.name}, ${hs.place}. La ${SHIP.name} está acoplada al puerto ${hs.depot ? 'del depósito' : 'cenital'}.`);
-    // la Albatros no hace la expedición de la Golondrina: su viaje (Neptuno y vuelta) lo sigue la pestaña MISIÓN
-    if (model === 'albatros') this.mission.free = hs.short;
+    // desde el Sistema Solar, la Albatros hace su viaje (Neptuno y vuelta, en la pestaña MISIÓN); desde Umbral, con su
+    // motor de pliegue, la misma expedición que la Golondrina
+    if (model === 'albatros' && hs.systemId === 'sol') this.mission.free = hs.short;
   }
 
   /**
@@ -1391,7 +1392,7 @@ export class Simulation {
     this.say('alarma', `¡COLAPSO FORZADO del campo: ${why}!`);
     if (prog < 0.5) { tr.aborted = true; tr.tAbort = this.t; tr.tArrive = this.t; tr.tStart = this.t - 1; }
     tr.dispersion = scale(tr.dispersion, WARP.forcedDispersionMul);
-    this.ship.tRing += WARP.forcedHeat / 9e6;
+    this.ship.tRing += WARP.forcedHeat / SHIP.thermal.ringC;
     this.ship.components.ring.health = Math.max(0, this.ship.components.ring.health - WARP.forcedRingDamage);
     this.ship.components.ring.status = 'degradado';
     this.completeExit();

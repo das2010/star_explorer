@@ -326,7 +326,9 @@ export function drawStatus(scr: Screen, sim: Simulation) {
   row(L, 1, 'BATERÍA', `${fmt(s.battery / SHIP.battery.capacity * 100, 0)} %`, s.battery / SHIP.battery.capacity);
   if (SHIP.warp) row(L, 2, 'ACUMULADOR', `${fmt(s.accumulator / 1e9, 2)} GJ`, s.accumulator / SHIP.accumulator.capacity, s.accumulator >= WARP.formationEnergy ? COL.white : COL.amber, WARP.formationEnergy / SHIP.accumulator.capacity, COL.violet);
   else row(L, 2, 'TANQUES', `${s.tanks?.length ?? 0}/${SHIP.dropTank.slots} · ${fmt(s.supplies, 0)} d`, (s.tanks?.length ?? 0) / Math.max(1, SHIP.dropTank.slots));
-  row(L, 3, 'LH₂ · Δv', `${fmt(lh2Total(s) / 1e3, 1)} t · ${fmt(dv / 1e3, 2)} km/s`, lh2Total(s) / lh2Capacity());
+  // con pliegue y tanques desmontables (Albatros), la cuenta de tanques va en la fila del LH₂
+  if (SHIP.warp && SHIP.dropTank.slots) row(L, 3, `LH₂ · Δv · TANQ. ${s.tanks?.length ?? 0}/${SHIP.dropTank.slots}`, `${fmt(lh2Total(s) / 1e3, 0)} t · ${fmt(dv / 1e3, 1)} km/s`, lh2Total(s) / lh2Capacity());
+  else row(L, 3, 'LH₂ · Δv', `${fmt(lh2Total(s) / 1e3, 1)} t · ${fmt(dv / 1e3, 2)} km/s`, lh2Total(s) / lh2Capacity());
   row(C2, 0, 'PRIMARIO', `${fmt(s.tPrimary, 0)} K`, s.tPrimary / 760, s.tPrimary > 735 ? COL.red : s.tPrimary > 700 ? COL.amber : COL.white, 735 / 760, s.tPrimary > 735 ? COL.red : COL.amber);
   row(C2, 1, 'ANILLO', `${fmt(s.tRing, 0)} K`, s.tRing / WARP.ringFailT, s.tRing > WARP.ringFormMaxT ? COL.amber : COL.white, WARP.ringFormMaxT / WARP.ringFailT, s.tRing > WARP.ringFormMaxT ? COL.red : COL.amber);
   row(C2, 2, 'CABINA', `${fmt(s.tCabin, 1)} K`, (s.tCabin - 270) / 60, s.tCabin > 308 ? COL.red : COL.white, (308 - 270) / 60);

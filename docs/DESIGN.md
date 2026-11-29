@@ -108,7 +108,7 @@ Todas las reglas de esta sección son **postulados ficticios**. Los números son
 | R9 | **Aborto.** Invierte el campo y sale en la superficie isopotencial de partida, con dispersión nueva. Cuesta otra `E_form`: por eso se reserva energía. | — |
 | R10 | **Colapso forzado.** Si se agota el acumulador o el anillo supera 600 K, la burbuja colapsa sobre el extremo isopotencial más cercano del tramo con dispersión ×20, 1,6 GJ de calor y daño al anillo. Si la salida real cae dentro de una zona de marea (`τ > τ_max`), colapsa en la frontera de esa zona con las mismas consecuencias. | — |
 | R11 | **Ciclo entre tramos.** Formar requiere anillo < 420 K y acumulador recargado (≤ 450 kW de carga). | 10 GJ de capacidad |
-| R12 | **Masa.** `E_form` depende del volumen de la burbuja, no de la masa; la nivelación sí escala con la masa. | — |
+| R12 | **Masa.** `E_form` depende del volumen de la burbuja, no de la masa; la nivelación sí escala con la masa. | Albatros: burbuja ×12 → 48 GJ, 3 MW a 400 c |
 
 ### 5.1 Por qué no hay energía ni propulsante gratis
 
@@ -961,6 +961,20 @@ En este equipo el tiempo de GPU es ruidoso (la comparte el resto de la aplicaci�
   8. **Radiadores:** cada panel tiene su tono (el recubrimiento cerámico blanco envejece distinto).
   9. **Detalle fino:** cables, mangueras, poleas, resortes, trabas, pasamanos y pernos se dejan de dibujar a más de 120 m, donde ocupan menos de un píxel y parpadearían.
   10. **Ojos de buey:** seis en los camarotes, en los flancos bajos del habitáculo, con luz cálida adentro que de noche se nota más.
+* **Motor de pliegue de la Albatros** (R12, fiel a las reglas). La burbuja tiene que encerrar la nave con las alas de radiadores desplegadas: 94 m de punta a punta, ≈ 47,5 m de radio, contra ≈ 20,5 m de la Golondrina. Son 12 veces el volumen.
+  * **Energía y potencia:** 48 GJ para formarla, 3 MW de sostén a 400 c, y calores de salida y de colapso 12 veces mayores. La nivelación (R4) escala sola con la masa (≈ 900 t).
+    * `WARP` pasó a depender de la nave: `selectShip` escala lo que depende del volumen (`SHIP.warpVolume`).
+    * La capacidad térmica del anillo deja de ser los 9 MJ/K de la Golondrina, fijos en el código.
+  * **Acumulador:** 120 GJ, para dos formaciones (salto y aborto) más la nivelación. Carga con hasta 1 MW (≈ 36 h de vacío a lleno) y arranca al 82 %, como el de la Golondrina.
+  * **Velocidad:** el reactor da ≈ 840 kW al sostén sin tocar el acumulador (el 70 % de su máximo eléctrico; antes eran 420 kW fijos), así que la Albatros viaja a ≈ 200 c. El piloto IA prueba primero las velocidades que el reactor sostiene solo; 3,2 años luz son unos seis días.
+  * **Anillo:** 15,2 m de radio alrededor del cuadro del medio de la cuna, con 24 bobinas, sujeto al anillo exterior del cuadro y con diagonales a los de proa y popa. Tiene un sumidero de litio (≈ 130 K por formación y ≈ 90 K por salida, el doble que la Golondrina) y su junta brilla en la formación y el tránsito.
+  * **Masa y Δv:** el anillo pesa 15 t, por eso los desmontables pasaron de 40 a 46 t (4,8 × 34 m → 5,1 × 34 m; la cuna, a 10,5 m del eje).
+    * Con 30 t de anillo y los tanques de 40 t quedaban 15,2 km/s, menos de lo que hace falta para Neptuno y vuelta.
+    * Ahora: ≈ 900 t cargada y 16,8 km/s.
+  * **Partida:** desde cualquier lado. Desde Umbral hace la expedición de la Golondrina; desde el Sistema Solar, su viaje a Neptuno.
+  * **Verificado:**
+    * Salto con el piloto IA de Umbral a GJ 784, hasta la órbita de Cierzo: 200 c, 5,9 días de tránsito, anillo a 381 K como máximo y acumulador nunca debajo de 52,8 GJ.
+    * Las pruebas de la Albatros, con una nueva del pliegue, y la ida y vuelta completa a Neptuno con la masa y los tanques nuevos (`STAR_LONG=1`, 30 min).
 * **Realismo de la cabina: diez revisiones** (`render/cockpit/cabinLife.ts`, `details.ts`, `model.ts`). La cabina es la misma en las dos naves:
   1. **Rotulación según la nave:** la lista de acople y el parche de la misión dicen ALBATROS ECL-2 (con su albatros, la Tierra y Neptuno) o GOLONDRINA ECV-7. La cabina se arma antes de elegir la nave y se vuelve a rotular al empezar.
   2. **Lapicera atada:** flota en ingravidez sujeta por su cordón (masa puntual con la cuerda como restricción y la pared como tope). Con el empuje se va hacia popa y queda colgando, vibra con los motores y el aire de la ventilación la hace derivar despacio. El cordón cuelga flojo hacia la aceleración aparente.

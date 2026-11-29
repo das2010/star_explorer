@@ -8,7 +8,7 @@ import type { Deriv } from '../physics/integrators.ts';
 import { orbitSummary, propagate } from '../physics/kepler.ts';
 import { lambert } from '../physics/lambert.ts';
 import { WARP } from '../ship/config.ts';
-import { exitSigma, transitTime, holdPower, isoOnRay } from '../ship/warp.ts';
+import { exitSigma, transitTime, holdPower, holdBudget, isoOnRay } from '../ship/warp.ts';
 
 export interface ModelBody { id: string; name: string; mu: number; muSig: number; p: Vec3; v: Vec3; r: number; sigma: number; kind: string }
 
@@ -244,7 +244,7 @@ export function solveWarp(kb: KnowledgeBase, from: NavSystemInfo, shipR: Vec3, s
   const sigmaModel = Math.hypot(radialFromMass, cpS, kb.ship.sigR * (sameSys ? 1 : 0));
   const tT = transitTime(D, vEffC);
   const holdP = holdPower(vEffC);
-  const energy = WARP.formationEnergy + Math.max(0, holdP - 420_000) * tT + (reservePlanned ? WARP.formationEnergy : 0);
+  const energy = WARP.formationEnergy + Math.max(0, holdP - holdBudget()) * tT + (reservePlanned ? WARP.formationEnergy : 0);
   const heatEstimate = holdP * tT; // calor de sostén que debe rechazar el circuito primario
   void shipMassKg;
   return {

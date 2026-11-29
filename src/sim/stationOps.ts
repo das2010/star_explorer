@@ -32,7 +32,7 @@ export interface StationOps {
 export const DEPOT: Record<string, { lh2: number; n2h4: number; tanks?: number }> = {
   selene: { lh2: 120_000, n2h4: 2_400 },
   umbral: { lh2: 400_000, n2h4: 8_000 },
-  // depósitos de los puntos de Lagrange: tanques desmontables de 40 t llenos y LH₂ para el tanque central
+  // depósitos de los puntos de Lagrange: tanques desmontables llenos y LH₂ para el tanque central
   'dep-tierra': { lh2: 1_500_000, n2h4: 20_000, tanks: 30 },
   'dep-marte': { lh2: 800_000, n2h4: 10_000, tanks: 20 },
   'dep-jupiter': { lh2: 800_000, n2h4: 10_000, tanks: 20 },

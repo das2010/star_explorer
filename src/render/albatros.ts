@@ -26,7 +26,7 @@ import {
   GLASS_LAYER, type ShipExterior, type Station,
 } from './exterior.ts';
 import type { Simulation } from '../sim/simulation.ts';
-import { SHIP, SHIPS } from '../ship/config.ts';
+import { SHIP, SHIPS, WARP } from '../ship/config.ts';
 
 type V = THREE.Vector3;
 const V3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
@@ -37,13 +37,13 @@ const fromCockpit = (x: number, y: number, z: number) => V3(x, y, z).add(EYE);
 
 // geometría principal
 // Volúmenes (LH₂ a 20 K: 70,8 kg/m³, con 3 % de vacío): el central, r 4,75 × 34 m con domos elipsoidales ≈ 2.320 m³
-// → 160 t; cada desmontable, cápsula de r 2,4 × 34 m ≈ 586 m³ → 40 t
+// → 160 t; cada desmontable, cápsula de r 2,57 × 34 m ≈ 670 m³ → 46 t
 const CORE_R = 4.75, CORE_X0 = 17.95, CORE_X1 = -16.0;      // tanque central (el domo de proa queda 25 cm detrás del mamparo)
-const RING_R = 9.9, TANK_R = 2.4, TANK_X0 = 17.0, TANK_X1 = -15.0;   // tanques desmontables: centros a 9,9 m del eje
+const RING_R = 10.5, TANK_R = 2.57, TANK_X0 = 17.0, TANK_X1 = -15.0;   // tanques desmontables: centros a 9,9 m del eje
 // cuadros de la cuna: sobre el tramo cilíndrico de los desmontables (14,6 … −12,6), donde las bandas los abrazan
 const FRAMES = [14.0, 1.0, -12.0];
 const SKIRT_F = [15.8, 17.0], SKIRT_A = [-13.4, -14.6];      // faldones del tanque central (en la unión domo–cilindro)
-const OUT_R = 12.6, IN_R = CORE_R + 0.2;                     // anillos exterior e interior de cada cuadro
+const OUT_R = 13.4, IN_R = CORE_R + 0.2;                     // anillos exterior e interior de cada cuadro
 const COLL_R = 6.25;                                         // colector anular de LH₂ a popa
 const BOOM_X0 = -16.6, BOOM_X1 = -27.0, BOOM_H = 2.0;        // celosía de popa (media sección)
 const ENG_RING = 3.6, ENG_X = -28.9, THROAT_X = -30.8, BELL_L = 5.2, EXIT_R = 1.08;
@@ -330,7 +330,7 @@ export function buildAlbatrosExterior(): ShipExterior {
     // cada tanque viene de un depósito y tiene su edad: la tela beta amarillea con el ultravioleta, el brazo deja raspones
     const ORIG = ['DEP. TIERRA–LUNA', 'DEP. TIERRA–LUNA', 'DEP. SOL–MARTE', 'DEP. JÚPITER–CALISTO', 'DEP. SATURNO–TITÁN', 'DEP. NEPTUNO–TRITÓN'];
     const tr = rng(311);
-    const ids = Array.from({ length: 12 }, (_, i) => decalTexture([{ text: `T-${String(i + 1).padStart(2, '0')}`, size: 170, color: '#1f2a38', weight: 800 }, { text: `LH₂ · 40 t · ${ORIG[Math.floor(tr() * ORIG.length)]}`, size: 46, color: '#8a2a1a', weight: 700 }], 1024, 280));
+    const ids = Array.from({ length: 12 }, (_, i) => decalTexture([{ text: `T-${String(i + 1).padStart(2, '0')}`, size: 170, color: '#1f2a38', weight: 800 }, { text: `LH₂ · 46 t · ${ORIG[Math.floor(tr() * ORIG.length)]}`, size: 46, color: '#8a2a1a', weight: 700 }], 1024, 280));
     const tankMats = Array.from({ length: 12 }, () => { const m = M.tank.clone(), age = tr(); m.color.setRGB(0.95 - 0.03 * age, 0.94 - 0.06 * age, 0.92 - 0.14 * age); return m; });
     const scuffTex = (() => {
       const { c, x } = canvas(256, 256), r = rng(19);
@@ -376,6 +376,30 @@ export function buildAlbatrosExterior(): ShipExterior {
       lbl.position.set(4.0, 0, 0).addScaledVector(d, TANK_R + 0.02); lbl.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(V3(1, 0, 0), new THREE.Vector3().crossVectors(d, V3(1, 0, 0)), d));
       t.add(lbl);
       add(t); dropTanks.push(t);
+    }
+  }
+
+  // ══════════════ Anillo de pliegue ══════════════
+  // toroide de 15,2 m de radio y 0,8 m de tubo alrededor del cuadro del medio de la cuna, fuera de los tanques: 24
+  // bobinas en carcasas de titanio anodizado, sujeto por doce puntales radiales al anillo exterior del cuadro y por
+  // diagonales a los cuadros de proa y de popa. La junta entre carcasas brilla durante la formación y el tránsito.
+  const RING_X = FRAMES[1], RING_MR = 15.2, RING_TR = 0.8;
+  const ringCase = new THREE.MeshStandardMaterial({ color: 0x2c3038, roughness: 0.45, metalness: 0.8 });
+  const ringSeamMat = new THREE.MeshBasicMaterial({ color: 0x9a7dff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+  {
+    const tor = new THREE.Mesh(new THREE.TorusGeometry(RING_MR, RING_TR, 24, 160), ringCase); tor.rotation.y = Math.PI / 2; tor.position.x = RING_X; add(tor);
+    for (let k = 0; k < 24; k++) {
+      const a = (k / 24) * Math.PI * 2 + Math.PI / 24, d = radial(a);
+      const coil = new THREE.Mesh(new THREE.TorusGeometry(RING_TR + 0.08, 0.14, 10, 28), M.darkAlu);   // brida de cada bobina (abraza el tubo)
+      coil.position.set(RING_X, 0, 0).addScaledVector(d, RING_MR); coil.quaternion.setFromUnitVectors(V3(0, 0, 1), new THREE.Vector3().crossVectors(V3(1, 0, 0), d)); add(coil);
+    }
+    // junta luminosa en la cara de afuera del toroide
+    const seam = new THREE.Mesh(new THREE.TorusGeometry(RING_MR + RING_TR * 0.62, 0.07, 8, 200), ringSeamMat); seam.rotation.y = Math.PI / 2; seam.position.x = RING_X; g.add(seam);
+    for (let k = 0; k < 12; k++) {
+      const d = radial(spokeAng(k));
+      add(strut(V3(RING_X, 0, 0).addScaledVector(d, OUT_R), V3(RING_X, 0, 0).addScaledVector(d, RING_MR - RING_TR + 0.1), 0.12, M.alu));
+      const clamp = new THREE.Mesh(new RoundedBoxGeometry(0.6, 0.5, 0.5, 2, 0.06), M.darkAlu); clamp.position.set(RING_X, 0, 0).addScaledVector(d, RING_MR - RING_TR - 0.1); add(clamp);
+      if (k % 2 === 0) for (const xf of [FRAMES[0], FRAMES[2]]) add(strut(V3(RING_X, 0, 0).addScaledVector(d, RING_MR - RING_TR), V3(xf, 0, 0).addScaledVector(d, OUT_R), 0.07, M.graphite));
     }
   }
 
@@ -753,7 +777,7 @@ export function buildAlbatrosExterior(): ShipExterior {
   let nozzleHeat = 0, radDeploy = 0, camPos = new THREE.Vector3();
   const ENV_K = new Map<THREE.Material, number>([
     [M.alu, 1.0], [M.darkAlu, 0.9], [M.shield, 1.0], [M.core, 0.8], [M.gold, 1.1], [M.nozzle, 0.6], [M.nozzleIn, 0.7], [M.coreFace, 0.15], [M.glass, 1.6],
-    [M.hull, 0.35], [M.beta, 0.12], [M.rad, 0.45], [M.graphite, 0.35], [M.black, 0.25], [M.stripe, 0.3], [M.tank, 0.25],
+    [ringCase, 1.0], [M.hull, 0.35], [M.beta, 0.12], [M.rad, 0.45], [M.graphite, 0.35], [M.black, 0.25], [M.stripe, 0.3], [M.tank, 0.25],
   ]);
   const fRcs = new THREE.Vector3(), tRcs = new THREE.Vector3(), camWorld = new THREE.Vector3(), tmpV = new THREE.Vector3();
   return {
@@ -791,6 +815,11 @@ export function buildAlbatrosExterior(): ShipExterior {
     },
     update(sim: Simulation, dt: number, now: number) {
       const s = sim.ship, act = sim.lastAct;
+      // anillo de pliegue: la junta brilla con la energía de formación y queda latiendo en el tránsito
+      { const ph = sim.warp.phase, form = ph === 'forming' ? Math.min(1, sim.warp.formEnergyPaid / WARP.formationEnergy) : 0;
+        const k = ph === 'transit' ? 0.85 + 0.15 * Math.sin(now * 2.1) : form * (0.75 + 0.25 * Math.sin(now * 9 * (0.4 + form)));
+        ringSeamMat.opacity += (k - ringSeamMat.opacity) * Math.min(1, dt * 4);
+        ringCase.emissive.setRGB(0.012 * ringSeamMat.opacity, 0.008 * ringSeamMat.opacity, 0.03 * ringSeamMat.opacity); }
       // tanques desmontables: se ven los acoplados (los vacíos ya se soltaron)
       const nT = s.tanks?.length ?? 0;
       dropTanks.forEach((t, i) => { t.visible = i < nT; });
