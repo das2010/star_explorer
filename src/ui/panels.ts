@@ -1,4 +1,5 @@
 // Paneles de la cabina. Leen el MODELO (kb), la telemetría propia y el estado de la misión. Nunca la verdad.
+import { releaseBlocker, releaseText, startTankRelease, emptyCount, pairIdx, RELEASE_DURATION, TANK_RESIDUAL } from '../sim/tankRelease.ts';
 import type { Simulation } from '../sim/simulation.ts';
 import { fmtKm } from '../sim/simulation.ts';
 import type { Vec3 } from '../core/vec3.ts';
@@ -919,12 +920,23 @@ export class Panels {
       <p class="note">Radiadores de canto a la estrella absorben menos. En eclipse rechazan más.</p>
       <h3>Propulsante</h3>
       <div class="kv"><span class="k">LH₂</span><span>${SHIP.dropTank.slots ? `${fmtMass(lh2Total(s))} (central ${fmtMass(s.lh2)})` : fmtMass(s.lh2)} · fuga térmica ${fmtPower(t.tankHeat)}</span>
-      ${SHIP.dropTank.slots ? `<span class="k">Tanques desmontables</span><span>${s.tanks?.length ?? 0} de ${SHIP.dropTank.slots} acoplados${s.tanks?.length ? ` · ${s.tanks.map(x => fmt(x / 1e3, 0)).join(' · ')} t` : ''}</span>` : ''}
+      ${SHIP.dropTank.slots ? `<span class="k">Tanques desmontables</span><span>${s.tanks?.length ?? 0} de ${SHIP.dropTank.slots} acoplados${s.tanks?.length ? ` · ${s.tanks.map(x => fmt(x / 1e3, 0)).join(' · ')} t` : ''}${emptyCount(s) ? ` · <span class="warnc">${emptyCount(s)} vacíos acoplados (masa muerta)</span>` : ''}</span>` : ''}
       <span class="k">Δv a bordo</span><span>${fmt(fsDv(fuelState(s)) / 1e3, 2)} km/s (por etapas, con ${fmt(SHIP.reserveFrac * 100, 0)} % del central de reserva)</span>
       <span class="k">Tanque al Sol</span><span class="${t.tankExposure < 0.35 ? 'ok' : ''}">${fmt(t.tankExposure * 100, 0)} %${s.systemId !== 'transito' && t.irradiance > 0 ? ` · hierve ${fmt(tankBoilRate(s, t.irradiance, t.illuminated, s.cryo, t.tankExposure) * 86400, 0)} kg/día${t.tankExposure > 0.35 ? ` (con sombra: ${fmt(tankBoilRate(s, t.irradiance, t.illuminated, s.cryo, SHADE_EXPOSURE) * 86400, 0)})` : ''}` : ''}</span>
       <span class="k">Ebullición acumulada</span><span>${fmtMass(s.boiloff)}</span>
       <span class="k">Hidracina</span><span>${fmt(s.n2h4, 1)} kg</span>
       <span class="k">Masa total</span><span>${fmtMass(shipMass(s))}${s.cargo ? ` (carga ${fmtMass(s.cargo)})` : ''}</span></div>
+      ${SHIP.dropTank.slots ? (() => {
+        const sim = this.sim, r = s.tankRelease, armed = sim.tankArmUntilMs > performance.now(), why = releaseBlocker(sim);
+        const st = r ? `soltando ${r.desc} (≈ ${Math.max(0, Math.ceil(RELEASE_DURATION - (sim.t - r.t0)))} s)` : why ? `no disponible: ${why}` : `${armed ? 'ARMADA: ' : ''}se soltaría ${releaseText(sim)}`;
+        const pairBtns = Array.from({ length: SHIP.dropTank.slots / 2 }, (_, j) => {
+          const ix = pairIdx(s, j), lh = ix.reduce((a, i) => a + (s.tanks ?? [])[i], 0);
+          const tag = !ix.length ? '—' : ix.every(i => (s.tanks ?? [])[i] <= TANK_RESIDUAL) ? 'vacío' : `${fmt(lh / 1e3, 0)} t`;
+          return `<button data-act="tanksel" data-v="${j}" class="${sim.tankSel === j ? 'on' : ''}" ${ix.length ? '' : 'disabled'}>Par ${j + 1} · ${tag}</button>`;
+        }).join('');
+        return `<div class="row">${pairBtns}</div><div class="row"><button data-act="armrelease" class="${armed ? 'on' : ''}" ${why && !armed ? 'disabled' : ''}>Armar liberación</button><button data-act="releasetanks" ${armed && !why ? '' : 'disabled'}>Soltar par</button></div>
+      <p class="note">Tanques: ${st}. Elegí un par para soltarlo aunque tenga LH₂; sin elegir se sueltan los pares vacíos. Los mismos mandos están en el panel del techo (sección TANQUES DESMONTABLES).</p>`;
+      })() : ''}
       <div class="row"><button data-act="cryo" class="${s.cryo ? 'on' : ''}">Criocooler ${s.cryo ? 'encendido (22 kW)' : 'apagado'}</button><button data-act="shade" class="${this.sim.ap.point === 'sombra' ? 'on' : ''}" ${s.docked ? 'disabled' : ''}>Sombra: popa al Sol (U)</button></div>
       <h3>Tripulación</h3>
       <div class="row"><button data-act="shelter" class="${s.shelter ? 'on' : ''}">${s.shelter ? 'En el refugio (×0,25)' : 'Ir al refugio de tormentas'}</button></div>
@@ -1291,6 +1303,27 @@ export class Panels {
       case 'repair': s.droneRepair(v); break;
       case 'raddeploy': s.ship.radDeployed = !s.ship.radDeployed; s.say('info', s.ship.radDeployed ? 'Alas de radiadores desplegadas (110 m²).' : 'Radiadores plegados.'); break;
       case 'cryo': s.ship.cryo = !s.ship.cryo; break;
+      case 'armrelease': {
+        if (s.tankArmUntilMs > performance.now()) { s.tankArmUntilMs = 0; s.say('info', 'Liberación de tanques desarmada.'); break; }
+        const why = releaseBlocker(s);
+        if (why) { s.say('aviso', `No se puede armar la liberación de tanques: ${why}.`); break; }
+        s.tankArmUntilMs = performance.now() + 20_000;
+        s.say('info', `Liberación ARMADA (20 s) de ${releaseText(s)}: levantá la tapa y pulsá SOLTAR PAR.`); break;
+      }
+      case 'tanksel': {
+        const j = +v;
+        s.tankSel = s.tankSel === j ? null : j;
+        if (s.tankArmUntilMs > performance.now()) s.tankArmUntilMs = 0;   // cambiar la elección desarma
+        if (s.tankSel !== null) { const lh = pairIdx(s.ship, j).reduce((a, i) => a + (s.ship.tanks ?? [])[i], 0); if (lh > 2 * TANK_RESIDUAL) s.say('aviso', `Par ${j + 1} elegido: tiene ${fmt(lh / 1e3, 1)} t de LH₂, que se perderían si lo soltás.`); }
+        break;
+      }
+      case 'releasetanks': {
+        if (!(s.tankArmUntilMs > performance.now())) { s.say('aviso', 'Para soltar tanques, primero ARMAR (panel del techo o SISTEMAS).'); break; }
+        s.tankArmUntilMs = 0;
+        const why = startTankRelease(s);
+        if (why) s.say('aviso', `No se pueden soltar los tanques: ${why}.`);
+        break;
+      }
       case 'depotswap': if (s.ship.docked) startDepotSwap(s, s.ship.docked, !stationOps(s, s.ship.docked).swap); break;
       case 'depotfeed': if (s.ship.docked) { const on = !stationOps(s, s.ship.docked).feedLH2; setStationOp(s, s.ship.docked, 'feedLH2', on); } break;
       case 'shelter': s.ship.shelter = !s.ship.shelter; break;

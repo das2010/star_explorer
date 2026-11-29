@@ -63,6 +63,8 @@ export interface CockpitModel {
   cabinFx: { domeMat: THREE.MeshStandardMaterial; floorGlow: THREE.MeshBasicMaterial; relabel: (model: string) => void };
   /** Objetos que responden al estado de la nave (lapicera, bolsa, cinta, dosímetro, instrumentos de respaldo). */
   life: CabinLife;
+  /** Sección de los tanques desmontables en el panel del techo (Albatros): grupo, lámparas por par y rotulación. */
+  tankPanel: { group: THREE.Group; lamps: THREE.MeshBasicMaterial[]; frames: THREE.Mesh[]; setModel(model: string): void };
   /** Películas antirreflejo de pantallas y paneles (brillo según el sol que las alcanza). */
   films: SunFilm[];
 }
@@ -82,6 +84,8 @@ export function buildCockpit(): CockpitModel {
   const lamps = new Map<string, Lamp>();
   const anchors = new Map<string, ConsoleAnchor>();
   const pickables: THREE.Object3D[] = [];
+  const tankGroup = new THREE.Group(), tankLamps: THREE.MeshBasicMaterial[] = [], tankFrames: THREE.Mesh[] = [];
+  let overheadTex: THREE.CanvasTexture | null = null;
   const bolts: { p: V; n: V }[] = [];
   /** Piezas que no aparecen en los reflejos de los vidrios. */
   const noReflect: THREE.Object3D[] = [];
@@ -428,6 +432,31 @@ export function buildCockpit(): CockpitModel {
     g.add(ov);
     slab(V3(-0.38, 0, 0.659), V3(0, -1, 0), V3(-1, 0, 0), V3(0, 0, -1), 0.66, 0.54, 0.02, M.bezel, 0.006);
     for (const [su, sv] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) bolts.push({ p: V3(-0.38 - sv * 0.255, -su * 0.315, 0.6538), n: V3(0, 0, -1) });
+    overheadTex = panelTex;
+    // sección de los tanques desmontables (Albatros): una lámpara por par, ARMAR y SOLTAR PAR bajo tapa (dos pasos, como
+    // toda separación real). Las piezas se arman con los mismos pulsadores del tablero y se pasan a un grupo propio
+    const ovR = V3(0, -1, 0), ovU = V3(-1, 0, 0), ovN = V3(0, 0, -1);
+    const ovAt = (px: number, py: number) => V3(-0.38 - (0.5 - py / 826) * 0.5, -(px / 1024 - 0.5) * 0.62, 0.655);
+    const first = g.children.length;
+    button('tk_arm', 'armrelease', '', 'ARMAR', ovAt(640, OV_BTN_Y), ovR, ovU, ovN, 0.04, 0.026, 0xffb347);
+    guarded('tk_rel', 'releasetanks', '', 'SOLTAR PAR', ovAt(840, OV_BTN_Y), ovR, ovU, ovN, 0xff6a3a);
+    for (let j = 0; j < 6; j++) {
+      const c = ovAt(OV_LAMP_X0 + j * OV_LAMP_DX, OV_LAMP_Y);
+      const bodyMat = new THREE.MeshStandardMaterial({ color: 0x0b0c0e, roughness: 0.2, metalness: 0.2 });
+      const body = new THREE.Mesh(new RoundedBoxGeometry(0.024, 0.017, 0.005, 2, 0.0015), bodyMat);
+      orient(body, ovR, ovU, ovN, c.clone().addScaledVector(ovN, 0.0025)); g.add(body);
+      // la lámpara es un pulsador: elige el par para soltarlo aunque tenga LH₂
+      body.userData.control = `tk_p${j}`; pickables.push(body);
+      controls.push({ id: `tk_p${j}`, act: 'tanksel', v: String(j), label: `PAR ${j + 1}`, mesh: body, cap: body, capMat: bodyMat, kind: 'button', lit: false, color: new THREE.Color(0xffffff), pos: c.clone() });
+      const frame = new THREE.Mesh(new THREE.RingGeometry(0.0145, 0.0165, 4, 1, Math.PI / 4), new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }));
+      frame.scale.set(1, 0.72, 1); orient(frame, ovR, ovU, ovN, c.clone().addScaledVector(ovN, 0.0053)); frame.visible = false; g.add(frame); tankFrames.push(frame);
+      const mat = new THREE.MeshBasicMaterial({ color: 0x101010, toneMapped: false });
+      const face = new THREE.Mesh(new THREE.PlaneGeometry(0.018, 0.011), mat); orient(face, ovR, ovU, ovN, c.clone().addScaledVector(ovN, 0.0052)); g.add(face);
+      tankLamps.push(mat);
+    }
+    for (const o of g.children.slice(first)) tankGroup.add(o);
+    tankGroup.visible = false;
+    g.add(tankGroup);
     // asideros sobre los umbrales laterales (aluminio con agarre de goma)
     for (const sd of [1, -1]) {
       const hh = new THREE.Group();
@@ -753,6 +782,14 @@ export function buildCockpit(): CockpitModel {
 
   // ════════════════════════════ DETALLES DE USO ════════════════════════════
   const cabinFx = addCabinDetails({ add, label, orient, M });
+  // rotulación del panel del techo según la nave (la cabina se arma antes de elegirla)
+  const tankPanel = {
+    group: tankGroup, lamps: tankLamps, frames: tankFrames,
+    setModel(model: string) {
+      tankGroup.visible = model === 'albatros';
+      drawOverhead((overheadTex!.image as HTMLCanvasElement).getContext('2d')!, model); overheadTex!.needsUpdate = true;
+    },
+  };
   const life = addCabinLife({ add, label, orient, M });
 
   // ════════════════════════════ ILUMINACIÓN INTERIOR ════════════════════════════
@@ -845,7 +882,7 @@ export function buildCockpit(): CockpitModel {
   // rendimiento: las piezas de menos de 3 cm (bulones, remaches, tornillos) no se ven en el reflejo del vidrio
   g.updateMatrixWorld(true);
   g.traverse(o => { const mm = o as THREE.Mesh; if (!mm.isMesh || mirrors.includes(mm as unknown as Reflector)) return; mm.geometry.computeBoundingSphere(); const sc = mm.getWorldScale(new THREE.Vector3()); if (mm.geometry.boundingSphere!.radius * Math.max(sc.x, sc.y, sc.z) < 0.03) noReflect.push(mm); });
-  const model = { group: g, screens, controls, lamps, anchors, deployed, sciArm, interiorLights: { flood, warn, warp, screenGlow }, throttleLever, stick, visor, throttleLeds, thumbMat, mats: M, pickables, glassFx: { dust: dustMat, smudge: smudgeMat, frost: frostMat, mirrors, mirrorFront, screenGhosts }, films, cabinFx, life };
+  const model = { group: g, screens, controls, lamps, anchors, deployed, sciArm, interiorLights: { flood, warn, warp, screenGlow }, throttleLever, stick, visor, throttleLeds, thumbMat, mats: M, pickables, glassFx: { dust: dustMat, smudge: smudgeMat, frost: frostMat, mirrors, mirrorFront, screenGhosts }, films, cabinFx, life, tankPanel };
   // rendimiento: lo que no se anima ni recibe clics se fusiona por material (todo lo referenciado por el modelo queda aparte)
   const keep = new Set<THREE.Object3D>();
   const visit = (v: unknown, depth: number): void => {
@@ -938,10 +975,17 @@ function glassEdgeTexture(): THREE.CanvasTexture {
 }
 
 /** Panel superior de disyuntores: secciones por sistema, filas de interruptores y leyendas retroiluminadas. */
-function overheadPanelTexture(): THREE.CanvasTexture {
+function overheadPanelTexture(model = 'golondrina'): THREE.CanvasTexture {
   const W = 1024, H = 826;
   const c = document.createElement('canvas'); c.width = W; c.height = H;
-  const x = c.getContext('2d')!;
+  drawOverhead(c.getContext('2d')!, model);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return t;
+}
+/** Panel del techo: seis secciones de disyuntores; en la Albatros, la de propulsión es la de los tanques desmontables
+ *  (sus lámparas y pulsadores son piezas aparte, encima de la textura). */
+function drawOverhead(x: CanvasRenderingContext2D, model: string) {
+  const W = 1024, H = 826;
   x.fillStyle = '#141619'; x.fillRect(0, 0, W, H);
   const sections: [string, number][] = [['ENERGÍA', 10], ['SOPORTE VITAL', 8], ['AVIÓNICA', 9], ['PROPULSIÓN', 8], ['PLIEGUE', 6], ['INSTRUMENTOS', 10]];
   let seed = 11;
@@ -950,6 +994,19 @@ function overheadPanelTexture(): THREE.CanvasTexture {
     const col = si % 2, row = Math.floor(si / 2);
     const x0 = 40 + col * 492, y0 = 40 + row * 262;
     x.strokeStyle = 'rgba(200,210,220,0.35)'; x.lineWidth = 2; x.strokeRect(x0, y0, 452, 230);
+    if (model === 'albatros' && name === 'PROPULSIÓN') {
+      // franja de advertencia arriba, rótulos de las lámparas de cada par y la nota de uso
+      for (let k = 0; k < 18; k++) { x.fillStyle = k % 2 ? '#1a1a1a' : '#c9a21c'; x.beginPath(); x.moveTo(x0 + k * 25, y0); x.lineTo(x0 + k * 25 + 12, y0); x.lineTo(x0 + k * 25 + 4, y0 + 8); x.lineTo(x0 + k * 25 - 8, y0 + 8); x.fill(); }
+      x.fillStyle = '#d8dde2'; x.font = '600 23px "Segoe UI", system-ui, sans-serif'; x.textBaseline = 'top';
+      x.fillText('TANQUES DESMONTABLES', x0 + 14, y0 + 16);
+      x.fillStyle = 'rgba(200,210,220,0.75)'; x.font = '600 15px "Segoe UI", system-ui, sans-serif'; x.textAlign = 'center';
+      for (let j = 0; j < 6; j++) x.fillText(`PAR ${j + 1}`, OV_LAMP_X0 + j * OV_LAMP_DX, OV_LAMP_Y + 22);
+      x.font = '500 13px "Segoe UI", system-ui, sans-serif'; x.fillStyle = 'rgba(200,210,220,0.6)';
+      x.fillText('VERDE CON LH₂ · ÁMBAR VACÍO · PULSAR PARA ELEGIR', x0 + 226, OV_LAMP_Y + 44);
+      x.fillText('SIN ELEGIR: LOS PARES VACÍOS · 1 ARMAR · 2 SOLTAR', x0 + 226, 515);
+      x.textAlign = 'left';
+      return;
+    }
     x.fillStyle = '#d8dde2'; x.font = '600 26px "Segoe UI", system-ui, sans-serif'; x.textBaseline = 'top';
     x.fillText(name, x0 + 14, y0 + 12);
     for (let i = 0; i < n; i++) {
@@ -962,6 +1019,6 @@ function overheadPanelTexture(): THREE.CanvasTexture {
       x.fillText(`${name.slice(0, 3)}-${i + 1}`, bx + 4, by + 48);
     }
   });
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
-  return t;
 }
+/** Posiciones (en píxeles de la textura del panel del techo) de las piezas de la sección de tanques. */
+const OV_LAMP_X0 = 570, OV_LAMP_DX = 72, OV_LAMP_Y = 372, OV_BTN_Y = 462;

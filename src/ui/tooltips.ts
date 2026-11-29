@@ -35,6 +35,9 @@ export function tipFor(id: string, act: string, v: string): TipInfo | null {
     case 'sw_lidar': return { title: 'Lidar', body: 'Telemetría láser de corto alcance: distancia y velocidad relativas para la aproximación.' };
     case 'sw_radar': return { title: 'Radar', body: 'Distancia y velocidad radial a un cuerpo; consume 25 kW.' };
     case 'btn_fix': return { title: 'Fijar posición', body: 'Combina rastreador estelar, balizas y radar para corregir la posición estimada.' };
+    case 'tk_p0': case 'tk_p1': case 'tk_p2': case 'tk_p3': case 'tk_p4': case 'tk_p5': return { title: `Par ${+id.slice(4) + 1} de tanques`, body: 'Lámpara y pulsador: verde con LH₂, ámbar vacío, titila mientras se suelta, apagada si no hay tanques en esos puestos. Pulsarla elige el par para soltarlo aunque esté cargado (su LH₂ se pierde); pulsarla otra vez, deja de elegirlo.' };
+    case 'tk_arm': return { title: 'Armar la liberación de tanques', body: 'Primer paso para soltar los tanques desmontables vacíos (de a pares opuestos). Queda armado 20 s; después se levanta la tapa de SOLTAR PAR. Con el motor encendido, acoplada o con un solo vacío no se puede.' };
+    case 'tk_rel': return { title: 'Soltar par', body: 'Suelta el par elegido en las lámparas (aunque tenga LH₂) o, sin elegir, los pares vacíos: cierra válvulas y purga, desconecta los acoples de LH₂, abre los cierres de las bandas y los resortes los alejan a 0,4 m/s (≈ 45 s). Bajo tapa: hay que armar antes.' };
     case 'g_undock': return { title: 'Desacople', body: 'Suelta los anclajes del puerto de Umbral (protegido por tapa).' };
     case 'g_form': return { title: 'Formar el campo', body: 'Inicia los 90 s de formación del pliegue con el plan cargado. Requiere nave quieta, motor apagado y fuera de la zona de marea.' };
     case 'g_abort': return { title: 'Abortar tránsito', body: 'Invierte el campo hacia la superficie de partida (consume 4 GJ).' };

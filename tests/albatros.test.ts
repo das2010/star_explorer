@@ -11,7 +11,10 @@ import { dvAvailable } from '../src/sim/orbiter.ts';
 import { startDepotSwap, setStationOp, stationOps } from '../src/sim/stationOps.ts';
 import { shipMass, lh2Total, fuelState, fsBurn, fsDv, fsLH2, inertia } from '../src/ship/ship.ts';
 import { SHIP, WARP } from '../src/ship/config.ts';
+import { qLookAt } from '../src/core/quat.ts';
 import { vEffPowered, formationBlockers } from '../src/ship/warp.ts';
+import { startTankRelease, emptyCount, releasable, pairIdx } from '../src/sim/tankRelease.ts';
+import { depotSwapStep } from '../src/sim/stationOps.ts';
 import { STATIONS } from '../src/universe/stations.ts';
 import { add, sub, len, scale, norm, cross, v3 } from '../src/core/vec3.ts';
 import type { Catalog } from '../src/universe/universe.ts';
@@ -50,18 +53,79 @@ test('Albatros: la inercia sale de la geometría; los desmontables, a 10,5 m del
   assert.ok(none.x < 8e6 && two.x > none.x + 8e6, `rolido sin tanques ${none.x.toExponential(2)}, con dos ${two.x.toExponential(2)}`);
 });
 
-test('Albatros: un encendido vacía los tanques desmontables de afuera para adentro y los suelta', () => {
+test('Albatros: un encendido vacía los tanques de afuera para adentro; quedan acoplados hasta soltarlos a mano, de a pares', () => {
   const sim = new Simulation(catalog, 41, 'selene', 'albatros');
+  sim.settings.aiReleaseTanks = false;
   sim.startInOrbit('sol-d');
   const e = sim.u.sys('sol').stateOf('sol-d', sim.t);
   sim.ap.burn = { active: true, dvRemaining: scale(norm(sub(sim.ship.v, e.v)), 2500), tStart: sim.t + 300, label: 'prueba' };
-  const t0 = sim.t;
-  while (sim.t - t0 < 3600) { sim.warpIdx = 3; sim.advance(0.1); }
-  const dropped = sim.log.filter(l => /Tanque desmontable vacío soltado/.test(l.text)).length;
-  assert.ok(dropped >= 2, `${dropped} soltados`);
-  assert.equal(sim.ship.tanks?.length, 12 - dropped);
+  let t0 = sim.t;
+  // con el motor encendido no se puede soltar ni armar
+  while (sim.t - t0 < 3600) { sim.warpIdx = 3; sim.advance(0.1); if (sim.lastAct?.thrustMain) assert.ok(startTankRelease(sim), 'con el motor encendido no se suelta'); }
+  const empty = emptyCount(sim.ship);
+  assert.ok(empty >= 2, `${empty} vacíos`);
+  assert.equal(sim.ship.tanks?.length, 12, 'no se sueltan solos');
   assert.equal(sim.ship.lh2, SHIP.lh2Max, 'el tanque central, intacto');
   assert.equal(SHIP.warp, true, 'con motor de pliegue');
+  // a mano: la secuencia dura ≈ 45 s y suelta los pares completos (un vacío suelto espera a su par)
+  const n = releasable(sim), m0 = shipMass(sim.ship);
+  assert.equal(startTankRelease(sim), null);
+  assert.ok(sim.ship.tankRelease, 'secuencia en curso');
+  assert.match(sim.skipBlocker(sim.t + 86400) ?? '', /soltando tanques/);
+  t0 = sim.t;
+  while (sim.t - t0 < 60) { sim.warpIdx = 0; sim.advance(0.5); }
+  assert.equal(sim.ship.tankRelease, null);
+  assert.equal(sim.ship.tanks?.length, 12 - n);
+  assert.ok(n % 2 === 0 && n >= 2, `${n} soltados`);
+  assert.ok(Math.abs(m0 - shipMass(sim.ship) - n * SHIP.dropTank.dry) < 1, 'se va la estructura de los vacíos');
+  for (const txt of [/cierro sus válvulas/, /Acoples de las líneas/, /Cierres de las bandas/, /Separación: los resortes/]) assert.ok(sim.log.some(l => txt.test(l.text)), String(txt));
+  assert.equal(sim.ship.jettisoned?.length, n, 'se dibujan alejándose');
+  // los soltados son cuerpos libres: si la nave enciende, acelera y ellos quedan atrás (≈ ½·a·t², contra el empuje)
+  const e2 = sim.u.sys('sol').stateOf('sol-d', sim.t), dir = norm(sub(sim.ship.v, e2.v));
+  sim.ship.q = qLookAt(dir, v3(0, 0, 1)); sim.ship.w = v3();   // ya apuntada: enciende enseguida
+  sim.ap.burn = { active: true, dvRemaining: scale(dir, 60), tStart: sim.t + 1, label: 'prueba 2' };
+  t0 = sim.t;
+  while (sim.t - t0 < 300 && sim.ap.burn?.active) { sim.warpIdx = 0; sim.advance(0.5); }
+  const j = sim.ship.jettisoned![0], back = -(j.dp.x * dir.x + j.dp.y * dir.y + j.dp.z * dir.z);
+  assert.ok(back > 5, `quedaron ${back.toFixed(1)} m atrás`);
+  assert.ok(sim.ship.jettisoned!.length === n || sim.t - j.t >= 900, 'siguen a la vista');
+});
+
+test('Albatros: el piloto IA suelta los pares vacíos lejos de los encendidos (si los ajustes lo permiten)', () => {
+  const sim = new Simulation(catalog, 41, 'selene', 'albatros');
+  sim.startInOrbit('sol-d');
+  sim.ship.tanks = [46000, 46000, 30000, 0, 0, 0];
+  sim.ai.active = true; sim.settings.aiReleaseTanks = false;
+  sim.advance(0.1);
+  assert.equal(sim.ship.tankRelease ?? null, null, 'sin permiso no suelta');
+  sim.settings.aiReleaseTanks = true;
+  sim.advance(0.1);
+  assert.equal(sim.ship.tankRelease?.slots.length, 2, 'suelta el par completo; el tercer vacío espera a su par');
+  assert.deepEqual(sim.ship.tankRelease?.slots, [4, 5]);
+  sim.ai.active = false;
+});
+
+test('Albatros: el piloto puede soltar un par con LH₂ (se pierde); los demás tanques no cambian de puesto y el depósito llena los huecos', () => {
+  const sim = new Simulation(catalog, 41, 'selene', 'albatros');
+  sim.settings.aiReleaseTanks = false;
+  sim.startInOrbit('sol-d');
+  const lh0 = lh2Total(sim.ship);
+  sim.tankSel = 2;                                       // par 3: puestos 4 y 5, llenos
+  assert.match(startTankRelease(sim) ?? 'ok', /ok/);
+  assert.equal(sim.ship.tankRelease?.lh2, 2 * SHIP.dropTank.lh2);
+  assert.ok(sim.log.some(l => /el par 3 \(2 tanques con 92,0 t de LH₂, que se pierden\)/.test(l.text)), sim.log.slice(-2).map(l => l.text).join(' | '));
+  const t0 = sim.t;
+  while (sim.t - t0 < 60) { sim.warpIdx = 0; sim.advance(0.5); }
+  assert.equal(sim.ship.tanks?.length, 10);
+  assert.deepEqual(sim.ship.tankSlots, [0, 1, 2, 3, 6, 7, 8, 9, 10, 11], 'los demás siguen en su puesto');
+  assert.ok(Math.abs(lh0 - lh2Total(sim.ship) - 2 * SHIP.dropTank.lh2) < 1, 'el LH₂ del par se fue con él');
+  assert.equal(pairIdx(sim.ship, 2).length, 0);
+  // en un depósito, el brazo acopla los nuevos en los puestos libres (y completa el par)
+  const d = new Simulation(catalog, 41, 'dep-tierra', 'albatros');
+  d.ship.tanks = [46000, 46000, 46000, 46000]; d.ship.tankSlots = [0, 1, 6, 7];
+  depotSwapStep(d, 'dep-tierra'); depotSwapStep(d, 'dep-tierra');
+  assert.equal(d.ship.tanks?.length, 6);
+  assert.deepEqual([...(d.ship.tankSlots ?? [])].sort((a, b) => a - b), [0, 1, 2, 3, 6, 7]);
 });
 
 test('Albatros con pliegue: burbuja 12 veces la de la Golondrina (R12) y ≈ 200 c sin vaciar el acumulador', () => {

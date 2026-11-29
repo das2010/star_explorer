@@ -30,6 +30,13 @@ export interface ShipState {
   model?: ShipModel;
   /** LH₂ de cada tanque desmontable acoplado (kg). El motor los vacía primero y se sueltan al vaciarse. */
   tanks?: number[];
+  /** Puesto físico en la cuna (0…11) de cada tanque de `tanks` (los pares opuestos son 2j y 2j+1). */
+  tankSlots?: number[];
+  /** Liberación de tanques en curso (sim/tankRelease.ts): puestos que se sueltan, hora, paso, descripción y LH₂ que se va. */
+  tankRelease?: { slots: number[]; t0: number; step: number; desc: string; lh2: number } | null;
+  /** Tanques soltados hace poco, como cuerpos libres: puesto en la cuna, hora y orientación de la nave al soltarlos, y lo
+   *  que se apartaron del movimiento de la nave por el empuje de ella (desplazamiento y velocidad, marco inercial). */
+  jettisoned?: { slot: number; t: number; q0: Quat; dp: Vec3; dv: Vec3 }[];
   /** Días que la tripulación lleva sin suministros (con más de 60, no sobrevive). */
   hunger?: number;
   systemId: string;            // sistema actual o 'transito'
@@ -104,7 +111,7 @@ export function newShip(systemId: string, r: Vec3, v: Vec3, mt: number): ShipSta
   const components: Record<string, Component> = {};
   for (const [id, name] of COMPONENTS) components[id] = { id, name, health: 1, status: 'ok', note: '' };
   return {
-    model: SHIP.id, tanks: Array.from({ length: SHIP.dropTank.slots }, () => SHIP.dropTank.lh2), hunger: 0,
+    model: SHIP.id, tanks: Array.from({ length: SHIP.dropTank.slots }, () => SHIP.dropTank.lh2), tankSlots: Array.from({ length: SHIP.dropTank.slots }, (_, i) => i), hunger: 0,
     systemId, r, v, q: qIdentity(), w: v3(), hw: v3(),
     lh2: SHIP.lh2Max, n2h4: SHIP.hydrazineMax,
     battery: SHIP.battery.capacity * 0.95, accumulator: 0.82 * SHIP.accumulator.capacity,
@@ -135,20 +142,20 @@ export const lh2Total = (s: { lh2: number; tanks?: number[] }) => s.lh2 + (s.tan
 export const lh2Capacity = () => SHIP.lh2Max + SHIP.dropTank.slots * SHIP.dropTank.lh2;
 
 /**
- * Saca LH₂: primero del último tanque desmontable acoplado (los de afuera), después del tanque central. Devuelve
- * cuántos tanques quedaron vacíos (se sueltan enseguida: llevarlos vacíos es masa muerta).
+ * Saca LH₂: primero del último tanque desmontable que tiene (los de afuera), después del tanque central. Los vacíos
+ * quedan acoplados hasta que se los suelta (sim/tankRelease.ts). Devuelve cuántos se vaciaron ahora.
  */
 export function drawLH2(s: ShipState, kg: number): number {
-  let left = kg, dropped = 0;
+  let left = kg, emptied = 0;
   const T = s.tanks ?? [];
-  while (left > 0 && T.length) {
-    const i = T.length - 1, q = Math.min(T[i], left);
+  for (let i = T.length - 1; i >= 0 && left > 0; i--) {
+    if (T[i] <= 0) continue;
+    const q = Math.min(T[i], left);
     T[i] -= q; left -= q;
-    if (T[i] <= 0.5) { T.pop(); dropped++; }
-    else break;
+    if (T[i] <= 0.5) { T[i] = 0; emptied++; }
   }
   if (left > 0) s.lh2 = Math.max(0, s.lh2 - left);
-  return dropped;
+  return emptied;
 }
 
 /**
@@ -350,7 +357,7 @@ export function stepSystems(s: ShipState, env: Environment, inp: SystemsInput, d
 
   // ── Propulsante ──
   const dropped = drawLH2(s, inp.act.mdotMain * dt);
-  if (dropped) events.push(`Tanque desmontable vacío soltado (quedan ${s.tanks?.length ?? 0} acoplados).`);
+  if (dropped) events.push(`Tanque desmontable vacío (sigue acoplado: se suelta de a pares desde SISTEMAS).`);
   s.n2h4 = Math.max(0, s.n2h4 - inp.act.mdotRcs * dt);
 
   // ── Generación eléctrica ──
@@ -471,7 +478,7 @@ export function stepSystems(s: ShipState, env: Environment, inp: SystemsInput, d
   // ── Tanque de LH₂: fuga térmica y ebullición ──
   // la luz que recibe depende de la actitud: con la popa al Sol, el escudo y la estructura de empuje tapan casi todo
   const boil = Math.min(lh2Total(s), tankBoilRate(s, env.irradiance, env.illuminated, s.cryo && served.some(l => l.id === 'Criocooler'), tankExposure) * dt);
-  if (drawLH2(s, boil)) events.push(`Tanque desmontable vacío (por ebullición) soltado (quedan ${s.tanks?.length ?? 0}).`);
+  if (drawLH2(s, boil)) events.push('Tanque desmontable vacío por ebullición (sigue acoplado).');
   s.boiloff += boil;
 
   // ── Radiación ──

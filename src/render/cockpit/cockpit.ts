@@ -16,6 +16,7 @@ import { len } from '../../core/vec3.ts';
 export const COCKPIT_LAYER = 1;
 const NIGHT_RED = new THREE.Color(0xff3020), FLOOD_DAY = new THREE.Color(0xdfe7f2), DOME_DAY = new THREE.Color(0xd8e4ff);
 import { CabinDust } from './glass.ts';
+import { releaseBlocker, TANK_RESIDUAL, tankSlotsOf, pairIdx } from '../../sim/tankRelease.ts';
 
 export class Cockpit {
   model: CockpitModel;
@@ -119,6 +120,9 @@ export class Cockpit {
       case 'inst': return !!s.instruments[v as keyof typeof s.instruments];
       case 'cablight': return this.night === (v === 'night');
       case 'dim': return this.dimLevel >= +v;   // barra segmentada
+      case 'armrelease': return (sim.tankArmUntilMs ?? 0) > performance.now() ? this.blinkOn : false;
+      case 'releasetanks': return !!s.tankRelease;
+      case 'tanksel': return sim.tankSel === +v;
     }
     return false;
   }
@@ -131,6 +135,9 @@ export class Cockpit {
       case 'trans': return !!sim.targetId;
       case 'ai': return sim.ai.active || !!sim.targetId;
       case 'tgt': return sim.ship.systemId !== 'transito';
+      // tanques desmontables: se arma si se puede soltar; la tapa de SOLTAR PAR se levanta sólo armada
+      case 'armrelease': return !releaseBlocker(sim) || (sim.tankArmUntilMs ?? 0) > performance.now();
+      case 'releasetanks': return (sim.tankArmUntilMs ?? 0) > performance.now() && !releaseBlocker(sim);
     }
     return true;
   }
@@ -398,7 +405,21 @@ export class Cockpit {
       if (!external) M.life.update(sim, dt, now, accel, powered, !!act && act.thrustMain > 0);
     }
     // rotulación según la nave (la cabina se arma antes de elegirla)
-    if (s.model !== this.labelModel) { this.labelModel = s.model; M.cabinFx.relabel(s.model ?? 'golondrina'); }
+    if (s.model !== this.labelModel) { this.labelModel = s.model; M.cabinFx.relabel(s.model ?? 'golondrina'); M.tankPanel.setModel(s.model ?? 'golondrina'); }
+    // lámparas de los pares de tanques (panel del techo): verde con LH₂, ámbar vacío, titila mientras se suelta, apagada sin tanque
+    if (M.tankPanel.group.visible) {
+      const T = s.tanks ?? [], rel = s.tankRelease, blink = Math.floor(now * 3) % 2 === 0, sl = tankSlotsOf(s);
+      M.tankPanel.lamps.forEach((mat, j) => {
+        const ix = pairIdx(s, j);
+        let col = 0x101010;
+        if (powered && ix.length) {
+          const empty = ix.every(i => T[i] <= TANK_RESIDUAL), going = !!rel && ix.some(i => rel.slots.includes(sl[i]));
+          col = going ? (blink ? 0xffa020 : 0x301800) : empty ? 0xffa020 : 0x40ff70;
+        }
+        mat.color.setHex(col);
+        M.tankPanel.frames[j].visible = powered && sim.tankSel === j;
+      });
+    }
     // escarcha en los vidrios si la cabina se enfría por debajo de ≈ 13 °C (crece y se va despacio)
     { const want = Math.max(0, Math.min(1, (286 - s.tCabin) / 10)); M.glassFx.frost.opacity += (want * 0.9 - M.glassFx.frost.opacity) * Math.min(1, dt * 0.05); }
 

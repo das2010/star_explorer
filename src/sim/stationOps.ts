@@ -1,6 +1,7 @@
 // Operación de una estación desde su sala de mando: lo que la tripulación de la Golondrina puede ordenar en la consola
 // (propulsores, antena, luces, focos, trasvase de propulsante, pasadas del radar). Vive en sim.flags, así que se guarda
 // con la partida; el modelo de la estación, la sala y la simulación lo leen de acá.
+import { tankSlotsOf } from './tankRelease.ts';
 import type { Simulation } from './simulation.ts';
 import { SHIP } from '../ship/config.ts';
 import { STATIONS } from '../universe/stations.ts';
@@ -119,7 +120,13 @@ export function depotSwapStep(sim: Simulation, id: string, o = stationOps(sim, i
   if (!D.slots) { done(`${name}: la ${SHIP.name} no lleva tanques desmontables.`); return; }
   if (o.tanks <= 0) { done(`${name}: no quedan tanques llenos (la nave tiene ${s.tanks.length} de ${D.slots}).`); return; }
   const partial = s.tanks.findIndex(t => t < 0.98 * D.lh2);
-  if (s.tanks.length < D.slots) s.tanks.unshift(D.lh2);          // los nuevos van adentro: se vacían últimos
+  const sl = tankSlotsOf(s);
+  if (s.tanks.length < D.slots) {
+    // los nuevos van adentro (se vacían últimos), en un puesto libre de la cuna: primero el que completa un par
+    const free = Array.from({ length: D.slots }, (_, p) => p).filter(p => !sl.includes(p));
+    const slot = free.find(p => sl.includes(p ^ 1)) ?? free[0];
+    s.tanks.unshift(D.lh2); sl.unshift(slot);
+  }
   else if (partial >= 0) { setStationOp(sim, id, 'lh2', o.lh2 + s.tanks[partial]); s.tanks[partial] = D.lh2; }
   else { done(`${name}: los ${D.slots} tanques desmontables están llenos.`); return; }
   setStationOp(sim, id, 'tanks', o.tanks - 1);

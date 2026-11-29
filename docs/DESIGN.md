@@ -930,7 +930,7 @@ En este equipo el tiempo de GPU es ruidoso (la comparte el resto de la aplicaci�
   * **Especificación resultante:**
     * ocho motores nucleares térmicos avanzados de 300 kN, con Isp 950 s; la salida en el perigeo dura ≈ 20 min y no se pierde el efecto Oberth;
     * núcleo de 106 t en seco, con 160 t de LH₂ en el tanque central;
-    * doce tanques desmontables de 40 t (4,8 t de estructura cada uno), que el motor vacía de afuera para adentro y suelta al vaciarse;
+    * doce tanques desmontables de 40 t (4,8 t de estructura cada uno), que el motor vacía de afuera para adentro; vacíos, se sueltan de a pares desde el panel del techo;
     * ≈ 810 t cargada y ≈ 17 km/s por recarga (Δv por etapas, `fsDv`/`fsBurn`), con el 4 % del tanque central de reserva (la Golondrina guarda el 10 %);
     * cuatro tripulantes con soporte vital para 10 años.
 * **Realismo de la Albatros: diez revisiones.** La nave se revisó pieza por pieza contra la física, en el modelo exterior y en la simulación:
@@ -975,6 +975,29 @@ En este equipo el tiempo de GPU es ruidoso (la comparte el resto de la aplicaci�
   * **Verificado:**
     * Salto con el piloto IA de Umbral a GJ 784, hasta la órbita de Cierzo: 200 c, 5,9 días de tránsito, anillo a 381 K como máximo y acumulador nunca debajo de 52,8 GJ.
     * Las pruebas de la Albatros, con una nueva del pliegue, y la ida y vuelta completa a Neptuno con la masa y los tanques nuevos (`STAR_LONG=1`, 30 min).
+* **Liberación de los tanques desmontables** (`sim/tankRelease.ts`). Ya no se sueltan solos al vaciarse: quedan acoplados, con su estructura como masa muerta, hasta que se los suelta. También se puede soltar un par con LH₂: su propulsante se va con él.
+  * **Secuencia** (≈ 45 s), como la separación real de una carga o una etapa, con piezas reutilizables (el brazo del depósito acopla tanques nuevos en los mismos puntos):
+    1. cierre de las válvulas de aislamiento y purga de las líneas: el gas residual se ventea, y se ve salir por el acople de popa;
+    2. desconexión de los acoples de LH₂ (de rotura seca);
+    3. apertura de los cierres motorizados de las bandas en los tres cuadros;
+    4. separación: los resortes de empuje los alejan a 0,4 m/s en línea recta (traslación pura) hasta despejar las puntas de los rayos (≈ 15 s), y recién después aparece el giro residual de la separación.
+  * **Por dónde salen:** la cuna es abierta hacia afuera.
+    * Los cuadros no tienen anillo exterior: cada tanque está entre dos rayos en voladizo, tomado por sus bandas, y sale derecho entre ellos. Los largueros exteriores unen las puntas de los rayos a lo largo y no cruzan ese camino.
+    * El anillo de pliegue se mudó detrás de la cuna (12 m de radio, en x ≈ −16, entre las cúpulas de popa de los tanques y la raíz de los radiadores). Antes rodeaba la cuna y los tanques lo atravesaban al soltarse; los reflectores pasaron a las puntas de los rayos por lo mismo.
+    * Lo que es de la nave se queda: los cierres motorizados (en los rayos), la mitad de la nave del acople de rotura seca y la línea al colector. Con el tanque se va su placa de traba y el muñón del acople.
+    * Verificado con el modelo real: desde ≈ 2.000 puntos de la superficie de cada tanque, rayos en su dirección de salida no tocan ninguna pieza de la nave ni otro tanque.
+  * **Cuerpos libres:** un tanque suelto siente la misma gravedad que la nave, pero no su empuje ni sus giros. Si la nave enciende los reactores, acelera y los tanques quedan atrás (se integra la aceleración no gravitatoria de la nave, con signo contrario); si la nave gira, ellos no.
+  * **Restricciones:**
+    * Siempre de a pares opuestos (los puestos 2j y 2j+1 de la cuna), así el centro de masa no se corre del eje del empuje; sin elegir, se sueltan los pares vacíos (un vacío suelto espera a su par).
+    * Cada tanque guarda su puesto físico (`tankSlots`): al soltar un par del medio, los demás no cambian de lugar, y en el depósito el brazo acopla los nuevos en los puestos libres, primero el que completa un par.
+    * No se puede con el motor encendido, acoplada (ahí el brazo del depósito cambia los vacíos por llenos), con el pliegue activo o con un encendido programado antes de que termine.
+    * Si el motor arranca a mitad de la secuencia, se interrumpe y los cierres vuelven a trabarse. El salto de tiempo espera a que termine.
+  * **Mandos:**
+    * En el panel del techo, la sección de propulsión pasa a ser TANQUES DESMONTABLES en la Albatros: una lámpara por par (verde con LH₂, ámbar vacío, titila mientras se suelta), ARMAR y SOLTAR PAR bajo tapa roja.
+    * Las lámparas son pulsadores: pulsar una elige ese par para soltarlo aunque esté cargado (se marca con un borde blanco y avisa cuánto LH₂ se perdería). Cambiar la elección desarma.
+    * Son dos pasos, como toda separación real: armado, la tapa se levanta; queda armado 20 s.
+    * Los mismos mandos están en SISTEMAS: un botón por par con su LH₂, el aviso de los vacíos acoplados y qué se soltaría.
+  * **Piloto IA:** sus planes (Δv por etapas) cuentan con soltar los vacíos, así que mientras vuela los suelta de a pares, lejos de los encendidos; nunca suelta uno con LH₂ ni cambia la elección del piloto. Verificado: la ida y vuelta completa a Neptuno (`STAR_LONG=1`) pasa con el piloto IA soltando los pares vacíos. Hay un ajuste para que no lo haga; entonces la nave llega con menos Δv que el planificado.
 * **Realismo de la cabina: diez revisiones** (`render/cockpit/cabinLife.ts`, `details.ts`, `model.ts`). La cabina es la misma en las dos naves:
   1. **Rotulación según la nave:** la lista de acople y el parche de la misión dicen ALBATROS ECL-2 (con su albatros, la Tierra y Neptuno) o GOLONDRINA ECV-7. La cabina se arma antes de elegir la nave y se vuelve a rotular al empezar.
   2. **Lapicera atada:** flota en ingravidez sujeta por su cordón (masa puntual con la cuerda como restricción y la pared como tope). Con el empuje se va hacia popa y queda colgando, vibra con los motores y el aire de la ventilación la hace derivar despacio. El cordón cuelga flojo hacia la aceleración aparente.

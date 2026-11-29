@@ -81,7 +81,7 @@ const ALBATROS: ShipSpec = {
   ...GOLONDRINA,
   id: 'albatros', title: 'ECL-2 Albatros', name: 'Albatros',
   dryMass: 121_000,           // kg: ocho motores, módulo de cuatro tripulantes con refugio, radiadores, tanque central, la
-                              // celosía de los doce tanques desmontables y el anillo de pliegue de 15 t (bobinas y un
+                              // celosía abierta de los doce tanques desmontables y el anillo de pliegue de 15 t (bobinas y un
                               // sumidero de calor de litio: la burbuja es 12 veces la de la Golondrina)
   lh2Max: 160_000,            // kg en el tanque central
   hydrazineMax: 3_000,
@@ -92,7 +92,7 @@ const ALBATROS: ShipSpec = {
   wheels: { torque: 25_000, hMax: 900_000, powerBase: 400, powerPerNm: 0.3 },
   // inercias de la geometría del modelo exterior (render/albatros.ts): seca, LH₂ del tanque central (r 4,75 × 34 m) y cada
   // desmontable lleno (51,5 t a 10,5 m del eje). Los doce desmontables dominan el rolido: cargada, 7,8·10⁷ kg·m²
-  inertiaDry: [5.3e6, 6.8e7, 6.8e7],    // con el anillo de pliegue (15 t a 15,2 m del eje)
+  inertiaDry: [4.0e6, 7.1e7, 7.1e7],    // con el anillo de pliegue (15 t a 12 m del eje y 16 m detrás del centro)
   inertiaPropFull: [1.8e6, 1.3e7, 1.3e7],
   inertiaTank: [5.9e6, 8.0e6, 8.0e6],   // 51,5 t a 10,5 m del eje
   reactor: { maxElectric: 1_200_000, efficiency: 0.25, thrustModeElectric: 300_000, thrustThermal: 1.1e10, decayFrac: 0.002, decayTau: 300 },
@@ -103,11 +103,12 @@ const ALBATROS: ShipSpec = {
   thermal: {
     ...GOLONDRINA.thermal,
     primaryC: 6.0e7, cabinC: 6.0e6,
-    // anillo de 15,2 m de radio alrededor de la cuna, con un sumidero de litio (3,6 kJ/kg·K; se funde a 454 K, por encima
-    // del límite de formación): los calores de formación y de salida escalan con la burbuja (×12) y la capacidad, ×6, así
-    // que cada formación lo calienta ≈ 130 K y cada salida ≈ 90 K (el doble que a la Golondrina). Intercambiador al tamaño
-    // del sostén (3 MW a 400 c); superficie radiante del toroide (4π²·15,2·0,8 ≈ 480 m²)
-    ringC: 5.4e7, ringToPrimaryK: 54_000, ringArea: 480,
+    // anillo de 12 m de radio detrás de la cuna (no la encierra: los tanques se sueltan sin tocarlo), con un sumidero de
+    // litio (3,6 kJ/kg·K; se funde a 454 K, por encima del límite de formación): los calores de formación y de salida
+    // escalan con la burbuja (×12) y la capacidad, ×6, así que cada formación lo calienta ≈ 130 K y cada salida ≈ 90 K (el
+    // doble que a la Golondrina). Intercambiador al tamaño del sostén (3 MW a 400 c); superficie radiante del toroide
+    // (4π²·12·0,6 ≈ 285 m²)
+    ringC: 5.4e7, ringToPrimaryK: 54_000, ringArea: 285,
     radPrimaryArea: 900,
     // cabina (≈ 55 kW) + criorrefrigeradores (hasta 175 kW) cerca de la Tierra, con su luz y su infrarrojo: ≈ 760 m² de
     // planta (dos alas fijas de 9 × 40 m arriba y abajo del módulo de servicio y los paneles adosados al habitáculo)

@@ -1,4 +1,5 @@
 // Bucle maestro: verdad (universo + nave) → mediciones → modelo; aceleración temporal y eventos.
+import { aiTankRelease, stepTankRelease } from './tankRelease.ts';
 import type { Vec3 } from '../core/vec3.ts';
 import { qSlerp } from '../core/quat.ts';
 import type { Quat } from '../core/quat.ts';
@@ -62,7 +63,7 @@ export const WARP_LEVELS = [1, 2, 5, 10, 50, 100, 1_000, 10_000, 100_000];
  *  desacopla solo (despliega los radiadores) · aiOrbitInsert: «Ir al objetivo» a un planeta o una luna entra en órbita ·
  *  aiShade: en las esperas y los cruceros, popa al Sol (sombra del tanque de LH₂) · aiAerobrake: aerofrenado en los
  *  cuerpos con atmósfera · aiFlyby: asistencias gravitatorias si el viaje directo no alcanza. */
-export interface SimSettings { assisted: boolean; aiWarpConfirm?: boolean; aiUndock?: boolean; aiOrbitInsert?: boolean; aiShade?: boolean; aiAerobrake?: boolean; aiFlyby?: boolean }
+export interface SimSettings { assisted: boolean; aiWarpConfirm?: boolean; aiUndock?: boolean; aiOrbitInsert?: boolean; aiShade?: boolean; aiAerobrake?: boolean; aiFlyby?: boolean; aiReleaseTanks?: boolean }
 
 /** Captura: nariz a menos de esto del plano del puerto (contacto de los anillos, guiado por los pétalos). */
 export const DOCK_CONTACT = 0.4;
@@ -92,7 +93,11 @@ export class Simulation {
   /** Piloto IA (orden de alto nivel sobre el objetivo). */
   ai: AiPilotState = newAiPilot();
   refId: string | null = null;          // referencia elegida para velocidades (null = automática)
-  settings: SimSettings = { assisted: true, aiWarpConfirm: true, aiUndock: false, aiOrbitInsert: true, aiShade: true, aiAerobrake: true, aiFlyby: true };
+  /** Liberación de tanques armada hasta esta hora (ms de reloj real: el armado es del piloto, no de la simulación). */
+  tankArmUntilMs = 0;
+  /** Par de tanques elegido para soltar (aunque tenga LH₂); null: los pares vacíos. */
+  tankSel: number | null = null;
+  settings: SimSettings = { assisted: true, aiWarpConfirm: true, aiUndock: false, aiOrbitInsert: true, aiShade: true, aiAerobrake: true, aiFlyby: true, aiReleaseTanks: true };
   flags: Record<string, boolean | number | string> = {};
   petrelRecovered = false;
   lastAct: Actuation | null = null;
@@ -154,7 +159,7 @@ export class Simulation {
     const x = norm(cross(n, Math.abs(n.z) < 0.9 ? v3(0, 0, 1) : v3(1, 0, 0))), y = norm(cross(n, x));
     const s = this.ship;
     s.docked = null; s.radDeployed = true; s.lh2 = SHIP.lh2Max; s.n2h4 = SHIP.hydrazineMax;
-    s.tanks = Array.from({ length: SHIP.dropTank.slots }, () => SHIP.dropTank.lh2);
+    s.tanks = Array.from({ length: SHIP.dropTank.slots }, () => SHIP.dropTank.lh2); s.tankSlots = s.tanks.map((_, i) => i); s.tankRelease = null;
     s.r = add(st.r, scale(x, r)); s.v = add(st.v, scale(y, Math.sqrt((G * b.mass) / r))); s.w = v3();
     s.q = qLookAt(y, n);
     this.targetId = null; this.refId = null;
@@ -398,6 +403,7 @@ export class Simulation {
     if (this.ap.trans !== 'off') return 'el asistente está maniobrando con el RCS';
     if (this.ap.burn?.active && this.ap.burn.tStart < tEnd + 600) return 'hay un encendido programado antes';
     if (this.dockCapture) return 'el acople todavía no terminó';
+    if (s.tankRelease) return 'se están soltando tanques vacíos';
     if (this.obs) return 'hay una observación en curso';
     if (this.flags.tugEta) return 'el remolcador está en camino';
     if (s.drone === 'out') return 'el dron está afuera';
@@ -586,6 +592,8 @@ export class Simulation {
     const s = this.ship;
     const t0 = this.t;
     tickAi(this);
+    aiTankRelease(this);
+    stepTankRelease(this, h);
     // sin LH₂ un encendido no termina nunca (y mantendría frenada la aceleración temporal): se cancela y se avisa
     if (this.ap.burn?.active && t0 >= this.ap.burn.tStart && lh2Total(s) <= 1) { this.ap.burn = null; this.ap.point = 'hold'; this.ap.holdQ = null; this.say('alarma', 'Sin LH₂: el motor principal no enciende y la maniobra quedó incompleta.'); }
     // maniobras encadenadas (p. ej. el frenado de un encuentro): el asistente las arma 30 min antes
