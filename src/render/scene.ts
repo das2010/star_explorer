@@ -12,14 +12,13 @@ import type { Vec3 } from '../core/vec3.ts';
 import { sub, len, norm, scale, v3, add, cross } from '../core/vec3.ts';
 import { qRotate } from '../core/quat.ts';
 import type { BodyDef } from '../universe/system.ts';
-import { stellarFromSpectral, blackbodyRGB, absMag } from '../universe/stellar.ts';
+import { blackbodyRGB } from '../universe/stellar.ts';
 import { retardedState, reflectedFlux, appMag } from '../sensors/instruments.ts';
 import { SHIP } from '../ship/config.ts';
-import { hashSeed, Rng } from '../core/rng.ts';
 import type { Cockpit } from './cockpit/cockpit.ts';
 import { COCKPIT_LAYER } from './cockpit/cockpit.ts';
 const AMB_DAY = new THREE.Color(0x26303f), AMB_NIGHT = new THREE.Color(0x3a0c08);
-import { ShipEffects } from './effects.ts';
+import { ShipEffects, PostFX } from './effects.ts';
 import { buildShipExterior, GLASS_LAYER } from './exterior.ts';
 import { buildAlbatrosExterior } from './albatros.ts';
 import { buildStationModel } from './station.ts';
@@ -29,6 +28,7 @@ import { buildStar } from './stars.ts';
 import { WarpTunnel } from './warpTunnel.ts';
 import { transitProgress } from '../ship/warp.ts';
 import type { StarVisual } from './stars.ts';
+import { SkyBackground, buildStarField, StarCorona } from './sky.ts';
 import type { PlanetVisual } from './planets.ts';
 import type { StationModel } from './station.ts';
 import { stationOps, thrustLevel } from '../sim/stationOps.ts';
@@ -67,7 +67,9 @@ export class CockpitScene {
   private starVis = new Map<string, StarVisual>();
   private tunnel = new WarpTunnel();
   private plume: THREE.Mesh | null = null;
-  private sky: THREE.Mesh;
+  /** Vía Láctea y nebulosas (cubo horneado) y corona/destello de la estrella del sistema (ver sky.ts). */
+  private sky = new SkyBackground();
+  private corona = new StarCorona();
   private fx = new ShipEffects();
   private sunHalo: THREE.Sprite;
   cockpit: Cockpit;
@@ -169,17 +171,27 @@ export class CockpitScene {
   private glassMeshes: THREE.Mesh[] | null = null;
   private frustum = new THREE.Frustum(); private projView = new THREE.Matrix4(); private frustumFrame = -1;
   private tmpBoxV = new THREE.Vector3();
+  /** Posproceso (resplandor, destello del sol, gradación, FXAA); null con PERF.postFx apagado. */
+  private post: PostFX | null = PERF.postFx ? new PostFX() : null;
+  /** MSAA del lienzo (fijado al crear el contexto); sin él, el posproceso aplica FXAA. */
+  private msaa = true;
+  /** Nivel gráfico deducido de los ajustes (0 Baja … 3 Ultra): regula el costo del posproceso y las sombras. */
+  private tier = 2;
+  private tmpSun = new THREE.Vector3();
 
   constructor(canvas: HTMLCanvasElement, cockpit: Cockpit, opts: { antialias?: boolean } = {}) {
     // en desarrollo se conserva el búfer para poder capturar la imagen aunque la pestaña esté oculta
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: opts.antialias ?? true, logarithmicDepthBuffer: true, preserveDrawingBuffer: import.meta.env.DEV, stencil: true });
+    this.msaa = opts.antialias ?? true;
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: this.msaa, logarithmicDepthBuffer: true, preserveDrawingBuffer: import.meta.env.DEV, stencil: true });
     this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
     // exposición fija y mapeo tonal: el exterior y la cabina comparten luz; las pantallas no se mapean (legibles siempre)
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.0;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // PCF por hardware con disco de Vogel rotado por píxel (el «PCFSoft» de antes ya es lo mismo en r184); el radio de
+    // la penumbra se fija según la calidad en setGraphics
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.autoClear = false;
     this.camera = new THREE.PerspectiveCamera(this.fovDeg, 1, 0.02, 1e9);
@@ -210,12 +222,8 @@ export class CockpitScene {
     this.scene.add(this.starGlow);
     this.sunHalo = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: 0xffffff, transparent: true, opacity: 0.25, depthWrite: false, blending: THREE.AdditiveBlending }));
     this.scene.add(this.sunHalo);
-    this.sky = new THREE.Mesh(new THREE.SphereGeometry(4e8, 64, 32), new THREE.MeshBasicMaterial({ map: milkyWayTexture(), side: THREE.BackSide, depthWrite: false, depthTest: false, toneMapped: false }));
-    // opaca y con renderOrder bajo: se dibuja primero, y el sol, los planetas y la estación quedan encima
-    this.sky.rotation.x = Math.PI / 2;
-    this.sky.renderOrder = -20;
-    this.sky.frustumCulled = false;
-    this.scene.add(this.sky);
+    // cielo opaco y con renderOrder bajo: se dibuja primero (en el plano lejano), y el sol, los planetas y la estación quedan encima
+    this.scene.add(this.sky.mesh, this.corona.mesh);
     this.scene.add(this.fx.group);
     this.scene.add(this.tunnel.group);
     this.exterior = buildShipExterior();
@@ -368,9 +376,19 @@ export class CockpitScene {
     this.basePR = Math.min(2.5, Math.min(2, window.devicePixelRatio) * o.renderScale);
     this.renderer.setPixelRatio(PERF.viewportScale ? this.basePR : this.basePR * this.dynScale);
     this.pointScale();
-    const sl = this.sunLight, want = o.shadows > 0;
+    // sombras: tamaño del mapa en px (0, 1024, 2048, 4096); un valor chico (1…3) se toma como nivel (1024·2^(n−1))
+    const shadowPx = o.shadows <= 0 ? 0 : o.shadows < 16 ? 1024 << Math.min(2, Math.round(o.shadows) - 1) : Math.min(8192, o.shadows);
+    // nivel gráfico deducido: Baja sin sombras, Media 1024, Alta 2048, Ultra 4096 o sobremuestreo
+    this.tier = shadowPx === 0 ? 0 : shadowPx <= 1024 ? 1 : shadowPx >= 4096 || o.renderScale > 1.05 ? 3 : 2;
+    const sl = this.sunLight, want = shadowPx > 0;
     sl.castShadow = want;
-    if (want && sl.shadow.mapSize.x !== o.shadows) { sl.shadow.mapSize.set(o.shadows, o.shadows); sl.shadow.map?.dispose(); sl.shadow.map = null; }
+    if (want && sl.shadow.mapSize.x !== shadowPx) { sl.shadow.mapSize.set(shadowPx, shadowPx); sl.shadow.map?.dispose(); sl.shadow.map = null; }
+    // penumbra en texeles del mapa: más ancha con mapas finos (el disco solar subtiende ~0,5°: bordes blandos, no serruchos)
+    sl.shadow.radius = [1, 1.6, 2.2, 2.8][this.tier];
+    if (this.post) {
+      const t = this.tier;
+      this.post.quality = { bloomLevels: [4, 5, 6, 7][t], glare: o.glow, glareFine: t >= 2, fxaa: !this.msaa };
+    }
     this.userExposure = o.exposure;
     this.glow = o.glow;
     this.fx.density = o.particles;
@@ -390,53 +408,13 @@ export class CockpitScene {
 
   private buildStars(sim: Simulation) {
     const sid = sim.ship.systemId === 'transito' ? sim.warp.transit?.fromSystem ?? 'hr7703' : sim.ship.systemId;
+    // hornea la Vía Láctea la primera vez (y si cambia la calidad o se pasa a otro sistema: paralaje de las nubes cercanas)
+    this.sky.prepare(this.renderer, this.renderScale, sim.u.sys(sid).def.galPos);
     if (this.starsSys === sid || !sim.u.catalog) return;
     this.starsSys = sid;
-    if (this.stars) { this.scene.remove(this.stars); this.stars.geometry.dispose(); }
-    const here = sim.u.sys(sid).def.galPos;
-    const pos: number[] = [], col: number[] = [], size: number[] = [];
-    for (const s of sim.u.catalog.stars) {
-      const d = Math.hypot(s.p[0] - here.x, s.p[1] - here.y, s.p[2] - here.z);
-      if (d < 0.05) continue; // la estrella local se dibuja aparte
-      const sp = stellarFromSpectral(s.spec);
-      const M = absMag(sp.lum);
-      const m = M + 5 * Math.log10((d * 0.3066) / 10);
-      if (m > 7.5) continue;
-      const dir = norm(v3(s.p[0] - here.x, s.p[1] - here.y, s.p[2] - here.z));
-      const R = 5e8;
-      pos.push(dir.x * R, dir.y * R, dir.z * R);
-      const [r, g, b] = blackbodyRGB(sp.teff);
-      const br = Math.min(2.2, Math.pow(10, -0.4 * (m - 1.2)) * 1.3 + 0.28);
-      col.push(r * br, g * br, b * br);
-      size.push(Math.max(1.6, 7.0 - m * 0.75));
-    }
-    // fondo difuso de la Vía Láctea: estrellas tenues sintéticas concentradas en el plano galáctico (b≈0)
-    const rng = new Rng(hashSeed('via-lactea'));
-    for (let i = 0; i < 16000; i++) {
-      const l = rng.next() * Math.PI * 2;
-      const conc = 1 + 2.5 * Math.exp(-Math.pow(((l + Math.PI) % (2 * Math.PI)) - Math.PI, 2) / 1.2); // más denso hacia el centro galáctico
-      const b = rng.gauss(0, 0.09 + 0.25 * rng.next() / conc);
-      const R = 5e8;
-      pos.push(Math.cos(b) * Math.cos(l) * R, Math.cos(b) * Math.sin(l) * R, Math.sin(b) * R);
-      const k = 0.1 + rng.next() * 0.16 * conc;
-      col.push(k * 0.9, k * 0.95, k * 1.1);
-      size.push(1.2 + rng.next() * 0.6);
-    }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-    g.setAttribute('size', new THREE.Float32BufferAttribute(size, 1));
-    const mat = new THREE.ShaderMaterial({
-      vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-      uniforms: { uScale: { value: this.renderer.getPixelRatio() }, uBright: { value: 1 } },
-      vertexShader: `uniform float uScale; uniform float uBright; attribute float size; varying vec3 vC; void main(){ vC = color * uBright; vec4 mv = modelViewMatrix*vec4(position,1.0); gl_Position = projectionMatrix*mv; gl_PointSize = size * uScale; }`,
-      // núcleo nítido y halo gaussiano: las estrellas brillantes se ven como estrellas, no como discos
-      fragmentShader: `varying vec3 vC; void main(){ vec2 p = gl_PointCoord-0.5; float r = length(p)*2.0; float core = exp(-r*r*14.0); float halo = exp(-r*r*3.5)*0.35; float a = clamp(core + halo, 0.0, 1.0); gl_FragColor = vec4(vC*a, a); }`,
-    });
-    // compat con logarithmicDepthBuffer: los puntos están "en el infinito" sin escribir profundidad
-    this.stars = new THREE.Points(g, mat);
-    this.stars.frustumCulled = false;
-    this.stars.renderOrder = -10;
+    if (this.stars) { this.scene.remove(this.stars); this.stars.geometry.dispose(); (this.stars.material as THREE.Material).dispose(); }
+    // estrellas puntuales con su magnitud aparente desde este sistema (catálogo + campo sintético), ver sky.ts
+    this.stars = buildStarField(sim.u.catalog.stars, sim.u.sys(sid).def.galPos, this.sky, this.renderer.getPixelRatio() * this.vpScale);
     this.scene.add(this.stars);
   }
 
@@ -472,6 +450,7 @@ export class CockpitScene {
 
   render(sim: Simulation, dtReal: number) {
     this.buildStars(sim);
+    if (this.post) this.post.sun.on = false;   // el destello se vuelve a pedir si la estrella está a la vista
     const s = sim.ship;
     const inTransit = s.systemId === 'transito';
     // cámara: cabina (mirando +X de la nave) o externa
@@ -572,8 +551,8 @@ export class CockpitScene {
     for (const o of this.bodies.values()) o.visible = false;
     this.starGlow.visible = false;
     this.sunHalo.visible = false;
-    this.sky.position.copy(this.camera.position);
-    (this.sky.material as THREE.MeshBasicMaterial).color.setRGB(inTransit ? 0.7 : 1, inTransit ? 0.55 : 1, inTransit ? 1.2 : 1);
+    this.corona.mesh.visible = false;
+    this.sky.color.setRGB(inTransit ? 0.7 : 1, inTransit ? 0.55 : 1, inTransit ? 1.2 : 1);
     if (inTransit) {
       // dentro de la burbuja: el cielo se ve distorsionado (ficción del motor)
       if (this.stars) { this.stars.visible = true; this.stars.rotation.z += dtReal * 0.02; }
@@ -713,20 +692,10 @@ export class CockpitScene {
       }
       if (b.kind === 'star') {
         this.starVis.get(b.id)?.update(t);
-        // de cerca el disco tiene detalle (limbo, granulación, manchas): el resplandor aditivo se atenúa para no taparlo
-        const glowK = Math.max(0.12, Math.min(1, 14 / Math.max(1, angPx)));
-        (this.starGlow.material as THREE.SpriteMaterial).opacity = glowK;
-        (this.sunHalo.material as THREE.SpriteMaterial).opacity = 0.25 * Math.max(0.3, glowK);
-        this.starGlow.visible = true;
-        this.starGlow.position.copy(o.position);
-        const gl = o.scale.x * 9 + (d * k) * 0.02;
-        this.starGlow.scale.set(gl, gl, 1);
-        (this.starGlow.material as THREE.SpriteMaterial).color.setRGB(...blackbodyRGB(b.teff ?? 5000));
-        // halo amplio y tenue (dispersión en el ojo y en el cristal): se nota sin encandilar
-        this.sunHalo.visible = this.glow;
-        this.sunHalo.position.copy(o.position);
-        this.sunHalo.scale.set(gl * 6, gl * 6, 1);
-        (this.sunHalo.material as THREE.SpriteMaterial).color.setRGB(...blackbodyRGB(b.teff ?? 5000));
+        // corona (escala con el disco) y destello (tamaño fijo en pantalla según el brillo aparente; con «resplandor»)
+        const flux = ((b.lum ?? 3.828e26) / 3.828e26) / (d / 1.496e11) ** 2;
+        this.corona.update(o.position, o.scale.x, d * k, pxPerRad, flux, blackbodyRGB(b.teff ?? 5000), this.glow, b.id === sys.star.id ? illum : 1);
+        if (b.id === sys.star.id) this.sunGlare(o, flux, illum, blackbodyRGB(b.teff ?? 5000));
       }
     }
     this.planetShine.intensity = Math.min(1.5, this.sunLight.intensity * shine.k * 3);
@@ -747,6 +716,32 @@ export class CockpitScene {
     if (this.bounceK > 0.01) this.interiorAmbient.color.lerp(this.tmpBounce.copy(this.sunLight.color).multiplyScalar(0.55).lerp(AMB_DAY, 0.35), this.bounceK * 0.7);
     this.interiorAmbient.intensity += ((this.cockpit.night ? 0.045 : 0.09) + 0.22 * this.bounceK - this.interiorAmbient.intensity) * Math.min(1, dtReal * 4);
     this.finish(dtReal);
+  }
+
+  /** Datos del destello del sol para el posproceso: posición en la imagen, radio del disco (en altos de pantalla),
+   *  intensidad (crece con el logaritmo del brillo aparente; se apaga en eclipse y al salir del cuadro) y color. Lo que
+   *  tapa al sol lo decide el posproceso mirando la imagen (marcos de la cabina, la nave, la estación). */
+  private sunGlare(o: THREE.Object3D, flux: number, illum: number, rgb: [number, number, number]) {
+    const ps = this.post?.sun;
+    if (!ps) return;
+    ps.on = false;
+    if (!this.glow || illum < 0.02) return;
+    const cam = this.camera, p = this.tmpSun.copy(o.position).project(cam);
+    const dist = o.position.distanceTo(cam.position);
+    const inFront = this.tmpSun.copy(o.position).sub(cam.position).dot(cam.getWorldDirection(new THREE.Vector3())) > 0;
+    if (!inFront || !(dist > 0)) return;
+    p.copy(o.position).project(cam);
+    const edge = Math.max(Math.abs(p.x), Math.abs(p.y));
+    const fade = 1 - THREE.MathUtils.smoothstep(edge, 1.0, 1.3);
+    if (fade <= 0) return;
+    const tanHalf = Math.tan(cam.fov * Math.PI / 360);
+    ps.disc = Math.tan(Math.asin(Math.min(1, o.scale.x / dist))) / (2 * tanHalf);
+    const lf = Math.log10(Math.max(1e-6, flux));
+    ps.k = THREE.MathUtils.clamp(0.6 + 0.22 * lf, 0.12, 1.25) * Math.min(1, illum) * fade;
+    ps.x = p.x * 0.5 + 0.5; ps.y = p.y * 0.5 + 0.5;
+    // el ojo y la cámara ven el sol casi blanco: el color de cuerpo negro, a medias
+    ps.col.setRGB(rgb[0], rgb[1], rgb[2]).lerp(new THREE.Color(1, 1, 1), 0.55);
+    ps.on = true;
   }
 
   /** Destello de lente (sólo vista externa, con «resplandor» activo): fantasmas de colores sobre la línea que une el
@@ -867,7 +862,7 @@ export class CockpitScene {
     this.adapt += (target - this.adapt) * Math.min(1, dt / (target > this.adapt ? 0.4 : 5));
     const k = THREE.MathUtils.clamp(1.3 - this.adapt * 1.15, 0.1, 1.3);
     if (this.stars) (this.stars.material as THREE.ShaderMaterial).uniforms.uBright.value = k;
-    (this.sky.material as THREE.MeshBasicMaterial).color.multiplyScalar(THREE.MathUtils.clamp(k, 0.15, 1.2));
+    this.sky.color.multiplyScalar(THREE.MathUtils.clamp(k, 0.15, 1.2));
     this.renderer.toneMappingExposure = this.userExposure * (1.1 - 0.22 * Math.min(1, this.adapt));
   }
 
@@ -877,7 +872,9 @@ export class CockpitScene {
     const scaled = this.vpScale < 0.999;
     if (scaled) this.renderer.setViewport(0, 0, this.vw * this.vpScale, this.vh * this.vpScale);
     this.passes();
-    if (scaled) this.upscale();
+    // posproceso: recompone la imagen (y la estira si la resolución dinámica la achicó); sin él, sólo el estirado
+    if (this.post && PERF.postFx) this.post.render(this.renderer, this.vpScale, this.vw, this.vh, dtReal);
+    else if (scaled) this.upscale();
     this.gpuEnd();
     this.regulate(dtReal);
   }
@@ -1093,43 +1090,6 @@ function buildProbe(): THREE.Group {
   return g;
 }
 
-/** Vía Láctea equirectangular: banda en b = 0, núcleo cálido hacia l = 0 (+X), franjas de polvo, nubes de brillo. */
-function milkyWayTexture(): THREE.Texture {
-  const W = 2048, H = 1024;
-  const c = document.createElement('canvas'); c.width = W; c.height = H;
-  const x = c.getContext('2d')!;
-  const img = x.createImageData(W, H);
-  const rng = new Rng(hashSeed('milky-way-sky'));
-  const noise = makeNoise(rng);
-  for (let j = 0; j < H; j++) {
-    const b = Math.PI / 2 - Math.PI * (j + 0.5) / H;
-    for (let i = 0; i < W; i++) {
-      const l = Math.PI + 2 * Math.PI * (i + 0.5) / W;            // u → longitud galáctica (centro en +X)
-      const lw = Math.atan2(Math.sin(l), Math.cos(l));             // −π…π, 0 = centro galáctico
-      const px = Math.cos(b) * Math.cos(l), py = Math.cos(b) * Math.sin(l), pz = Math.sin(b);
-      const core = Math.exp(-(lw * lw) / 0.32);                     // abultamiento hacia el centro
-      const width = 0.045 + 0.06 * core;
-      const band = Math.exp(-(b * b) / (2 * width * width));
-      const n1 = noise(px * 6, py * 6, pz * 6), n2 = noise(px * 22, py * 22, pz * 22), n3 = noise(px * 60, py * 60, pz * 60);
-      const clumps = Math.pow(Math.max(0, 0.55 + 0.4 * n1 + 0.22 * n2), 1.8) * (0.75 + 0.5 * Math.max(0, n3));
-      const dust = Math.max(0, 1 - 0.75 * Math.max(0, noise(px * 9 + 3, py * 9, pz * 30) * 1.3) * Math.exp(-(b * b) / (2 * (width * 0.45) ** 2)));
-      let v = band * clumps * dust * (0.05 + 0.2 * core);
-      v += 0.004 * (0.5 + 0.5 * n2);                                // fondo difuso muy tenue
-      if (rng.next() < 0.0025 * (0.3 + band)) v += 0.15 + rng.next() * 0.25;      // estrellas no resueltas
-      v = Math.max(0, v);
-      const k = (j * W + i) * 4;
-      img.data[k] = Math.min(255, 255 * v * (0.95 + 0.25 * core));
-      img.data[k + 1] = Math.min(255, 255 * v * (0.9 + 0.05 * core));
-      img.data[k + 2] = Math.min(255, 255 * v * (1.05 - 0.3 * core));
-      img.data[k + 3] = 255;
-    }
-  }
-  x.putImageData(img, 0, 0);
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  return t;
-}
-
 function glowTexture(): THREE.Texture {
   const c = document.createElement('canvas'); c.width = c.height = 128;
   const x = c.getContext('2d')!;
@@ -1138,20 +1098,6 @@ function glowTexture(): THREE.Texture {
   gr.addColorStop(0.25, 'rgba(255,255,255,0.18)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
   x.fillStyle = gr; x.fillRect(0, 0, 128, 128);
   return new THREE.CanvasTexture(c);
-}
-
-function makeNoise(rng: Rng) {
-  const g: number[] = []; for (let i = 0; i < 512; i++) g.push(rng.next() * 2 - 1);
-  const h = (x: number, y: number, z: number) => g[((Math.floor(x) * 73856093) ^ (Math.floor(y) * 19349663) ^ (Math.floor(z) * 83492791)) & 511];
-  return (x: number, y: number, z: number) => {
-    const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);
-    const xf = x - xi, yf = y - yi, zf = z - zi;
-    const s = (t: number) => t * t * (3 - 2 * t);
-    const u = s(xf), v = s(yf), w = s(zf);
-    const L = (a: number, b: number, t: number) => a + (b - a) * t;
-    return L(L(L(h(xi, yi, zi), h(xi + 1, yi, zi), u), L(h(xi, yi + 1, zi), h(xi + 1, yi + 1, zi), u), v),
-      L(L(h(xi, yi, zi + 1), h(xi + 1, yi, zi + 1), u), L(h(xi, yi + 1, zi + 1), h(xi + 1, yi + 1, zi + 1), u), v), w);
-  };
 }
 
 export { add, scale };

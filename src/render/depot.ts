@@ -1,68 +1,541 @@
-// Depósito de combustible automático en un punto de Lagrange (vista exterior). Marco propio: +Z = eje del puerto de
-// acople (el plano de acople a 45 m del centro, como StationDef.port). Una celosía central de 80 m, tres anillos de
-// seis tanques desmontables de 40 t (cilindros de 2,6 m de radio y 24 m con aislamiento multicapa), dos alas de paneles
-// solares para los criocoolers, el brazo robótico que cambia los tanques y una baliza que destella.
+// Depósito de propelente automático en un punto de Lagrange (vista exterior). Marco propio: +Z = eje del puerto de
+// acople (el plano de acople a 45 m del centro, como StationDef.port); +Y = el "arriba" con el que se acopla la nave.
+//
+// Arquitectura (de proa, el puerto, a popa), pensada como un depósito de verdad (sin tripulación, servido por robots):
+//  · nodo de transferencia presurizado de 4,4 m con el adaptador de acople, focos de aproximación, baliza y blanco de
+//    acople; a sus costados, las dos esferas de hidracina;
+//  · brazo robótico de 33 m (dos plumas de 16,5 m forradas en tela beta, seis articulaciones, efector con trampa de
+//    cables, cámara y foco) montado sobre un pedestal del nodo: cambia los tanques desmontables de la nave acoplada;
+//  · cargador: los tanques desmontables listos para entregar, los MISMOS que lleva la Albatros (cápsulas de 5,1 m ×
+//    32 m con tela beta blanca, bandas de agarre y el agarre normalizado del brazo), en cunas abiertas alrededor de la
+//    celosía; un puesto vacío;
+//  · módulo criogénico (criorrefrigeradores Brayton, bombas y colector) con sus dos alas de radiadores;
+//  · cuatro tanques de almacenamiento a granel (LH₂, 6,8 m × 28 m) con aislamiento multicapa plateado;
+//  · bus de aviónica a popa con la antena, los rastreadores estelares y dos alas solares enrollables que siguen al Sol.
+// Celosía central de 3,2 m de lado y 80 m, con largueros, marcos y diagonales; el detalle fino (pasamanos, pernos,
+// abrazaderas) sólo se dibuja de cerca.
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import type { StationModel } from './station.ts';
-import { mliTextures } from './exterior.ts';
-import { mliColor } from './exteriorFx.ts';
+import { canvas, rng, mliTextures, betaClothTextures, hullTextures, decalTexture, strut } from './exterior.ts';
+import { mliColor, radiatorTextures2, solarCells, solarBackTex, microDetail, dishTexture } from './exteriorFx.ts';
+import { mergeStatic } from './merge.ts';
 
 export const DEPOT_PORT_Z = 45;
+
+type V = THREE.Vector3;
+const P = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+/** Punto a radio r del eje Z, en el ángulo a (rad) y la altura z. */
+const pol = (a: number, r: number, z: number) => P(Math.cos(a) * r, Math.sin(a) * r, z);
+const DEG = Math.PI / 180;
+
+// ───────────────────────────── luces de posición (un solo punto por luz, una sola llamada de dibujo) ─────────────────────────────
+/** 0 fija · 1 destello (80 ms cada 1,2 s) · 2 latido lento · 3 destello doble de baliza */
+export type MarkerKind = 0 | 1 | 2 | 3;
+export interface Marker { p: V; color: number; size: number; kind?: MarkerKind; phase?: number }
+/**
+ * Luces de posición y de trabajo vistas de lejos: un punto aditivo por luz (núcleo nítido y halo), con el tamaño físico
+ * de la lámpara y un mínimo de un par de píxeles (no desaparecen a cientos de metros, como pasa en la realidad con una
+ * luz de verdad). Escribe la profundidad logarítmica del resto de la escena.
+ */
+export function markerLights(list: Marker[]) {
+  const n = list.length, pos = new Float32Array(n * 3), col = new Float32Array(n * 3), sz = new Float32Array(n), ph = new Float32Array(n), kd = new Float32Array(n);
+  const c = new THREE.Color(), r = rng(4242);
+  list.forEach((m, i) => { pos.set([m.p.x, m.p.y, m.p.z], i * 3); c.setHex(m.color); col.set([c.r, c.g, c.b], i * 3); sz[i] = m.size; ph[i] = m.phase ?? r(); kd[i] = m.kind ?? 0; });
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('tint', new THREE.BufferAttribute(col, 3));
+  g.setAttribute('size', new THREE.BufferAttribute(sz, 1)); g.setAttribute('phase', new THREE.BufferAttribute(ph, 1)); g.setAttribute('kind', new THREE.BufferAttribute(kd, 1));
+  const mat = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false,
+    uniforms: { uTime: { value: 0 }, uPx: { value: 800 }, uOn: { value: 1 } },
+    vertexShader: `#include <common>
+#include <logdepthbuf_pars_vertex>
+attribute vec3 tint; attribute float size; attribute float phase; attribute float kind;
+uniform float uTime; uniform float uPx; uniform float uOn;
+varying vec3 vC; varying float vA;
+void main(){
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  gl_Position = projectionMatrix * mv;
+  #include <logdepthbuf_vertex>
+  float t = uTime + phase * 7.0, b = 1.0;
+  if (kind > 0.5 && kind < 1.5) b = step(fract(t / 1.2), 0.07);
+  else if (kind > 1.5 && kind < 2.5) b = 0.35 + 0.65 * pow(0.5 + 0.5 * sin(t * 2.4), 2.0);
+  else if (kind > 2.5) { float f = fract(t / 2.0); b = step(f, 0.05) + step(0.14, f) * step(f, 0.19); }
+  vA = b * uOn; vC = tint;
+  float px = size * uPx / max(0.5, -mv.z);
+  gl_PointSize = vA > 0.001 ? clamp(px * 6.0, 3.0, 48.0) : 0.0;
+}`,
+    fragmentShader: `#include <common>
+#include <logdepthbuf_pars_fragment>
+varying vec3 vC; varying float vA;
+void main(){
+  #include <logdepthbuf_fragment>
+  vec2 p = gl_PointCoord - 0.5; float r2 = dot(p, p) * 4.0;
+  float a = (exp(-r2 * 26.0) * 2.2 + exp(-r2 * 6.0) * 0.35) * vA;
+  if (a < 0.004) discard;
+  gl_FragColor = vec4(vC * a, a);
+}`,
+  });
+  const points = new THREE.Points(g, mat);
+  points.frustumCulled = false; points.renderOrder = 6; points.castShadow = false; points.receiveShadow = false;
+  const vs = new THREE.Vector2();
+  points.onBeforeRender = (renderer, _s, cam) => {
+    const pc = cam as THREE.PerspectiveCamera;
+    if (pc.isPerspectiveCamera) mat.uniforms.uPx.value = renderer.getDrawingBufferSize(vs).y / (2 * Math.tan(pc.fov * DEG / 2));
+  };
+  return { points, mat, setTime(now: number) { mat.uniforms.uTime.value = now; } };
+}
+
+// ───────────────────────────── luz de relleno de los exteriores (nave capital y depósito) ─────────────────────────────
+/**
+ * Relleno compartido por los materiales de la Albatros y del depósito: el lado en sombra nunca queda en negro puro (la
+ * Tierra y la Luna llenas, el depósito y la nave iluminándose entre sí); es lo que hace el ojo, y lo que hace cualquier
+ * fotografía expuesta para la parte iluminada. Dos términos, sólo en estos materiales (una luz de verdad bañaría
+ * también planetas y estaciones):
+ *  · relleno difuso frío que llega desde detrás de la cámara (más fuerte en las caras que la miran: modela el volumen);
+ *  · borde: un filo tenue en las siluetas, de la luz que rebota en el resto de la estructura.
+ * setFill escala los dos (la nave en tránsito o lejos de todo queda más oscura).
+ */
+const FILL_U = { uFillCol: { value: new THREE.Color(0.05, 0.058, 0.074) }, uRimCol: { value: new THREE.Color(0.05, 0.068, 0.1) } };
+const FILL_BASE = { fill: FILL_U.uFillCol.value.clone(), rim: FILL_U.uRimCol.value.clone() };
+export function setExteriorFill(k: number) { FILL_U.uFillCol.value.copy(FILL_BASE.fill).multiplyScalar(k); FILL_U.uRimCol.value.copy(FILL_BASE.rim).multiplyScalar(k); }
+/** Aplica el relleno a todos los MeshStandardMaterial opacos bajo root (una sola vez por material). */
+export function applyExteriorFill(root: THREE.Object3D, skip: Set<THREE.Material> = new Set()) {
+  const done = new Set<THREE.Material>();
+  root.traverse(o => {
+    const mm = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+    if (!mm) return;
+    for (const m of Array.isArray(mm) ? mm : [mm]) {
+      const st = m as THREE.MeshStandardMaterial;
+      if (done.has(m) || skip.has(m) || !st.isMeshStandardMaterial || st.userData.fill || (st.transparent && st.opacity < 0.99)) continue;
+      done.add(m); st.userData.fill = true;
+      const prev = st.onBeforeCompile;
+      st.onBeforeCompile = (sh, r) => {
+        prev?.call(st, sh, r);
+        sh.uniforms.uFillCol = FILL_U.uFillCol; sh.uniforms.uRimCol = FILL_U.uRimCol;
+        sh.fragmentShader = sh.fragmentShader
+          .replace('#include <common>', '#include <common>\nuniform vec3 uFillCol; uniform vec3 uRimCol;')
+          .replace('#include <lights_physical_fragment>', `#include <lights_physical_fragment>
+{
+  float nvF = clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
+  // el metal casi no tiene difuso: su relleno es un reflejo apagado del mismo cielo
+  vec3 alb = mix(diffuseColor.rgb, vec3(0.35) * diffuseColor.rgb + 0.12, metalnessFactor * 0.7);
+  totalEmissiveRadiance += alb * uFillCol * (0.3 + 0.7 * nvF) + uRimCol * pow(1.0 - nvF, 4.0) * (0.35 + 0.65 * alb);
+}`);
+      };
+      const pk = st.customProgramCacheKey.bind(st);
+      st.customProgramCacheKey = () => pk() + '|xfill';
+      st.needsUpdate = true;
+    }
+  });
+}
+
+/** Franja de rótulo sobre un cilindro de eje Z (centro cx, cy y radio r), en el ángulo th: el texto corre a lo largo de
+ *  +Z y se lee derecho visto desde afuera. span: alto angular. */
+function zStrip(cx: number, cy: number, r: number, th: number, z0: number, z1: number, span: number): THREE.BufferGeometry {
+  const nx = 16, ny = 6, pos: number[] = [], uv: number[] = [], idx: number[] = [];
+  for (let j = 0; j <= ny; j++) for (let i = 0; i <= nx; i++) {
+    const u = i / nx, v = j / ny, phi = th - (v - 0.5) * span;
+    pos.push(cx + r * Math.cos(phi), cy + r * Math.sin(phi), z0 + u * (z1 - z0)); uv.push(u, v);
+  }
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) { const a = j * (nx + 1) + i, b = a + nx + 1; idx.push(a, b, a + 1, a + 1, b, b + 1); }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx); g.computeVertexNormals(); return g;
+}
 
 export function buildDepotModel(): StationModel {
   const group = new THREE.Group();
   group.name = 'depot';
+  const add = <T extends THREE.Object3D>(o: T, parent: THREE.Object3D = group) => { parent.add(o); return o; };
+  const fineG = new THREE.Group(); group.add(fineG);
+  const addFine = <T extends THREE.Object3D>(o: T) => add(o, fineG);
+
+  // ── materiales ──
   const mliT = mliTextures(11), mliC = mliColor(11);
-  mliT.bump.repeat.set(4, 2); mliT.rough.repeat.set(4, 2); mliC.repeat.set(4, 2);
+  mliT.bump.repeat.set(5, 3); mliT.rough.repeat.set(5, 3); mliC.repeat.set(5, 3);
+  const goldT = mliTextures(23, 96), goldC = mliColor(23, 96);
+  for (const t of [goldT.bump, goldT.rough, goldC]) t.repeat.set(2, 2);
+  const hullT = hullTextures();
+  const beta = (rx: number, ry: number, color = 0xf2f0ea) => { const t = betaClothTextures(); t.map.repeat.set(rx, ry); t.bump.repeat.set(rx, ry); return new THREE.MeshStandardMaterial({ color, map: t.map, bumpMap: t.bump, bumpScale: 1.8, roughness: 0.92, metalness: 0 }); };
+  const stripeTex = (() => { const { c, x } = canvas(256, 32); for (let i = -2; i < 20; i++) { x.fillStyle = i % 2 ? '#1a1a1a' : '#e8b41c'; x.beginPath(); x.moveTo(i * 16, 32); x.lineTo(i * 16 + 16, 32); x.lineTo(i * 16 + 32, 0); x.lineTo(i * 16 + 16, 0); x.fill(); } const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = THREE.RepeatWrapping; t.repeat.set(8, 1); return t; })();
+  const solar = solarCells(), solarBack = solarBackTex();
+  const radT = radiatorTextures2();
   const M = {
-    mli: new THREE.MeshStandardMaterial({ color: 0xe2e4e6, map: mliC, bumpMap: mliT.bump, bumpScale: 2, roughnessMap: mliT.rough, roughness: 0.5, metalness: 0.45 }),
-    truss: new THREE.MeshStandardMaterial({ color: 0x9aa0a8, roughness: 0.45, metalness: 0.7 }),
-    dark: new THREE.MeshStandardMaterial({ color: 0x3a3f46, roughness: 0.5, metalness: 0.6 }),
-    alu: new THREE.MeshStandardMaterial({ color: 0xc4c9cf, roughness: 0.35, metalness: 0.85 }),
-    solar: new THREE.MeshStandardMaterial({ color: 0x1b2a55, roughness: 0.3, metalness: 0.4, side: THREE.DoubleSide }),
-    yellow: new THREE.MeshStandardMaterial({ color: 0xe8b41c, roughness: 0.55 }),
-    beacon: new THREE.MeshBasicMaterial({ color: 0xff3b30 }),
+    // tanques de granel: mantas MLI plateadas cosidas (cada una de otro lote) sobre el tanque de aluminio–litio
+    mli: new THREE.MeshStandardMaterial({ color: 0xd8dade, map: mliC, bumpMap: mliT.bump, bumpScale: 2.4, roughnessMap: mliT.rough, roughness: 0.55, metalness: 0.4 }),
+    gold: new THREE.MeshStandardMaterial({ color: 0xdcaa48, map: goldC, bumpMap: goldT.bump, bumpScale: 2.6, roughnessMap: goldT.rough, roughness: 0.5, metalness: 0.55 }),
+    tank: beta(12, 4),
+    hull: new THREE.MeshStandardMaterial({ map: hullT.map, bumpMap: hullT.bump, bumpScale: 1.2, roughnessMap: hullT.rough, roughness: 1, metalness: 0.08 }),
+    truss: new THREE.MeshStandardMaterial({ color: 0xa3a8ae, roughness: 0.42, metalness: 0.72 }),
+    node: new THREE.MeshStandardMaterial({ color: 0x5c626a, roughness: 0.5, metalness: 0.7 }),
+    dark: new THREE.MeshStandardMaterial({ color: 0x33373d, roughness: 0.55, metalness: 0.6 }),
+    alu: new THREE.MeshStandardMaterial({ color: 0xc4c9cf, roughness: 0.34, metalness: 0.88 }),
+    black: new THREE.MeshStandardMaterial({ color: 0x101114, roughness: 0.8, metalness: 0.1 }),
+    stripe: new THREE.MeshStandardMaterial({ map: stripeTex, roughness: 0.6 }),
+    rad: new THREE.MeshStandardMaterial({ map: radT.map, bumpMap: radT.bump, bumpScale: 1.0, roughnessMap: radT.rough, roughness: 0.9, metalness: 0.05, side: THREE.DoubleSide }),
+    cells: new THREE.MeshStandardMaterial({ map: solar.map, roughnessMap: solar.rough, roughness: 1, metalness: 0.35, color: 0xffffff }),
+    kapton: new THREE.MeshStandardMaterial({ map: solarBack, roughness: 0.7, metalness: 0.1 }),
+    arm: beta(2, 8, 0xf4f2ec),
+    rail: new THREE.MeshStandardMaterial({ color: 0xd9a92a, roughness: 0.5, metalness: 0.2 }),
+    beacon: new THREE.MeshBasicMaterial({ color: 0xff3b30, toneMapped: false }),
+    lamp: new THREE.MeshBasicMaterial({ color: 0xfff4dc, toneMapped: false }),
   };
-  const add = (g: THREE.BufferGeometry, m: THREE.Material, x = 0, y = 0, z = 0) => { const o = new THREE.Mesh(g, m); o.position.set(x, y, z); group.add(o); return o; };
-  // celosía central (cuatro largueros y marcos cada 8 m)
-  for (const [x, y] of [[1.4, 1.4], [-1.4, 1.4], [1.4, -1.4], [-1.4, -1.4]]) add(new THREE.BoxGeometry(0.25, 0.25, 84), M.truss, x, y, 0);
-  for (let z = -40; z <= 40; z += 8) { add(new THREE.BoxGeometry(3.05, 0.18, 0.18), M.truss, 0, 1.4, z); add(new THREE.BoxGeometry(3.05, 0.18, 0.18), M.truss, 0, -1.4, z); add(new THREE.BoxGeometry(0.18, 3.05, 0.18), M.truss, 1.4, 0, z); add(new THREE.BoxGeometry(0.18, 3.05, 0.18), M.truss, -1.4, 0, z); }
-  // puerto de acople: módulo cilíndrico con el anillo de captura en el plano de acople
-  const mod = add(new THREE.CylinderGeometry(2.0, 2.0, 5, 32), M.alu, 0, 0, DEPOT_PORT_Z - 3.5); mod.rotation.x = Math.PI / 2;
-  const ring = add(new THREE.TorusGeometry(1.1, 0.12, 12, 40), M.dark, 0, 0, DEPOT_PORT_Z - 0.4); ring.rotation.set(0, 0, 0);
-  const adapter = add(new THREE.CylinderGeometry(1.0, 1.3, 1.2, 32), M.alu, 0, 0, DEPOT_PORT_Z - 0.8); adapter.rotation.x = Math.PI / 2;
-  // tanques desmontables: tres anillos de seis alrededor de la celosía
-  const tankG = new THREE.CapsuleGeometry(2.6, 18.8, 8, 28);
-  const tanks: THREE.Mesh[] = [];
-  for (const [ringI, z] of [-28, -4, 20].entries()) for (let k = 0; k < 6; k++) {
-    const a = (k / 6) * Math.PI * 2 + (ringI % 2) * (Math.PI / 6);
-    const t = add(tankG, M.mli, Math.cos(a) * 7.4, Math.sin(a) * 7.4, z);
-    t.rotation.x = Math.PI / 2;
-    tanks.push(t);
-    // brazo de sujeción a la celosía
-    const arm = add(new THREE.BoxGeometry(4.8, 0.22, 0.22), M.truss, Math.cos(a) * 3.9, Math.sin(a) * 3.9, z);
-    arm.rotation.z = a;
+  microDetail(M.truss, { mode: 1, freq: 220, amp: 0.05, near: 0.8, far: 6, rough: 0.6 });
+  microDetail(M.alu, { mode: 1, freq: 260, amp: 0.05, near: 0.8, far: 5, rough: 0.6 });
+  microDetail(M.hull, { mode: 0, freq: 60, amp: 0.05, far: 9, rough: 0.5 });
+  microDetail(M.mli, { mode: 2, freq: 6, amp: 0.09, near: 3, far: 24, rough: 0.5 });
+  microDetail(M.gold, { mode: 2, freq: 10, amp: 0.1, near: 2, far: 16, rough: 0.4 });
+  const markers: Marker[] = [];
+
+  /** Cilindro de eje Z de zA a zB (zA < zB) con radios rA → rB. */
+  const cylZ = (zA: number, zB: number, rA: number, rB: number, mat: THREE.Material, seg = 32, open = false, x = 0, y = 0) => {
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(rB, rA, zB - zA, seg, 1, open), mat); m.rotation.x = Math.PI / 2; m.position.set(x, y, (zA + zB) / 2); return add(m);
+  };
+  const ringZ = (z: number, r: number, tube: number, mat: THREE.Material, x = 0, y = 0, seg = 64) => { const t = new THREE.Mesh(new THREE.TorusGeometry(r, tube, 8, seg), mat); t.position.set(x, y, z); return add(t); };
+  const box = (p: V, sx: number, sy: number, sz: number, mat: THREE.Material, rad = 0.04, fine = false) => { const b = new THREE.Mesh(new RoundedBoxGeometry(sx, sy, sz, 2, Math.min(rad, sx / 2.1, sy / 2.1, sz / 2.1)), mat); b.position.copy(p); return fine ? addFine(b) : add(b); };
+  const label = (tex: THREE.Texture) => new THREE.MeshStandardMaterial({ map: tex, transparent: true, roughness: 0.75, polygonOffset: true, polygonOffsetFactor: -2, side: THREE.DoubleSide, depthWrite: false });
+
+  // ══════════════ celosía central ══════════════
+  const TW = 1.6, TZ0 = -40, TZ1 = 40, BAY = 4;
+  const corner = [P(TW, TW, 0), P(-TW, TW, 0), P(-TW, -TW, 0), P(TW, -TW, 0)];
+  const cAt = (i: number, z: number) => P(corner[(i + 4) % 4].x, corner[(i + 4) % 4].y, z);
+  for (let i = 0; i < 4; i++) add(strut(cAt(i, TZ0 - 0.3), cAt(i, TZ1 + 0.3), 0.11, M.truss, 10));
+  for (let b = 0, z = TZ0; z <= TZ1 + 1e-6; z += BAY, b++) {
+    for (let i = 0; i < 4; i++) {
+      add(strut(cAt(i, z), cAt(i + 1, z), 0.065, M.truss, 8));
+      box(cAt(i, z), 0.36, 0.36, 0.36, M.node, 0.05);
+      if (z < TZ1 - 1e-6) { const up = (b + i) % 2 === 0; add(strut(cAt(i, up ? z : z + BAY), cAt(i + 1, up ? z + BAY : z), 0.045, M.truss, 6)); }
+    }
+    // diagonal de cada marco (rigidez a la torsión)
+    add(strut(cAt(b % 2, z), cAt(b % 2 + 2, z), 0.04, M.truss, 6));
+    if (b % 2 === 0) { const ci = b % 4 < 2 ? 0 : 2; markers.push({ p: cAt(ci, z).add(P(Math.sign(corner[ci].x) * 0.22, Math.sign(corner[ci].y) * 0.22, 0)), color: 0xffb04a, size: 0.05, kind: 0 }); }
   }
-  // bandas amarillas de las asas de agarre del brazo
-  for (const t of tanks) { const b = new THREE.Mesh(new THREE.CylinderGeometry(2.66, 2.66, 0.6, 28, 1, true), M.yellow); b.rotation.x = Math.PI / 2; b.position.copy(t.position); group.add(b); }
-  // paneles solares de los criocoolers
-  for (const sgn of [1, -1]) {
-    add(new THREE.BoxGeometry(0.3, 0.3, 14), M.truss, sgn * 9, 0, -38).rotation.set(0, Math.PI / 2, 0);
-    const p = add(new THREE.BoxGeometry(26, 0.08, 9), M.solar, sgn * 30, 0, -38);
-    p.rotation.set(0, 0, 0);
+  // líneas de transferencia por dentro de la celosía: LH₂ (con aislación de vacío dorada) y retorno de gas, con
+  // abrazaderas cada 4 m, del colector del módulo criogénico al nodo
+  add(strut(P(0.85, 0.85, 0.4), P(0.85, 0.85, 36.5), 0.17, M.gold, 14));
+  add(strut(P(-0.85, 0.85, 0.4), P(-0.85, 0.85, 36.5), 0.1, M.alu, 10));
+  add(strut(P(0.85, -0.85, -36), P(0.85, -0.85, 36.5), 0.07, M.dark, 8));   // mazo de cables de potencia y datos
+  for (let z = 2; z < 36; z += 4) { addFine(strut(P(0.85, 0.85, z), P(TW, TW, z), 0.03, M.dark, 6)); addFine(strut(P(-0.85, 0.85, z), P(-TW, TW, z), 0.03, M.dark, 6)); }
+  for (let z = 6; z < 36; z += 8) { const bel = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.4, 16), M.alu); bel.rotation.x = Math.PI / 2; bel.position.set(0.85, 0.85, z); add(bel); }
+
+  // ══════════════ nodo de transferencia y adaptador de acople ══════════════
+  const NZ0 = 34.4, NZ1 = 43.6, NR = 2.2;
+  cylZ(NZ0 + 0.6, NZ1, NR, NR, M.hull, 48);
+  cylZ(NZ0, NZ0 + 0.6, 1.5, NR, M.hull, 48);
+  cylZ(NZ1, 44.4, NR, 1.35, M.hull, 48);
+  for (const z of [NZ0 + 0.6, 37.6, 40.6, NZ1]) ringZ(z, NR + 0.02, 0.06, M.alu);
+  // adaptador: anillo de captura con tres pétalos guía (el de la nave encaja por dentro)
+  cylZ(44.4, 44.95, 1.32, 1.2, M.node, 40);
+  ringZ(44.75, 1.1, 0.12, M.dark, 0, 0, 40);
+  for (let k = 0; k < 3; k++) { const a = (k / 3) * Math.PI * 2 + Math.PI / 6, d = pol(a, 1, 0); const pet = box(pol(a, 1.18, 44.92), 0.36, 0.36, 0.1, M.alu, 0.02); pet.quaternion.setFromUnitVectors(P(0, 1, 0), d); }
+  // pestillos de captura y conectores de las líneas de transferencia (la nave los recibe en su adaptador)
+  for (let k = 0; k < 8; k++) box(pol((k / 8) * Math.PI * 2, 1.45, 44.55), 0.22, 0.22, 0.3, M.dark, 0.03, true);
+  // blanco de acople: cruz blanca sobre placa negra en un mástil (la cámara de la nave lo centra)
+  {
+    const tb = P(0.95, -0.85, 44.4);
+    add(strut(tb, tb.clone().add(P(0, 0, 0.45)), 0.025, M.alu));
+    const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.02, 24), M.black); plate.rotation.x = Math.PI / 2; plate.position.copy(tb).add(P(0, 0, 0.46)); add(plate);
+    const white = new THREE.MeshBasicMaterial({ color: 0xe8e8e8 });
+    for (const [w, h] of [[0.32, 0.045], [0.045, 0.32]]) { const bar = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.012), white); bar.position.copy(tb).add(P(0, 0, 0.475)); add(bar); }
   }
-  // brazo robótico (dos tramos) junto al puerto
-  add(new THREE.CylinderGeometry(0.35, 0.35, 14, 12), M.alu, 3.2, 0, 34).rotation.set(0, 0, Math.PI / 2.6);
-  add(new THREE.CylinderGeometry(0.3, 0.3, 12, 12), M.alu, 8.5, 2.5, 30).rotation.set(0.6, 0, 0.3);
-  // baliza
-  const beacon = add(new THREE.SphereGeometry(0.35, 12, 8), M.beacon, 0, 2.2, DEPOT_PORT_Z - 6);
-  const allMats = Object.values(M).filter((m): m is THREE.MeshStandardMaterial => m instanceof THREE.MeshStandardMaterial);
+  // rótulo del nodo
+  {
+    const lbl = label(decalTexture([{ text: 'DEPÓSITO DE PROPELENTE', size: 120, color: '#1d2836', weight: 800 }, { text: 'LH₂  ·  N₂H₄  ·  SIN TRIPULACIÓN  ·  NO ACERCARSE SIN PERMISO', size: 46, color: '#8a2a1a', weight: 700 }], 2048, 300));
+    for (const th of [90 * DEG, -90 * DEG]) add(new THREE.Mesh(zStrip(0, 0, NR + 0.012, th, 35.6, 43.2, 0.62), lbl));
+  }
+  // focos de aproximación del nodo: cuatro cajas sobre el anillo de proa apuntadas a la nave acoplada
+  const portFloods: THREE.SpotLight[] = [];
+  for (let k = 0; k < 4; k++) {
+    const a = (45 + k * 90) * DEG, p = pol(a, NR + 0.3, 43.7);
+    const fx = box(p, 0.42, 0.42, 0.34, M.dark, 0.05); fx.quaternion.setFromUnitVectors(P(0, 0, 1), pol(a, 0.25, 1).normalize());
+    const lens = new THREE.Mesh(new THREE.CircleGeometry(0.15, 16), M.lamp); lens.position.copy(p).add(P(0, 0, 0.18)); add(lens);
+    markers.push({ p: p.clone().add(P(0, 0, 0.25)), color: 0xfff1d8, size: 0.16, kind: 0 });
+    if (k === 1 || k === 3) {
+      const sl = new THREE.SpotLight(0xfff1d6, 650, 70, 0.62, 0.55, 1.6); sl.position.copy(p).add(P(0, 0, 0.3)); sl.target.position.copy(pol(a, 4.6, 58)); sl.visible = false;
+      group.add(sl, sl.target); portFloods.push(sl);
+    }
+  }
+  // luces de posición del nodo: verde a +X, roja a −X, baliza roja arriba, aproximación blanca alrededor del anillo
+  markers.push({ p: P(NR + 0.2, 0, 42.2), color: 0x2aff5a, size: 0.12 }, { p: P(-NR - 0.2, 0, 42.2), color: 0xff2a1a, size: 0.12 });
+  for (let k = 0; k < 3; k++) markers.push({ p: pol((k / 3) * Math.PI * 2 - Math.PI / 2, 1.5, 44.98), color: 0xe8f0ff, size: 0.08, kind: 2, phase: k / 3 });
+  const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.2, 12, 8), M.beacon); beacon.position.set(0, NR + 0.55, 39.0); group.add(beacon);
+  add(strut(P(0, NR, 39.0), P(0, NR + 0.4, 39.0), 0.08, M.dark));
+  markers.push({ p: P(0, NR + 0.6, 39.0), color: 0xff3020, size: 0.45, kind: 3 });
+  // pasamanos amarillos a lo largo del nodo
+  for (const deg of [30, 150, 210, 330]) {
+    const d = pol(deg * DEG, 1, 0);
+    addFine(strut(P(d.x * (NR + 0.14), d.y * (NR + 0.14), 35.4), P(d.x * (NR + 0.14), d.y * (NR + 0.14), 43.0), 0.022, M.rail, 8));
+    for (let z = 35.4; z <= 43.01; z += 0.76) addFine(strut(P(d.x * NR, d.y * NR, z), P(d.x * (NR + 0.15), d.y * (NR + 0.15), z), 0.015, M.rail, 6));
+  }
+  // esferas de hidracina a los costados del nodo (titanio con manta dorada), con su línea
+  for (const s of [1, -1]) {
+    const c = P(0, s * 3.75, 36.8);
+    const sph = new THREE.Mesh(new THREE.SphereGeometry(1.25, 32, 20), M.gold); sph.position.copy(c); add(sph);
+    ringZ(36.8, 1.27, 0.05, M.dark, 0, s * 3.75, 48);
+    for (const dz of [-0.9, 0.9]) add(strut(c.clone().add(P(0, -s * 1.0, dz)), P(0, s * (NR - 0.05), 36.8 + dz * 1.4), 0.07, M.alu));
+    add(strut(c.clone().add(P(0.5, -s * 0.9, 0.6)), P(0.6, s * 1.2, 41.0), 0.05, M.alu, 8));
+    box(c.clone().add(P(0, s * 1.3, 0)), 0.3, 0.2, 0.3, M.dark, 0.03, true);
+  }
+
+  // ══════════════ cargador de tanques desmontables (los de la Albatros) ══════════════
+  const TR = 2.57, TL = 32, MAG_R = 6.5, MZ0 = 2.2, MZ1 = MZ0 + TL, MZC = (MZ0 + MZ1) / 2;
+  const tankGeo = new THREE.CapsuleGeometry(TR, TL - 2 * TR, 10, 40);
+  const bandGeo = new THREE.CylinderGeometry(TR + 0.03, TR + 0.03, 0.45, 40, 1, true);
+  const bands = [MZC - 11, MZC, MZC + 11];
+  const tr = rng(311);
+  const nearestCorner = (a: number) => { let best = 0, bd = 9; for (let i = 0; i < 4; i++) { const ca = Math.atan2(corner[i].y, corner[i].x); let d = Math.abs(Math.atan2(Math.sin(a - ca), Math.cos(a - ca))); if (d < bd) { bd = d; best = i; } } return best; };
+  const MAG_EMPTY = 270;   // un puesto vacío: su tanque ya se entregó
+  for (let k = 0; k < 6; k++) {
+    const deg = 30 + k * 60, a = deg * DEG, d = pol(a, 1, 0), cx = d.x * MAG_R, cy = d.y * MAG_R;
+    const full = deg !== MAG_EMPTY;
+    if (full) {
+      const m = new THREE.Mesh(tankGeo, (() => { const mm = M.tank.clone(), age = tr(); mm.color.setRGB(0.95 - 0.03 * age, 0.94 - 0.06 * age, 0.92 - 0.12 * age); return mm; })());
+      m.rotation.x = Math.PI / 2; m.position.set(cx, cy, MZC); add(m);
+      for (const z of bands) { const b = new THREE.Mesh(bandGeo, M.stripe); b.rotation.x = Math.PI / 2; b.position.set(cx, cy, z); add(b); }
+      // agarre normalizado del brazo (placa, perno con leva y blanco de alineación), hacia afuera
+      const q = new THREE.Quaternion().setFromUnitVectors(P(0, 1, 0), d), base = P(cx, cy, MZC + 6).addScaledVector(d, TR);
+      const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.46, 0.08, 20), M.dark); plate.position.copy(base).addScaledVector(d, 0.04); plate.quaternion.copy(q); add(plate);
+      const pin = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.5, 10), M.alu); pin.position.copy(base).addScaledVector(d, 0.3); pin.quaternion.copy(q); add(pin);
+      const tgt = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.04, 0.5), M.black); tgt.position.copy(base).add(P(0, 0, -0.8)).addScaledVector(d, 0.42); tgt.quaternion.copy(q); add(tgt);
+      add(strut(base.clone().add(P(0, 0, -0.8)), base.clone().add(P(0, 0, -0.8)).addScaledVector(d, 0.4), 0.03, M.alu));
+      // rótulo a lo largo del tanque
+      const id = decalTexture([{ text: `T-${String(13 + k).padStart(2, '0')}`, size: 170, color: '#1f2a38', weight: 800 }, { text: 'LH₂ · 46 t · LLENO · LISTO PARA ENTREGA', size: 44, color: '#8a2a1a', weight: 700 }], 1024, 280);
+      add(new THREE.Mesh(zStrip(cx, cy, TR + 0.02, a, MZC - 9.5, MZC - 3.0, 0.68), label(id)));
+      // acople de rotura seca a popa y su línea al colector
+      const cpl = cylZ(MZ0 - 0.35, MZ0 + 0.1, 0.17, 0.17, M.alu, 16, false, cx, cy); void cpl;
+      add(strut(P(cx, cy, MZ0 - 0.3), pol(a, 2.62, 0.4), 0.09, M.gold, 10));
+    }
+    // cuna: en cada banda, dos montantes desde los largueros de la celosía hasta la silla y dos cierres motorizados
+    for (const z of [bands[0], bands[2]]) {
+      for (const s of [1, -1]) {
+        const qa = a + Math.PI - s * 0.72, q = P(cx + Math.cos(qa) * (TR + 0.1), cy + Math.sin(qa) * (TR + 0.1), z);
+        const ci = nearestCorner(a + s * 0.62);
+        add(strut(cAt(ci, z), q, 0.085, M.truss, 8));
+        add(strut(cAt(ci, z + (z > MZC ? -BAY / 2 : BAY / 2)), q, 0.05, M.truss, 6));
+        const latch = box(q, 0.3, 0.3, 0.55, full ? M.dark : M.node, 0.04); latch.quaternion.setFromUnitVectors(P(1, 0, 0), P(Math.cos(qa), Math.sin(qa), 0));
+        if (!full) markers.push({ p: q.clone().add(P(0, 0, 0.35)), color: 0x40ff70, size: 0.05, kind: 2 });
+      }
+    }
+  }
+  // colector anular del cargador (alrededor de la celosía) y sus válvulas
+  ringZ(0.4, 2.62, 0.15, M.gold, 0, 0, 64);
+  for (let k = 0; k < 6; k++) box(pol((30 + k * 60) * DEG, 2.62, 0.4), 0.42, 0.42, 0.5, M.dark, 0.05);
+
+  // ══════════════ módulo criogénico y radiadores ══════════════
+  {
+    const z0 = -3.7, z1 = -0.6;
+    const oct = new THREE.Mesh(new THREE.CylinderGeometry(3.1, 3.1, z1 - z0, 8, 1, false), M.gold); oct.rotation.x = Math.PI / 2; oct.rotation.y = Math.PI / 8; oct.position.z = (z0 + z1) / 2; add(oct);
+    for (const z of [z0, z1]) { const r8 = new THREE.Mesh(new THREE.CylinderGeometry(3.18, 3.18, 0.18, 8, 1, false), M.node); r8.rotation.x = Math.PI / 2; r8.rotation.y = Math.PI / 8; r8.position.z = z; add(r8); }
+    // cuatro criorrefrigeradores (cabezas frías hacia el colector)
+    for (let k = 0; k < 4; k++) { const a = (k * 90 + 45) * DEG; const u = cylZ(z1, z1 + 1.0, 0.42, 0.42, M.alu, 20, false, Math.cos(a) * 2.2, Math.sin(a) * 2.2); void u; box(pol(a, 3.25, (z0 + z1) / 2), 0.7, 0.7, 1.4, M.dark, 0.06); }
+    // radiadores de los criorrefrigeradores: dos alas a ±Y, de canto al Sol cuando el depósito apunta su eje a él
+    for (const s of [1, -1]) {
+      for (let k = 0; k < 3; k++) {
+        const y0 = 3.6 + k * 6.2, pan = new THREE.Mesh(new THREE.BoxGeometry(0.05, 6.0, 4.2), (() => { const m = M.rad.clone(); const g = 0.92 + 0.08 * tr(); m.color.setRGB(g, g, g * 0.97); return m; })());
+        pan.position.set(0, s * (y0 + 3.0), -1.9); add(pan);
+      }
+      for (const z of [-4.05, 0.25]) add(strut(P(0, s * 3.1, z), P(0, s * 22.4, z), 0.06, M.alu, 8));
+      add(strut(P(0, s * 3.1, -1.9), P(0, s * 22.4, -1.9), 0.09, M.gold, 10));
+      for (let k = 1; k < 3; k++) add(strut(P(0, s * (3.6 + k * 6.2), -4.05), P(0, s * (3.6 + k * 6.2), 0.25), 0.04, M.dark, 6));
+      markers.push({ p: P(0, s * 22.6, -1.9), color: 0xffffff, size: 0.18, kind: 1, phase: s > 0 ? 0 : 0.5 });
+    }
+  }
+
+  // ══════════════ tanques de almacenamiento a granel ══════════════
+  {
+    const BR = 3.4, BL = 28, BZ0 = -32.2, BZC = BZ0 + BL / 2, RB = 6.3;
+    const geo = new THREE.CapsuleGeometry(BR, BL - 2 * BR, 12, 56);
+    const lblTex = decalTexture([{ text: 'LH₂  ·  ALMACENAMIENTO', size: 120, color: '#26303e', weight: 800 }, { text: '220 t  ·  20 K  ·  NO PERFORAR', size: 54, color: '#8a2a1a', weight: 700 }], 2048, 300);
+    const lbl = label(lblTex);
+    for (let k = 0; k < 4; k++) {
+      const a = (45 + k * 90) * DEG, d = pol(a, 1, 0), cx = d.x * RB, cy = d.y * RB;
+      const mat = M.mli.clone(); const tone = 0.94 + 0.08 * tr(); mat.color.setRGB(0.85 * tone, 0.86 * tone, 0.88 * tone);
+      const m = new THREE.Mesh(geo, mat); m.rotation.x = Math.PI / 2; m.position.set(cx, cy, BZC); add(m);
+      // aros estructurales (por fuera de la manta) y cuatro flejes a lo largo
+      for (const z of [BZ0 + 6, BZC - 4.5, BZC + 4.5, BZ0 + BL - 6]) ringZ(z, BR + 0.03, 0.05, M.dark, cx, cy, 56);
+      for (let j = 0; j < 4; j++) { const b = a + j * Math.PI / 2 + Math.PI / 4; add(strut(P(cx + Math.cos(b) * (BR + 0.04), cy + Math.sin(b) * (BR + 0.04), BZ0 + 5.6), P(cx + Math.cos(b) * (BR + 0.04), cy + Math.sin(b) * (BR + 0.04), BZ0 + BL - 5.6), 0.04, M.dark, 6)); }
+      // cuna: montante radial desde la esquina de la celosía y dos riostras
+      for (const z of [BZ0 + 6, BZ0 + BL - 6]) {
+        const ci = nearestCorner(a), inner = P(cx, cy, z).addScaledVector(d, -BR - 0.05);
+        add(strut(cAt(ci, z), inner, 0.14, M.truss, 10));
+        for (const s of [1, -1]) add(strut(cAt(ci + s, z), P(cx, cy, z).add(pol(a + Math.PI - s * 0.8, BR + 0.05, 0)), 0.07, M.truss, 8));
+        box(inner, 0.5, 0.5, 0.5, M.node, 0.05);
+      }
+      add(new THREE.Mesh(zStrip(cx, cy, BR + 0.015, a, BZC - 1.5, BZC + 8.5, 0.5), lbl));
+      // domo de proa: válvula de venteo y línea al módulo criogénico
+      const dome = P(cx, cy, BZ0 + BL + 0.05);
+      cylZ(dome.z - 0.3, dome.z + 0.25, 0.32, 0.26, M.alu, 16, false, cx, cy);
+      add(strut(dome.clone().add(P(0, 0, 0.2)), pol(a, 2.4, -3.7), 0.1, M.gold, 10));
+      box(P(cx, cy, BZ0 - 0.1), 0.6, 0.6, 0.4, M.dark, 0.05);
+    }
+  }
+
+  // ══════════════ bus de aviónica, antena y alas solares ══════════════
+  {
+    const bz = -40.5;
+    box(P(0, 0, bz), 4.4, 4.4, 6.0, M.gold, 0.12);
+    for (const z of [bz - 3, bz + 3]) { const fr = box(P(0, 0, z), 4.6, 4.6, 0.25, M.node, 0.06); void fr; }
+    // tapas de los radiadores del bus en ±X (blancas) y rótulo
+    for (const s of [1, -1]) { const rp = new THREE.Mesh(new THREE.BoxGeometry(0.06, 3.6, 4.8), M.rad); rp.position.set(s * 2.24, 0, bz); add(rp); }
+    // antena de alta ganancia (fija hacia −Y) y rastreadores estelares
+    const dishPts: THREE.Vector2[] = []; for (let i = 0; i <= 16; i++) { const t = i / 16; dishPts.push(new THREE.Vector2(t * 1.6, t * t * 0.4)); }
+    const dish = new THREE.Mesh(new THREE.LatheGeometry(dishPts, 40), new THREE.MeshStandardMaterial({ map: dishTexture(), roughness: 0.55, metalness: 0.1, side: THREE.DoubleSide }));
+    dish.rotation.x = Math.PI; dish.position.set(0, -3.6, bz - 1); add(dish);
+    add(strut(P(0, -2.2, bz - 1), P(0, -3.6, bz - 1), 0.1, M.alu));
+    add(strut(P(0, -3.6, bz - 1), P(0, -4.6, bz - 1), 0.03, M.alu, 6));
+    for (const s of [1, -1]) { const st = box(P(s * 1.2, 2.45, bz - 2.2), 0.4, 0.5, 0.4, M.dark, 0.04); void st; const sh = cylZ(bz - 2.2, bz - 1.6, 0.18, 0.24, M.black, 14, true, s * 1.2, 2.45); sh.rotation.x = Math.PI / 4; }
+    markers.push({ p: P(2.3, 2.3, bz - 3.2), color: 0xffffff, size: 0.2, kind: 1, phase: 0.25 }, { p: P(-2.3, -2.3, bz - 3.2), color: 0xffffff, size: 0.2, kind: 1, phase: 0.75 });
+  }
+  const wings: THREE.Group[] = [];
+  {
+    const bz = -40.5, WL = 30, WW = 3.9, GAP = 0.7;
+    for (const s of [1, -1]) {
+      // cardán beta (tambor) y mástil corto hasta la raíz del ala
+      const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 1.0, 24), M.node); drum.rotation.z = Math.PI / 2; drum.position.set(s * 2.9, 0, bz); add(drum);
+      add(strut(P(s * 2.2, 0, bz), P(s * 4.8, 0, bz), 0.2, M.alu, 12));
+      const w = new THREE.Group(); w.position.set(s * 4.8, 0, bz); add(w); wings.push(w);
+      // dos mantas a los lados del mástil enrollable, cajas de estiba en la raíz y en la punta
+      const mastG = new THREE.Group(); w.add(mastG);
+      for (const sy of [1, -1]) {
+        const cy = sy * (GAP / 2 + WW / 2);
+        const front = new THREE.Mesh(new THREE.PlaneGeometry(WL, WW), M.cells); front.position.set(s * (WL / 2 + 0.4), cy, 0.012); w.add(front);
+        const back = new THREE.Mesh(new THREE.PlaneGeometry(WL, WW), M.kapton); back.rotation.y = Math.PI; back.position.set(s * (WL / 2 + 0.4), cy, -0.012); w.add(back);
+        for (const xr of [0.15, WL + 0.65]) { const bx = new THREE.Mesh(new RoundedBoxGeometry(0.5, WW + 0.2, 0.32, 2, 0.04), M.dark); bx.position.set(s * xr, cy, 0); w.add(bx); }
+        // cables de tensión por los bordes
+        for (const e of [WW / 2 - 0.03, -WW / 2 + 0.03]) w.add(strut(P(s * 0.4, cy + e, 0), P(s * (WL + 0.4), cy + e, 0), 0.012, M.alu, 4));
+      }
+      // mástil de celosía triangular entre las mantas
+      const tri = [P(0, 0.22, 0.13), P(0, -0.22, 0.13), P(0, 0, -0.25)];
+      for (const c of tri) mastG.add(strut(c.clone().setX(s * 0.2), c.clone().setX(s * (WL + 0.6)), 0.025, M.alu, 6));
+      for (let i = 0; i <= 30; i++) { const x = s * (0.2 + i * WL / 30); for (let j = 0; j < 3; j++) mastG.add(strut(tri[j].clone().setX(x), tri[(j + 1) % 3].clone().setX(x + (i < 30 ? s * WL / 60 : 0)), 0.012, M.alu, 4)); }
+      markers.push({ p: P(s * (4.8 + WL + 0.9), 0, bz), color: s > 0 ? 0x2aff5a : 0xff2a1a, size: 0.14 });
+    }
+  }
+
+  // ══════════════ brazo robótico ══════════════
+  // pedestal en el costado −X del nodo; dos plumas de 16,5 m y la muñeca con el efector (2,6 m). Acoplada la nave,
+  // va y viene entre los dos tanques del costado de la nave que da al brazo; sin nave, queda plegado contra el cargador.
+  const L1 = 16.5, L2 = 16.5, LW = 2.6;
+  const S = P(-3.9, 0, 40.2);
+  box(P(-2.75, 0, 40.2), 1.4, 1.3, 1.6, M.node, 0.08);
+  add(strut(P(-2.2, 0.5, 38.6), P(-3.4, 0.3, 39.6), 0.08, M.alu)); add(strut(P(-2.2, -0.5, 38.6), P(-3.4, -0.3, 39.6), 0.08, M.alu));
+  const armG = new THREE.Group(); armG.name = 'depot-arm'; group.add(armG);
+  const turret = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.6, 0.9, 24), M.alu); turret.position.copy(S).add(P(-0.25, 0, 0)); turret.rotation.z = Math.PI / 2; armG.add(turret);
+  const jointGeo = new THREE.CylinderGeometry(0.52, 0.52, 1.15, 28), capGeo = new THREE.CylinderGeometry(0.36, 0.36, 1.3, 20);
+  const joint = () => { const j = new THREE.Group(); j.add(new THREE.Mesh(jointGeo, M.alu)); j.add(new THREE.Mesh(capGeo, M.dark)); armG.add(j); return j; };
+  const boom = (L: number, r: number) => {
+    const b = new THREE.Group();
+    const tube = new THREE.Mesh(new THREE.CylinderGeometry(r, r, L - 1.4, 24), M.arm); b.add(tube);
+    for (const s of [1, -1]) {
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(r + 0.07, r + 0.07, 0.75, 24), M.alu); col.position.y = s * (L / 2 - 0.55); b.add(col);
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(r + 0.02, 0.035, 6, 24), M.dark); ring.rotation.x = Math.PI / 2; ring.position.y = s * (L / 2 - 1.05); b.add(ring);
+    }
+    // caja de electrónica y mazo de cables a lo largo de la pluma
+    const eb = new THREE.Mesh(new RoundedBoxGeometry(0.5, 1.4, 0.36, 2, 0.05), M.dark); eb.position.set(r + 0.16, L * 0.18, 0); b.add(eb);
+    const harn = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, L - 2.4, 6), M.dark); harn.position.set(0, 0, r + 0.04); b.add(harn);
+    armG.add(b); return b;
+  };
+  const jS = joint(), jE = joint(), jW = joint(), b1 = boom(L1, 0.34), b2 = boom(L2, 0.31);
+  const eff = new THREE.Group(); armG.add(eff);
+  { const body = new THREE.Mesh(new THREE.CylinderGeometry(0.44, 0.44, LW - 0.6, 24), M.alu); body.position.y = (LW - 0.6) / 2 + 0.2; eff.add(body);
+    const snare = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.46, 0.35, 24, 1, true), M.dark); snare.position.y = LW - 0.25; eff.add(snare);
+    const cam = new THREE.Mesh(new RoundedBoxGeometry(0.3, 0.45, 0.3, 2, 0.04), M.dark); cam.position.set(0.58, LW * 0.55, 0); eff.add(cam);
+    const lens = new THREE.Mesh(new THREE.CircleGeometry(0.1, 14), M.lamp); lens.rotation.x = -Math.PI / 2; lens.position.set(0.58, LW * 0.55 + 0.23, 0); eff.add(lens); }
+  const armSpot = new THREE.SpotLight(0xfff4e0, 260, 30, 0.42, 0.5, 1.6); armSpot.visible = false; group.add(armSpot, armSpot.target);
+  const armLamp = new THREE.Sprite(new THREE.SpriteMaterial({ map: (() => { const { c, x } = canvas(64, 64), gr = x.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,250,235,1)'); gr.addColorStop(0.3, 'rgba(255,240,210,0.45)'); gr.addColorStop(1, 'rgba(255,240,210,0)'); x.fillStyle = gr; x.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })(), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
+  armLamp.scale.setScalar(1.1); armG.add(armLamp);
+  const tmp = { e: P(0, 0, 0), w: P(0, 0, 0), t: P(0, 0, 0), n: P(0, 0, 0), a: P(0, 0, 0), q: new THREE.Quaternion() };
+  const Y = P(0, 1, 0);
+  /** Coloca el brazo con la muñeca en W, el efector hacia T y el codo del lado de pref (cinemática inversa de dos tramos). */
+  const poseArm = (W: V, T: V, pref: V) => {
+    const sw = tmp.a.copy(W).sub(S); let d = sw.length(); const e = sw.normalize();
+    d = Math.max(Math.abs(L1 - L2) + 0.05, Math.min(L1 + L2 - 0.05, d));
+    const a = (L1 * L1 - L2 * L2 + d * d) / (2 * d), h = Math.sqrt(Math.max(0, L1 * L1 - a * a));
+    const p = pref.clone().addScaledVector(e, -pref.dot(e)).normalize();
+    const E = tmp.e.copy(S).addScaledVector(e, a).addScaledVector(p, h);
+    const Wc = tmp.w.copy(S).addScaledVector(e, d);
+    const n = tmp.n.crossVectors(p, e).normalize();
+    const seg = (g: THREE.Object3D, A: V, B: V) => { const v = B.clone().sub(A); g.position.copy(A).addScaledVector(v, 0.5); g.quaternion.setFromUnitVectors(Y, v.normalize()); };
+    seg(b1, S, E); seg(b2, E, Wc);
+    for (const [j, at] of [[jS, S], [jE, E], [jW, Wc]] as const) { j.position.copy(at); j.quaternion.setFromUnitVectors(Y, n); }
+    const ed = tmp.t.copy(T).sub(Wc).normalize();
+    eff.position.copy(Wc); eff.quaternion.setFromUnitVectors(Y, ed);
+    const lampP = Wc.clone().addScaledVector(ed, LW * 0.55 + 0.3).add(P(0.58, 0, 0).applyQuaternion(eff.quaternion));
+    armLamp.position.copy(lampP); armSpot.position.copy(lampP); armSpot.target.position.copy(T).addScaledVector(ed, 3);
+  };
+  // poses: plegado (codo hacia popa, a lo largo del cargador) y de trabajo (sobre los tanques de la nave acoplada:
+  // la nave queda con su +Y hacia −X del depósito, así que los tanques de sus 15° y −15° dan al brazo)
+  const stowW = S.clone().add(P(-1.5, 0, -0.8)), stowT = stowW.clone().add(P(-0.2, 0, -LW)), stowPref = P(-0.25, 0, -1);
+  const workZ = 67.5;
+  const workPose = (now: number) => {
+    const ph = (now % 96) / 96, half = ph < 0.5 ? 0 : 1, f = (ph % 0.5) * 2;
+    const angA = (half ? 195 : 165) * DEG, angB = (half ? 165 : 195) * DEG;
+    const sm = THREE.MathUtils.smoothstep;
+    const ang = THREE.MathUtils.lerp(angB, angA, sm(f, 0, 0.16));
+    const r = 13.75 + 2.6 * (1 - sm(f, 0.16, 0.32)) + 2.6 * sm(f, 0.82, 1.0) + 0.04 * Math.sin(now * 0.9);
+    const z = workZ + 0.6 * Math.sin(now * 0.07);
+    const u = pol(ang, 1, 0), T = pol(ang, r, z), W = T.clone().addScaledVector(u, LW);
+    return { W, T, pref: P(-0.65, 0, 0.35).add(u.clone().multiplyScalar(0.4)) };
+  };
+  let armK = 0, docked = false, lastNow = -1, armInit = false;
+  poseArm(stowW, stowT, stowPref);
+
+  // ── luces de posición, sombras y fusión ──
+  const lights = markerLights(markers);
+  group.add(lights.points);
+  group.traverse(o => { const m = o as THREE.Mesh; if (m.isMesh) { m.castShadow = true; m.receiveShadow = true; } });
+  for (const o of [lights.points]) { o.castShadow = false; o.receiveShadow = false; }
+  mergeStatic(fineG, new Set());
+  mergeStatic(group, new Set<THREE.Object3D>([fineG, armG, beacon, lights.points, ...wings]));
+  applyExteriorFill(group);
+
+  const ENV_K = new Map<THREE.Material, number>([
+    [M.alu, 1.0], [M.truss, 0.9], [M.node, 0.9], [M.dark, 0.8], [M.mli, 0.85], [M.gold, 1.1], [M.hull, 0.35], [M.tank, 0.25], [M.arm, 0.25],
+    [M.cells, 1.2], [M.kapton, 0.4], [M.rad, 0.45], [M.black, 0.25], [M.stripe, 0.3],
+  ]);
+  const camL = P(0, 0, 0);
+  let near = false;
   return {
     group,
-    update(_t: number, now: number) { beacon.visible = (now % 1.5) < 0.18; },
-    setEnv(env: THREE.Texture, k: number) { for (const m of allMats) { m.envMap = env; m.envMapIntensity = k; m.needsUpdate = true; } },
-    setNear() { /* sin focos */ },
-    setDocked() { /* sin escotilla */ },
-    setViewer() { /* sin piezas finas */ },
+    update(_t: number, now: number, sunLocal: THREE.Vector3 | null) {
+      const dt = lastNow < 0 ? 0 : Math.min(0.2, Math.max(0, now - lastNow)); lastNow = now;
+      beacon.visible = (now % 1.5) < 0.18;
+      lights.setTime(now);
+      // alas solares: el cardán beta las gira alrededor de X hasta enfrentar al Sol (con suavidad, unos grados por segundo)
+      if (sunLocal) {
+        const want = Math.atan2(-sunLocal.y, sunLocal.z);
+        for (const w of wings) { let dd = want - w.rotation.x; dd = Math.atan2(Math.sin(dd), Math.cos(dd)); w.rotation.x += dd * Math.min(1, dt * 0.5 + (dt === 0 ? 1 : 0)); }
+      }
+      // brazo: hacia la pose de trabajo con la nave acoplada; plegado sin ella (≈ 25 s de maniobra)
+      armK += ((docked ? 1 : 0) - armK) * Math.min(1, dt * 0.12);
+      const k = THREE.MathUtils.smoothstep(armK, 0, 1);
+      if (k < 0.001) poseArm(stowW, stowT, stowPref);
+      else {
+        const wp = workPose(now);
+        poseArm(stowW.clone().lerp(wp.W, k), stowT.clone().lerp(wp.T, k), stowPref.clone().lerp(wp.pref, k));
+      }
+    },
+    setEnv(env: THREE.Texture, k: number) {
+      group.traverse(o => {
+        const mm = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+        if (!mm) return;
+        for (const m of Array.isArray(mm) ? mm : [mm]) {
+          const st = m as THREE.MeshStandardMaterial;
+          if (!st.isMeshStandardMaterial) continue;
+          const first = !st.envMap;
+          st.envMap = env; st.envMapIntensity = (ENV_K.get(m) ?? 0.4) * k;
+          if (first) st.needsUpdate = true;
+        }
+      });
+    },
+    // los focos sólo existen cerca (cada luz se evalúa en cada píxel de cada material)
+    setNear(n: boolean) { if (n !== near) { near = n; for (const s of portFloods) s.visible = near; armSpot.visible = near; } },
+    setDocked(d: boolean) { docked = d; if (!armInit) { armInit = true; armK = d ? 1 : 0; } },
+    setViewer(cam: THREE.Vector3) {
+      group.updateMatrixWorld();
+      camL.copy(cam); group.worldToLocal(camL);
+      fineG.visible = camL.length() < 160;
+    },
   };
 }

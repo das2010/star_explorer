@@ -17,4 +17,9 @@ export const PERF = {
    * de tirón en cada cambio de escala.
    */
   viewportScale: true,
+  /**
+   * Posproceso (effects.ts → PostFX): resplandor, destello del sol, gradación, viñeteo, tramado y FXAA sin MSAA. Una
+   * copia del lienzo y unas pasadas a media resolución o menos; con la resolución dinámica también hace el estirado.
+   */
+  postFx: true,
 };

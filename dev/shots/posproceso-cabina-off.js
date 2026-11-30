@@ -1,0 +1,13 @@
+window.__perf.postFx = false;
+// Cabina en vuelo libre cerca de Ceniza (HR 7703), con el planeta y la estrella en el parabrisas
+D.start({ at: 'umbral' });
+const sim = D.sim, T = D.THREE;
+if (sim.ship.docked) { D.panels.runAction('raddeploy'); sim.undock(); }
+const sys = sim.u.sys(sim.ship.systemId), c = sys.stateOf('ceniza', sim.t);
+sim.ship.r = { x: c.r.x + 9e6, y: c.r.y + 30e6, z: c.r.z + 4e6 }; sim.ship.v = { ...c.v };
+const f = new T.Vector3(-9e6, -30e6, -4e6).normalize().applyAxisAngle(new T.Vector3(0, 0, 1), 0.18);
+const up = new T.Vector3(0, 0, 1), yv = new T.Vector3().crossVectors(up, f).normalize(), zv = new T.Vector3().crossVectors(f, yv);
+const q = new T.Quaternion().setFromRotationMatrix(new T.Matrix4().makeBasis(f, yv, zv));
+sim.ship.q = { x: q.x, y: q.y, z: q.z, w: q.w }; sim.ship.w = { x: 0, y: 0, z: 0 }; sim.ap.point = 'hold'; sim.ap.holdQ = null;
+D.cockpit.masterActive = false; D.cockpit.view.recenter();
+D.frames(40, 50);

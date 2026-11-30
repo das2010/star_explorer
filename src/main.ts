@@ -694,6 +694,21 @@ function loop(nowMs: number) {
 }
 // verificación en desarrollo: avanzar cuadros aunque el navegador frene la animación de una pestaña oculta
 if (import.meta.env.DEV) Object.assign(window, { __frames: (n: number, dtMs = 33) => { last = Math.max(last, performance.now() - dtMs); for (let i = 0; i < n; i++) frame(last + dtMs); } });
+// herramienta de capturas (dev/shoot.mjs): acceso a la partida, la escena y la cabina, y arranque con nave y partida elegidas
+if (import.meta.env.DEV) Object.assign(window, {
+  __dbg: {
+    get sim() { return sim; }, get scene() { return scene; }, get cockpit() { return cockpit; }, get panels() { return panels; },
+    THREE, STATIONS,
+    start(o: { at?: string; ship?: 'golondrina' | 'albatros'; body?: string; assisted?: boolean } = {}) {
+      if (started) return;
+      shipAt = o.ship ?? 'golondrina';
+      if (o.body) { startAt = 'cuerpo'; (document.getElementById('st-body') as HTMLSelectElement).value = o.body; }
+      else startAt = o.at ?? 'umbral';
+      begin(o.assisted ?? true);
+    },
+    frames(n: number, dtMs = 33) { last = Math.max(last, performance.now() - dtMs); for (let i = 0; i < n; i++) frame(last + dtMs); },
+  },
+});
 let prevDocked: string | null = sim.ship.docked;
 // alarma de vibración estructural en las tormentas de plasma (tiempo real del último aviso y si está activa)
 let vibAlarmAt = -1e9, vibAlarmOn = false;

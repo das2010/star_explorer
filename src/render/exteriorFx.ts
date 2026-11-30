@@ -326,3 +326,451 @@ export const FLAGS: Record<string, FlagDraw> = {
   DE: hBands(['#000000', '#dd0000', '#ffce00']),
   IT: vBands(['#009246', '#ffffff', '#ce2b37']),
 };
+
+// ───────────────────────────── PBR procedural de la Golondrina ─────────────────────────────
+// Texturas con mapa de normales (no de relieve: el relieve por derivadas de pantalla se vuelve ruido a distancia,
+// las normales con mipmaps no) y un mapa ORM empaquetado (G = rugosidad, B = metalicidad, como lo lee three.js), así
+// la pintura saltada deja ver aluminio que sí es metal. Todo se genera una vez al construir la nave.
+
+/** Normal en espacio tangente a partir de un campo de alturas (en píxeles), con bordes envolventes. La fila 0 del
+ *  lienzo es v = 1 (flipY): por eso la pendiente en v cambia de signo. */
+function normalCanvas(h: Float32Array, W: number, H: number, k: number) {
+  const { c, x } = canvas(W, H), img = x.createImageData(W, H), d = img.data;
+  for (let y = 0; y < H; y++) {
+    const ym = ((y - 1 + H) % H) * W, yp = ((y + 1) % H) * W, yr = y * W;
+    for (let xx = 0; xx < W; xx++) {
+      const xm = (xx - 1 + W) % W, xp = (xx + 1) % W;
+      const du = (h[yr + xp] - h[yr + xm]) * 0.5 * k, dv = -(h[yp + xx] - h[ym + xx]) * 0.5 * k;
+      const l = 1 / Math.sqrt(du * du + dv * dv + 1), i = (yr + xx) * 4;
+      d[i] = (-du * l * 0.5 + 0.5) * 255; d[i + 1] = (-dv * l * 0.5 + 0.5) * 255; d[i + 2] = (l * 0.5 + 0.5) * 255; d[i + 3] = 255;
+    }
+  }
+  x.putImageData(img, 0, 0); return c;
+}
+/** Ruido de valor periódico (período p celdas) para el desgaste y las ondulaciones grandes. */
+function periodicNoise(seed: number, p: number) {
+  const r = rng(seed), g = Float32Array.from({ length: p * p }, () => r());
+  return (u: number, v: number) => {   // u, v en celdas
+    const x0 = Math.floor(u), y0 = Math.floor(v), fx = u - x0, fy = v - y0, sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+    const at = (i: number, j: number) => g[(((j % p) + p) % p) * p + (((i % p) + p) % p)];
+    return (at(x0, y0) * (1 - sx) + at(x0 + 1, y0) * sx) * (1 - sy) + (at(x0, y0 + 1) * (1 - sx) + at(x0 + 1, y0 + 1) * sx) * sy;
+  };
+}
+const fbm = (n: (u: number, v: number) => number, u: number, v: number, oct: number) => { let a = 0, s = 0.5, f = 1; for (let o = 0; o < oct; o++) { a += n(u * f, v * f) * s; s *= 0.5; f *= 2; } return a; };
+const toSRGB = (v: number) => 255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * Math.pow(Math.max(0, v), 1 / 2.4) - 0.055);
+
+/**
+ * Casco pintado de la Golondrina (tesela de 6,9 × 4 m: dos alrededor del módulo de tripulación). Paneles de anchos
+ * distintos y juntas escalonadas fila a fila, como un forro real; cada panel con su lote de pintura (blanco, gris
+ * claro y, a lo largo del lomo y la quilla, gris grafito); juntas hundidas con su chaflán, filas de remaches,
+ * tapas de acceso con tornillos, picaduras de micrometeoritos, pintura saltada en los cantos que deja ver aluminio
+ * (metal), mugre en las juntas y regueros de desgasificación hacia popa. Colores en lineal.
+ */
+export function hullPaintPBR() {
+  const W = 2048, H = 1024, r = rng(1207);
+  const hgt = new Float32Array(W * H);
+  const col = new Float32Array(W * H * 3), ro = new Float32Array(W * H), me = new Float32Array(W * H);
+  type Pnl = { x0: number; x1: number; y0: number; y1: number; c: [number, number, number]; rough: number; dark: boolean };
+  const panels: Pnl[] = [];
+  const rows = 4, rh = H / rows;
+  for (let j = 0; j < rows; j++) {
+    // anchos de 0,5 a 1,4 m (≈ 297 px/m) que suman la tesela exacta; la primera junta se corre fila a fila
+    const ws: number[] = []; let tot = 0;
+    while (tot < W - 140) { const w = Math.round(150 + r() * 270); ws.push(w); tot += w; }
+    const kk = W / tot; let acc = Math.round(r() * 120);
+    for (const w0 of ws) {
+      const w = w0 * kk, x0 = acc, x1 = acc + w; acc = x1;
+      const uc = ((x0 + x1) / 2 % W) / W;
+      const spine = Math.abs(uc - 0.5) < 0.075;               // lomo y quilla (u de la tesela 0,5)
+      const t = r();
+      let c: [number, number, number], rough = 0.42 + r() * 0.14, dark = false;
+      if (spine) { const v = 0.09 + r() * 0.02; c = [v, v * 1.02, v * 1.08]; rough = 0.62 + r() * 0.1; dark = true; }
+      else if (t < 0.14) { const v = 0.36 + r() * 0.06; c = [v, v * 1.01, v * 1.04]; }
+      else { const v = 0.64 + r() * 0.1, w2 = (r() - 0.5) * 0.025; c = [v + w2, v + w2 * 0.3, v - w2 + 0.012]; }
+      panels.push({ x0, x1, y0: j * rh, y1: (j + 1) * rh, c, rough, dark });
+    }
+  }
+  // ruidos de desgaste precalculados a media y a cuarta resolución (el fbm por píxel tardaba más de un segundo)
+  const noiseA = periodicNoise(17, 64), noiseB = periodicNoise(29, 32);
+  const W2 = W / 2, H2 = H / 2, nA = new Float32Array(W2 * H2), W4 = W / 4, H4 = H / 4, nB = new Float32Array(W4 * H4);
+  for (let y = 0; y < H2; y++) for (let x = 0; x < W2; x++) nA[y * W2 + x] = fbm(noiseA, x / 16, y / 16, 4);
+  for (let y = 0; y < H4; y++) for (let x = 0; x < W4; x++) nB[y * W4 + x] = fbm(noiseB, x / 5, y / 5, 3);
+  const GW = 2.6;   // media junta (px)
+  for (const p of panels) {
+    for (let y = Math.floor(p.y0); y < p.y1; y++) for (let xr = Math.floor(p.x0); xr < Math.ceil(p.x1); xr++) {
+      const xx = ((xr % W) + W) % W, i = y * W + xx;
+      const d = Math.min(xr - p.x0, p.x1 - xr, y - p.y0, p.y1 - y);
+      if (d < 0) continue;
+      // junta: ranura con chaflán (perfil suave) y el panel apenas abombado hacia el centro
+      const groove = d < GW ? -1.6 * (1 - d / GW) * (1 - d / GW) : 0;
+      hgt[i] = groove + Math.min(1, d / 40) * 0.25;
+      // mugre en la junta y desgaste en los cantos
+      const n = nA[(y >> 1) * W2 + (xx >> 1)], wear = d < 16 ? (1 - d / 16) * (n > 0.52 ? (n - 0.52) * 6 : 0) : 0;
+      let cr = p.c[0], cg = p.c[1], cb = p.c[2];
+      const grime = (d < 20 ? Math.exp(-d / 5) * 0.4 : 0) + (nB[(y >> 2) * W4 + (xx >> 2)] - 0.5) * 0.08;
+      cr *= 1 - grime; cg *= 1 - grime * 1.04; cb *= 1 - grime * 1.12;
+      let rough = p.rough + (n - 0.5) * 0.12 + (d < 16 ? Math.exp(-d / 4) * 0.15 : 0), metal = 0;
+      if (wear > 0.5) {   // pintura saltada: imprimación verdosa en el borde del saltado, aluminio en el centro
+        if (wear > 1.1) { cr = 0.55; cg = 0.56; cb = 0.58; rough = 0.3; metal = 1; hgt[i] -= 0.35; }
+        else { cr = 0.2; cg = 0.24; cb = 0.17; rough = 0.7; hgt[i] -= 0.2; }
+      }
+      col[i * 3] = cr; col[i * 3 + 1] = cg; col[i * 3 + 2] = cb; ro[i] = rough; me[i] = metal;
+    }
+  }
+  const put = (cx: number, cy: number, rad: number, fh: (q: number) => number, fc?: (i: number, q: number) => void) => {
+    for (let y = Math.floor(cy - rad - 1); y <= cy + rad + 1; y++) for (let xr = Math.floor(cx - rad - 1); xr <= cx + rad + 1; xr++) {
+      const q = Math.hypot(xr - cx, y - cy) / rad; if (q > 1 || y < 0 || y >= H) continue;
+      const i = y * W + ((xr % W) + W) % W; hgt[i] += fh(q); fc?.(i, q);
+    }
+  };
+  const darken = (i: number, k: number) => { col[i * 3] *= k; col[i * 3 + 1] *= k; col[i * 3 + 2] *= k; };
+  // remaches a lo largo de los bordes de cada panel (cabeza de domo, metal pintado)
+  for (const p of panels) {
+    const inset = 8, step = 21;
+    const pts: [number, number][] = [];
+    for (let x0 = p.x0 + inset; x0 <= p.x1 - inset; x0 += step) pts.push([x0, p.y0 + inset], [x0, p.y1 - inset]);
+    for (let y0 = p.y0 + inset + step; y0 <= p.y1 - inset - step * 0.5; y0 += step) pts.push([p.x0 + inset, y0], [p.x1 - inset, y0]);
+    for (const [px, py] of pts) put(px, py, 2.3, q => 0.9 * Math.sqrt(1 - q * q), (i, q) => { darken(i, 0.82 + 0.2 * (1 - q)); ro[i] = Math.min(ro[i], 0.38); });
+    // tapa de acceso con cuatro tornillos en algunos paneles
+    if (r() < 0.38 && p.x1 - p.x0 > 200) {
+      const w = 50 + r() * 70, h = 36 + r() * 50, ax = p.x0 + 24 + r() * (p.x1 - p.x0 - w - 48), ay = p.y0 + 24 + r() * (rh - h - 48);
+      for (let y = Math.floor(ay - 2); y <= ay + h + 2; y++) for (let xr = Math.floor(ax - 2); xr <= ax + w + 2; xr++) {
+        const d = Math.min(Math.abs(xr - ax), Math.abs(xr - ax - w), Math.abs(y - ay), Math.abs(y - ay - h));
+        const inside = xr > ax && xr < ax + w && y > ay && y < ay + h;
+        const i = y * W + ((xr % W) + W) % W;
+        if (d < 1.6) { hgt[i] -= 1.1 * (1 - d / 1.6); darken(i, 0.6); }
+        else if (inside) hgt[i] += 0.12;
+      }
+      for (const [sx, sy] of [[ax + 6, ay + 6], [ax + w - 6, ay + 6], [ax + 6, ay + h - 6], [ax + w - 6, ay + h - 6]]) put(sx, sy, 3, q => q > 0.75 ? 0.3 : -0.25, i => { darken(i, 0.55); me[i] = 0.6; ro[i] = 0.35; });
+    }
+  }
+  // picaduras de micrometeoritos: cráter con labio claro
+  for (let k = 0; k < 420; k++) { const px = r() * W, py = r() * H, pr = 0.8 + r() * r() * 3;
+    put(px, py, pr * 1.8, q => q < 0.55 ? -0.7 : 0.25 * (1 - q), (i, q) => { if (q < 0.55) { darken(i, 0.3); me[i] = 0.5; } }); }
+  // regueros de desgasificación hacia popa (v decreciente = abajo en el lienzo), desde algunas juntas horizontales
+  for (let k = 0; k < 90; k++) {
+    const x0 = r() * W, y0 = Math.floor(r() * rows) * rh + 3, l = 30 + r() * 160, w = 1.5 + r() * 3, a = 0.08 + r() * 0.12;
+    for (let y = Math.floor(y0); y < Math.min(H, y0 + l); y++) for (let dx = -w; dx <= w; dx++) {
+      const xr = Math.round(x0 + dx + Math.sin(y * 0.05 + k) * 1.5), i = y * W + ((xr % W) + W) % W;
+      const f = a * (1 - (y - y0) / l) * (1 - Math.abs(dx) / (w + 1));
+      col[i * 3] *= 1 - f; col[i * 3 + 1] *= 1 - f * 1.1; col[i * 3 + 2] *= 1 - f * 1.3;
+    }
+  }
+  // al lienzo: color (sRGB), normales y ORM
+  const cc = canvas(W, H), ci = cc.x.createImageData(W, H), oc = canvas(W, H), oi = oc.x.createImageData(W, H);
+  for (let i = 0; i < W * H; i++) {
+    ci.data[i * 4] = toSRGB(col[i * 3]); ci.data[i * 4 + 1] = toSRGB(col[i * 3 + 1]); ci.data[i * 4 + 2] = toSRGB(col[i * 3 + 2]); ci.data[i * 4 + 3] = 255;
+    oi.data[i * 4] = 255; oi.data[i * 4 + 1] = Math.max(0, Math.min(1, ro[i])) * 255; oi.data[i * 4 + 2] = me[i] * 255; oi.data[i * 4 + 3] = 255;
+  }
+  cc.x.putImageData(ci, 0, 0); oc.x.putImageData(oi, 0, 0);
+  // números de panel pintados (encima, en el color)
+  cc.x.font = '600 11px "Segoe UI", Arial, sans-serif';
+  for (const p of panels) if (r() < 0.45) { cc.x.fillStyle = p.dark ? 'rgba(200,204,212,0.5)' : 'rgba(52,60,78,0.6)'; cc.x.fillText(`${String.fromCharCode(65 + Math.floor(p.y0 / rh))}${Math.floor(p.x0 / 100)}-${10 + Math.floor(r() * 89)}`, p.x0 + 14, p.y0 + 24); }
+  return { map: tex(cc.c, 2, 1), normal: tex(normalCanvas(hgt, W, H, 0.9), 2, 1, false), orm: tex(oc.c, 2, 1, false) };
+}
+
+let foilField: { nrm: Float32Array; crease: Float32Array } | null = null;
+/** Campo de facetas de la lámina (compartido por la plateada y la dorada: se calcula una sola vez). */
+function foilFacets(W: number, H: number) {
+  if (foilField) return foilField;
+  const nrm = new Float32Array(W * H * 2), crease = new Float32Array(W * H);
+  // capas de Voronoi periódico: normal de faceta aleatoria por celda y pliegue agudo en el borde entre celdas.
+  // Se recorre por celdas: los nueve puntos vecinos se juntan una vez por celda y no por píxel.
+  const layer = (cell: number, tilt: number, wgt: number, sd: number) => {
+    const n = W / cell, rr = rng(sd), fx = new Float32Array(n * n), fy = new Float32Array(n * n), nx = new Float32Array(n * n), ny = new Float32Array(n * n);
+    for (let k = 0; k < n * n; k++) { fx[k] = rr(); fy[k] = rr(); const a = rr() * 6.2832, t = tilt * Math.sqrt(rr()); nx[k] = Math.cos(a) * t; ny[k] = Math.sin(a) * t; }
+    const px = new Float32Array(9), py = new Float32Array(9), pk = new Int32Array(9), w2 = 1 / (0.002 * cell * cell);
+    for (let gy = 0; gy < n; gy++) for (let gx = 0; gx < n; gx++) {
+      let m = 0;
+      for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
+        const cx = gx + i, cy = gy + j, k = (((cy % n) + n) % n) * n + (((cx % n) + n) % n);
+        px[m] = (cx + fx[k]) * cell; py[m] = (cy + fy[k]) * cell; pk[m] = k; m++;
+      }
+      for (let y = gy * cell; y < (gy + 1) * cell; y++) for (let x = gx * cell; x < (gx + 1) * cell; x++) {
+        let d1 = 1e9, d2 = 1e9, best = 0;
+        for (let q = 0; q < 9; q++) { const dx = px[q] - x, dy = py[q] - y, d = dx * dx + dy * dy; if (d < d1) { d2 = d1; d1 = d; best = pk[q]; } else if (d < d2) d2 = d; }
+        const o = y * W + x, e = Math.sqrt(d2) - Math.sqrt(d1);
+        nrm[o * 2] += nx[best] * wgt; nrm[o * 2 + 1] += ny[best] * wgt;
+        const c = Math.exp(-e * e * w2) * wgt; if (c > crease[o]) crease[o] = c;
+      }
+    }
+  };
+  layer(64, 0.38, 1, 911);
+  layer(32, 0.3, 0.8, 917);
+  layer(16, 0.22, 0.6, 913);
+  return (foilField = { nrm, crease });
+}
+
+/**
+ * Lámina MLI arrugada: facetas planas de Voronoi en tres escalas (la lámina estrujada y alisada a mano queda en planos
+ * con pliegues agudos), ondulación de la manta entre los puntos de atado, cinta en las costuras con su pespunte y
+ * velcro. Con metalicidad alta cada faceta refleja el sol o el negro del espacio según su inclinación: centellea al
+ * girar la nave. gold: kapton aluminizado ámbar; si no, aluminio.
+ */
+export function foilPBR(seed: number, gold: boolean, quilt = 256) {
+  const W = 1024, H = 1024, r = rng(seed);
+  const tint = periodicNoise(seed + 5, 16), wob = periodicNoise(seed + 3, 8);
+  const { nrm, crease } = foilFacets(W, H);
+  const cc = canvas(W, H), ci = cc.x.createImageData(W, H), nc = canvas(W, H), ni = nc.x.createImageData(W, H), oc = canvas(W, H), oi = oc.x.createImageData(W, H);
+  const base: [number, number, number] = gold ? [0.9, 0.56, 0.2] : [0.82, 0.83, 0.85];
+  const nq = W / quilt, blanket = Array.from({ length: nq * nq }, () => 0.86 + r() * 0.16);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const o = y * W + x;
+    // la manta se hincha entre las costuras: pendiente de sin·sin por cuadro, deformada con ruido
+    const qx = (x % quilt) / quilt + (wob(x / W * 8, y / H * 8) - 0.5) * 0.08, qy = (y % quilt) / quilt;
+    const bu = Math.cos(Math.PI * qx) * Math.sin(Math.PI * qy) * 0.35, bv = Math.sin(Math.PI * qx) * Math.cos(Math.PI * qy) * 0.35;
+    let nx = nrm[o * 2] - bu, ny = nrm[o * 2 + 1] + bv;
+    const ds = Math.min(x % quilt, quilt - (x % quilt), y % quilt, quilt - (y % quilt));
+    const tape = ds < 8;
+    if (tape) { nx *= 0.12; ny *= 0.12; }
+    const l = 1 / Math.sqrt(nx * nx + ny * ny + 1);
+    ni.data[o * 4] = (nx * l * 0.5 + 0.5) * 255; ni.data[o * 4 + 1] = (ny * l * 0.5 + 0.5) * 255; ni.data[o * 4 + 2] = (l * 0.5 + 0.5) * 255; ni.data[o * 4 + 3] = 255;
+    const bk = blanket[Math.floor(y / quilt) * nq + Math.floor(x / quilt)];
+    const tn = 0.9 + 0.2 * tint(x / W * 16, y / H * 16), cr = Math.min(1, crease[o]);
+    const k = bk * tn * (1 - 0.3 * cr);
+    let cR = base[0] * k, cG = base[1] * k * (gold ? 1 - 0.15 * cr : 1), cB = base[2] * k * (gold ? 1 - 0.35 * cr : 1);
+    let rough = 0.16 + 0.26 * cr + 0.12 * (1 - tn), metal = 1;
+    if (tape) { const st = ds > 3 && ds < 5 && ((x + y) % 9) < 4; if (st) { cR = cG = cB = 0.05; rough = 0.8; metal = 0; } else { cR = gold ? 0.72 : 0.7; cG = gold ? 0.5 : 0.71; cB = gold ? 0.22 : 0.72; rough = 0.42; metal = 0.85; } }
+    ci.data[o * 4] = toSRGB(cR); ci.data[o * 4 + 1] = toSRGB(cG); ci.data[o * 4 + 2] = toSRGB(cB); ci.data[o * 4 + 3] = 255;
+    oi.data[o * 4] = 255; oi.data[o * 4 + 1] = Math.min(1, rough) * 255; oi.data[o * 4 + 2] = metal * 255; oi.data[o * 4 + 3] = 255;
+  }
+  cc.x.putImageData(ci, 0, 0); nc.x.putImageData(ni, 0, 0); oc.x.putImageData(oi, 0, 0);
+  // puntos de atado en las esquinas de las mantas y lengüetas de velcro (mate, no metálicas)
+  for (let i = 0; i <= nq; i++) for (let j = 0; j <= nq; j++) {
+    cc.x.fillStyle = 'rgba(30,30,34,0.9)'; cc.x.beginPath(); cc.x.arc(i * quilt, j * quilt, 6, 0, 7); cc.x.fill();
+    if (r() < 0.3) { cc.x.fillStyle = 'rgb(48,50,54)'; cc.x.fillRect(i * quilt - 8, j * quilt + quilt * 0.45, 16, 22); oc.x.fillStyle = 'rgb(255,220,0)'; oc.x.fillRect(i * quilt - 8, j * quilt + quilt * 0.45, 16, 22); }
+  }
+  return { map: tex(cc.c), normal: tex(nc.c, 1, 1, false), orm: tex(oc.c, 1, 1, false) };
+}
+
+/**
+ * Radiador: chapa con pintura blanca de alta emisividad, tubos de fluido pegados a lo largo de la envergadura (relieve
+ * semicilíndrico, más lisos que la pintura), nervios transversales, grapas, picaduras y amarilleo por UV.
+ * BoxGeometry: u a lo largo de la cuerda, v a lo largo de la envergadura.
+ */
+export function radiatorPBR() {
+  const W = 512, H = 1024, r = rng(733);
+  const hgt = new Float32Array(W * H), col = new Float32Array(W * H), ro = new Float32Array(W * H);
+  const n = periodicNoise(41, 16), pitch = W / 24;   // 24 tubos por panel (≈ 12 cm)
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = y * W + x, ph = (x % pitch) / pitch - 0.5, tw = 0.16;
+    const tube = Math.abs(ph) < tw ? Math.sqrt(1 - (ph / tw) * (ph / tw)) : 0;
+    const strip = Math.floor(x / pitch), fade = fbm(n, x / 64, y / 64, 3);
+    hgt[i] = tube * 2.6;
+    col[i] = 0.7 + 0.04 * Math.sin(strip * 12.9898) - 0.07 * fade - (tube > 0 ? 0.05 : 0) + (tube > 0.85 ? 0.05 : 0);
+    ro[i] = tube > 0 ? 0.36 : 0.74 + 0.1 * fade;
+  }
+  // nervios transversales (unión de las chapas) cada cuarto de panel y grapas sobre los tubos
+  for (const yc of [H / 4, H / 2, (3 * H) / 4]) for (let y = yc - 3; y <= yc + 3; y++) for (let x = 0; x < W; x++) { const i = Math.round(y) * W + x; hgt[i] += 1.2 * (1 - Math.abs(y - yc) / 3.5); col[i] *= 0.8; }
+  for (let s = 0; s < 24; s++) for (let y = 30 + (s % 2) * 40; y < H - 6; y += 80) {
+    const cx = (s + 0.5) * pitch;
+    for (let yy = y; yy < y + 6; yy++) for (let x = Math.floor(cx - 7); x <= cx + 7; x++) { const i = yy * W + ((x + W) % W); hgt[i] += 0.8; col[i] = 0.4; ro[i] = 0.4; }
+  }
+  for (let k = 0; k < 160; k++) { const px = Math.floor(r() * W), py = Math.floor(r() * H), pr = 1 + Math.floor(r() * r() * 3);
+    for (let y = py - pr; y <= py + pr; y++) for (let x = px - pr; x <= px + pr; x++) { if (y < 0 || y >= H) continue; const i = y * W + ((x + W) % W); hgt[i] -= 0.8; col[i] *= 0.4; } }
+  const cc = canvas(W, H), ci = cc.x.createImageData(W, H), oc = canvas(W, H), oi = oc.x.createImageData(W, H);
+  for (let i = 0; i < W * H; i++) {
+    const v = Math.max(0, Math.min(1, col[i])), y = Math.floor(i / W) / H, yel = 0.06 * Math.sin(Math.PI * y);
+    ci.data[i * 4] = toSRGB(v); ci.data[i * 4 + 1] = toSRGB(v * (1 - yel * 0.4)); ci.data[i * 4 + 2] = toSRGB(v * (1 - yel * 1.6)); ci.data[i * 4 + 3] = 255;
+    oi.data[i * 4] = 255; oi.data[i * 4 + 1] = ro[i] * 255; oi.data[i * 4 + 2] = 0; oi.data[i * 4 + 3] = 255;
+  }
+  cc.x.putImageData(ci, 0, 0); oc.x.putImageData(oi, 0, 0);
+  cc.x.strokeStyle = 'rgba(70,74,82,0.9)'; cc.x.lineWidth = 6; cc.x.strokeRect(3, 3, W - 6, H - 6);
+  return { map: tex(cc.c), normal: tex(normalCanvas(hgt, W, H, 0.7), 1, 1, false), orm: tex(oc.c, 1, 1, false) };
+}
+
+/**
+ * Exterior de la tobera (u alrededor, v de la garganta a la salida; fila 0 = garganta, flipY false): hasta la junta
+ * (v ≈ 0,55) la camisa de tubos regenerativos con revenido y anillos de refuerzo; después, la extensión de niobio con
+ * recubrimiento de siliciuro, gris azulado mate, marcas del repulsado y dos aros de rigidez. El emisivo lo pone heatGlow.
+ */
+export function nozzleOuterPBR() {
+  const W = 1024, H = 512, JOINT = 0.55, jy = Math.round(H * JOINT), N = 180, r = rng(57);
+  const hgt = new Float32Array(W * H);
+  const cc = canvas(W, H), ci = cc.x.createImageData(W, H), oc = canvas(W, H), oi = oc.x.createImageData(W, H);
+  const jit = Array.from({ length: N }, () => r());
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = y * W + x, v = y / H;
+    let c: [number, number, number], rough: number, metal: number, h: number;
+    if (y < jy) {
+      const ph = (x * N / W) % 1, k = Math.floor(x * N / W);
+      const crest = Math.sqrt(Math.max(0, Math.sin(Math.PI * ph)));
+      h = crest * 1.8;
+      const tz = v / JOINT, blue = Math.exp(-Math.pow(tz / 0.3, 2)), straw = Math.exp(-Math.pow((tz - 0.55) / 0.22, 2));
+      const b = 0.12 + 0.08 * crest + (jit[k] - 0.5) * 0.03;
+      c = [b * (0.95 - 0.3 * blue + 0.45 * straw), b * (0.92 - 0.15 * blue + 0.15 * straw), b * (0.9 + 0.5 * blue - 0.35 * straw)];
+      rough = 0.35 + 0.15 * (1 - crest); metal = 0.9;
+      for (const ry of [0.12, 0.3, 0.46]) { const d = Math.abs(v - ry) * H; if (d < 5) { h = 3 * (1 - d / 5); c = [0.05, 0.05, 0.048]; rough = 0.5; } }
+    } else {
+      const ext = (y - jy) / (H - jy);
+      const spin = 0.03 * Math.sin(y * 2.3 + Math.sin(x * 0.013) * 3) + 0.015 * Math.sin(y * 9.1);
+      h = spin * 6;
+      const g = 0.06 + spin * 0.4 + 0.01 * Math.sin(x * 0.02 + y * 0.01);
+      c = [g * 0.92, g * 0.97, g * 1.12]; rough = 0.62 + ext * 0.1; metal = 0.5;
+      for (const ry of [0.72, 0.9]) { const d = Math.abs(v - ry) * H; if (d < 4) { h = 2.4 * (1 - d / 4); c = [0.08, 0.08, 0.085]; } }
+    }
+    const dj = y - jy; if (dj >= -7 && dj < 7) { h = Math.abs(dj) < 4 ? 3.5 : 1; c = [0.04, 0.04, 0.042]; rough = 0.45; metal = 0.8; }
+    hgt[i] = h;
+    ci.data[i * 4] = toSRGB(c[0]); ci.data[i * 4 + 1] = toSRGB(c[1]); ci.data[i * 4 + 2] = toSRGB(c[2]); ci.data[i * 4 + 3] = 255;
+    oi.data[i * 4] = 255; oi.data[i * 4 + 1] = rough * 255; oi.data[i * 4 + 2] = metal * 255; oi.data[i * 4 + 3] = 255;
+  }
+  cc.x.putImageData(ci, 0, 0); oc.x.putImageData(oi, 0, 0);
+  for (let k = 0; k < 72; k++) { const x = (k + 0.5) * W / 72; cc.x.fillStyle = '#6c6a66'; cc.x.beginPath(); cc.x.arc(x, jy, 2.4, 0, 7); cc.x.fill(); }
+  const mk = (c: HTMLCanvasElement, srgb: boolean) => { const t = tex(c, 1, 1, srgb); t.flipY = false; t.anisotropy = 8; return t; };
+  // con flipY false la fila 0 es v = 0: la pendiente en v va al revés que en normalCanvas
+  const hf = new Float32Array(W * H); for (let y = 0; y < H; y++) hf.set(hgt.subarray((H - 1 - y) * W, (H - y) * W), y * W);
+  const nCan = normalCanvas(hf, W, H, 0.8), nf = canvas(W, H); nf.x.translate(0, H); nf.x.scale(1, -1); nf.x.drawImage(nCan, 0, 0);
+  return { map: mk(cc.c, true), normal: mk(nf.c, false), orm: mk(oc.c, false) };
+}
+
+/** Perfil de temperatura de la tobera (fila 0 = garganta): la camisa regenerativa queda tibia (la enfría el
+ *  hidrógeno), la extensión enfriada por radiación es lo más caliente justo después de la junta y se enfría hacia la
+ *  salida, con vetas por tubo. Canal rojo = temperatura relativa. */
+export function nozzleHeatProfile(inner: boolean) {
+  const W = 256, H = 256, JOINT = 0.55, r = rng(inner ? 77 : 78), { c, x } = canvas(W, H), img = x.createImageData(W, H);
+  const streak = Array.from({ length: 64 }, () => (r() - 0.5) * 0.08);
+  for (let y = 0; y < H; y++) for (let xx = 0; xx < W; xx++) {
+    const v = y / H, s = streak[Math.floor(xx / W * 64)];
+    let T = v < JOINT ? (inner ? 0.4 + 0.3 * Math.exp(-v / 0.08) : 0.3) * (1 - 0.15 * v / JOINT) : 0.97 * Math.exp(-(v - JOINT) / 0.5) + 0.03;
+    T = Math.max(0, Math.min(1, T + s * (v > JOINT ? 1 : 0.4)));
+    const i = (y * W + xx) * 4; img.data[i] = img.data[i + 1] = img.data[i + 2] = T * 255; img.data[i + 3] = 255;
+  }
+  x.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c); t.flipY = false; t.wrapS = THREE.RepeatWrapping; return t;
+}
+
+/**
+ * Brillo térmico de cuerpo negro en el shader: el mapa emisivo (canal rojo) es la temperatura relativa de cada punto y
+ * el uniform devuelto (0..1) la escala. Por debajo del punto de Draper (≈ 800 K) no se ve; después rojo opaco,
+ * naranja, amarillo y casi blanco, con la intensidad creciendo como una potencia alta de T.
+ */
+export function heatGlow(mat: THREE.MeshStandardMaterial, gain = 1) {
+  const u = { value: 0 };
+  const prev = mat.onBeforeCompile;
+  mat.onBeforeCompile = (sh, rr) => {
+    prev?.call(mat, sh, rr);
+    sh.uniforms.uHeat = u;
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>
+uniform float uHeat;
+vec3 bbColor(float T) {   // T relativo: 0,3 ≈ 900 K · 0,6 ≈ 1500 K · 1 ≈ 2500 K
+  vec3 c = mix(vec3(0.0), vec3(0.55, 0.03, 0.0), smoothstep(0.2, 0.4, T));
+  c = mix(c, vec3(1.0, 0.26, 0.03), smoothstep(0.38, 0.62, T));
+  c = mix(c, vec3(1.0, 0.6, 0.24), smoothstep(0.6, 0.85, T));
+  c = mix(c, vec3(1.0, 0.88, 0.72), smoothstep(0.85, 1.0, T));
+  return c * pow(max(T, 0.0), 3.0) * ${(4.5 * gain).toFixed(3)};
+}`)
+      .replace('#include <emissivemap_fragment>', `#ifdef USE_EMISSIVEMAP
+  totalEmissiveRadiance = bbColor(texture2D(emissiveMap, vEmissiveMapUv).r * uHeat);
+#endif`);
+  };
+  const pk = mat.customProgramCacheKey.bind(mat);
+  mat.customProgramCacheKey = () => pk() + '|heat' + gain;
+  mat.needsUpdate = true;
+  return u;
+}
+
+/**
+ * Carcasa del anillo de pliegue (TorusGeometry: u a lo largo del anillo, v alrededor del tubo). 24 segmentos, uno por
+ * bobina: pintura gris grafito con su lote (tono y brillo apenas distintos), bridas de unión de metal desnudo con dos
+ * filas de pernos, una costura longitudinal por dentro y otra por fuera, tapas de acceso, el número de segmento en
+ * blanco, franjas de advertencia junto a cada brida (campo intenso) y desgaste: cantos saltados que dejan ver el
+ * titanio, mugre en las juntas y quemaduras azuladas del campo en la cara interior.
+ */
+export function ringPBR() {
+  const W = 2048, H = 256, r = rng(5701), seg = W / 24;
+  const hgt = new Float32Array(W * H), col = new Float32Array(W * H * 3), ro = new Float32Array(W * H), me = new Float32Array(W * H);
+  const nA = periodicNoise(61, 32), nB = periodicNoise(67, 16);
+  const lot = Array.from({ length: 24 }, () => [0.085 + r() * 0.03, (r() - 0.5) * 0.006, 0.4 + r() * 0.12]);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = y * W + x, k = Math.floor(x / seg), lx = x - k * seg, v = y / H;
+    const n = fbm(nA, x / 48, y / 48, 3), m = nB(x / 128, y / 16);
+    const [b, tint, rg] = lot[k];
+    // la cara interior (v ≈ 0,5 mira al eje de la nave) se quemó con el campo: tinte azul violáceo, más liso
+    const inner = Math.exp(-Math.pow((v - 0.5) / 0.14, 2));
+    let cr = b * (1 + tint) * (1 - 0.12 * inner) + 0.02 * inner * m, cg = b * (1 - 0.1 * inner), cb = b * (1.06 - tint) + 0.05 * inner * m;
+    let rough = rg + (n - 0.5) * 0.14 - 0.08 * inner, metal = 0, h = 0;
+    // bridas de metal desnudo entre segmentos (con chaflán) y dos filas de pernos
+    const df = Math.min(lx, seg - lx);
+    if (df < 14) {
+      const e = df < 2 ? 0.6 : 1;
+      cr = cg = 0.42 * e; cb = 0.44 * e; rough = 0.28 + 0.1 * n; metal = 1; h = df < 2 ? -1.5 : 1.4;
+      if (df > 4 && df < 11 && (y % 16) > 5 && (y % 16) < 11) { h = 2.4; cr = cg = cb = 0.6; rough = 0.24; }
+    } else {
+      // franjas de advertencia junto a la brida (sólo por fuera del anillo)
+      const outer = v < 0.18 || v > 0.82;
+      if (outer && df < 34 && df > 20) { const ch = ((x + y * 0.6) % 14) < 7; cr = ch ? 0.62 : 0.02; cg = ch ? 0.42 : 0.02; cb = ch ? 0.04 : 0.02; rough = 0.55; }
+      // mugre junto a la brida
+      const gm = Math.exp(-(df - 14) / 10) * 0.35 + (n - 0.5) * 0.12; cr *= 1 - gm; cg *= 1 - gm; cb *= 1 - gm;
+      h = Math.min(1, (df - 14) / 20) * 0.3;
+    }
+    // costuras longitudinales (adentro y afuera)
+    for (const sv of [0.25, 0.75]) { const d = Math.abs(v - sv) * H; if (d < 2.2 && df >= 14) { h -= 1.2 * (1 - d / 2.2); cr *= 0.55; cg *= 0.55; cb *= 0.55; } }
+    // cantos saltados: titanio a la vista
+    if (df >= 14 && df < 26 && n > 0.62) { cr = 0.36; cg = 0.36; cb = 0.38; metal = 1; rough = 0.32; h -= 0.3; }
+    hgt[i] = h; col[i * 3] = cr; col[i * 3 + 1] = cg; col[i * 3 + 2] = cb; ro[i] = rough; me[i] = metal;
+  }
+  // tapas de acceso en algunos segmentos
+  for (let k = 0; k < 24; k++) {
+    if (r() < 0.35) continue;
+    const x0 = k * seg + 44 + r() * 8, y0 = H * (0.05 + r() * 0.05), w = 26, h0 = 22;
+    for (let y = Math.floor(y0); y <= y0 + h0; y++) for (let x = Math.floor(x0); x <= x0 + w; x++) {
+      const d = Math.min(x - x0, x0 + w - x, y - y0, y0 + h0 - y), i = y * W + x;
+      if (d < 1.4) { hgt[i] -= 1; col[i * 3] *= 0.5; col[i * 3 + 1] *= 0.5; col[i * 3 + 2] *= 0.5; }
+    }
+  }
+  const cc = canvas(W, H), ci = cc.x.createImageData(W, H), oc = canvas(W, H), oi = oc.x.createImageData(W, H);
+  for (let i = 0; i < W * H; i++) {
+    ci.data[i * 4] = toSRGB(col[i * 3]); ci.data[i * 4 + 1] = toSRGB(col[i * 3 + 1]); ci.data[i * 4 + 2] = toSRGB(col[i * 3 + 2]); ci.data[i * 4 + 3] = 255;
+    oi.data[i * 4] = 255; oi.data[i * 4 + 1] = Math.max(0, Math.min(1, ro[i])) * 255; oi.data[i * 4 + 2] = me[i] * 255; oi.data[i * 4 + 3] = 255;
+  }
+  cc.x.putImageData(ci, 0, 0); oc.x.putImageData(oi, 0, 0);
+  // número de segmento, en blanco, por fuera (dos veces: se lee desde los dos lados del anillo)
+  cc.x.font = '800 22px "Segoe UI", Arial, sans-serif'; cc.x.fillStyle = 'rgba(214,216,210,0.85)'; cc.x.textAlign = 'center'; cc.x.textBaseline = 'middle';
+  for (let k = 0; k < 24; k++) for (const vy of [0.06, 0.94]) cc.x.fillText(`R-${String(k + 1).padStart(2, '0')}`, k * seg + seg / 2, H * vy);
+  return { map: tex(cc.c), normal: tex(normalCanvas(hgt, W, H, 0.8), 1, 1, false), orm: tex(oc.c, 1, 1, false) };
+}
+
+/**
+ * Bobina superconductora (TorusGeometry: u alrededor de la bobina, v alrededor de su sección). Espiras de cable de
+ * cobre bajo una cinta de poliimida ámbar translúcida, con cuatro abrazaderas de acero oscuro; las espiras dan un
+ * relieve fino que corre a lo largo de u (brilla en franjas finas, no como un aro de juguete).
+ */
+export function coilPBR() {
+  const W = 512, H = 128, r = rng(4421);
+  const hgt = new Float32Array(W * H), cc = canvas(W, H), ci = cc.x.createImageData(W, H), oc = canvas(W, H), oi = oc.x.createImageData(W, H);
+  const n = periodicNoise(71, 16);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = y * W + x, ph = (y * 22 / H) % 1, turn = Math.sin(Math.PI * ph);
+    const u = x / W, clamp = Math.min(...[0.06, 0.31, 0.56, 0.81].map(c => Math.abs(u - c))) * W;
+    const tape = 0.5 + 0.5 * Math.sin(x * 0.09 + y * 0.31);   // cinta en hélice
+    let c: [number, number, number], rough: number, metal: number, h: number;
+    if (clamp < 7) { h = 2.2 * Math.min(1, (7 - clamp) / 2); c = [0.06, 0.062, 0.068]; rough = 0.45; metal = 0.8; }
+    else {
+      h = turn * 1.3 + tape * 0.25;
+      const g = 0.75 + 0.25 * n(x / 32, y / 8) + (r() - 0.5) * 0.04;
+      // cobre bajo la cinta: el ámbar la oscurece y la satura
+      c = [0.62 * g * (0.75 + 0.25 * turn), 0.34 * g * (0.7 + 0.3 * turn), 0.13 * g * (0.7 + 0.3 * turn)];
+      rough = 0.32 + 0.18 * (1 - turn) + 0.1 * tape; metal = 0.85;
+    }
+    hgt[i] = h;
+    ci.data[i * 4] = toSRGB(c[0]); ci.data[i * 4 + 1] = toSRGB(c[1]); ci.data[i * 4 + 2] = toSRGB(c[2]); ci.data[i * 4 + 3] = 255;
+    oi.data[i * 4] = 255; oi.data[i * 4 + 1] = rough * 255; oi.data[i * 4 + 2] = metal * 255; oi.data[i * 4 + 3] = 255;
+  }
+  cc.x.putImageData(ci, 0, 0); oc.x.putImageData(oi, 0, 0);
+  return { map: tex(cc.c), normal: tex(normalCanvas(hgt, W, H, 0.9), 1, 1, false), orm: tex(oc.c, 1, 1, false) };
+}
+
+/** Destello de luz de navegación: núcleo, halo y cuatro rayos finos de difracción (como en una foto real). */
+export function navFlareTexture() {
+  const S = 256, c0 = S / 2, { c, x } = canvas(S, S), img = x.createImageData(S, S);
+  for (let y = 0; y < S; y++) for (let xx = 0; xx < S; xx++) {
+    const dx = (xx - c0) / c0, dy = (y - c0) / c0, rr = Math.hypot(dx, dy);
+    const core = Math.exp(-rr * rr / 0.0025), halo = Math.exp(-rr * rr / 0.04) * 0.45 + Math.exp(-rr / 0.35) * 0.12;
+    const spike = (Math.exp(-Math.abs(dy) / 0.006) * Math.exp(-Math.abs(dx) / 0.35) + Math.exp(-Math.abs(dx) / 0.006) * Math.exp(-Math.abs(dy) / 0.35)) * 0.35;
+    const a = Math.min(1, (core + halo + spike) * Math.max(0, 1 - rr));
+    const i = (y * S + xx) * 4; img.data[i] = img.data[i + 1] = img.data[i + 2] = 255; img.data[i + 3] = a * 255;
+  }
+  x.putImageData(img, 0, 0);
+  return new THREE.CanvasTexture(c);
+}

@@ -1,0 +1,2 @@
+Helpers disponibles dentro de cada preset (cuerpo de función async): D = window.__dbg, wait(ms).
+Convención de la nave: eje x del cuerpo = proa. Para mirar a un cuerpo, ver look-at en earth.js.

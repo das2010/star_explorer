@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { PERF } from './perf.ts';
 import { BODY_MAPS } from './bodyMaps.ts';
 import type { BodyDef } from '../universe/system.ts';
+import { atmosphereOf } from '../universe/atmosphere.ts';
 
 type Kind = 0 | 1 | 2;   // 0 rocoso · 1 helado · 2 gaseoso
 interface Look {
@@ -243,49 +244,78 @@ vec3 craters(vec3 p, float freq, float density, float rayK){
 
 const RING_GLSL = /* glsl */`
 uniform float uRingIn, uRingOut, uRingK, uRingStyle;
-// opacidad del anillo a la distancia r (radios del planeta) del centro
-float ringDensity(float r){
+// estructura fina filtrada: cada término se apaga cuando su período es más chico que el píxel (fw: ancho del píxel en
+// radios del planeta), así no hay muaré a ninguna distancia
+float rfade(float f, float fw){ return 1.0 - smoothstep(0.12, 0.45, fw * f * 0.159155); }
+float rnz(float r, float f, float s, float fw){ return snoise(vec3(r * f, s, 0.5)) * rfade(f, fw); }
+// borde filtrado: 0 antes de e, 1 después
+float redge(float r, float e, float w, float fw){ float k = max(w, fw); return smoothstep(e - k, e + k, r); }
+// opacidad del anillo (0–1, vista de frente) a la distancia r (radios del planeta) del centro
+float ringDensity(float r, float fw){
   if (r < uRingIn || r > uRingOut || uRingK <= 0.0) return 0.0;
   float x = (r - uRingIn) / (uRingOut - uRingIn), d;
   if (uRingStyle < 0.5) {
-    // Saturno: anillo C tenue (1,24–1,53), B denso (1,53–1,95), división de Cassini, A (2,03–2,27) con la división de Encke
-    if (r < 1.525) d = 0.1 + 0.06 * sin(r * 310.0) + 0.04 * sin(r * 97.0);
-    else if (r < 1.95) d = 0.78 + 0.12 * sin(r * 170.0) + 0.06 * sin(r * 53.0) + 0.1 * smoothstep(1.6, 1.75, r);
-    else if (r < 2.025) d = 0.04 + 0.03 * smoothstep(1.99, 2.02, r);
-    else d = (abs(r - 2.214) < 0.0035 ? 0.04 : 0.5 + 0.07 * sin(r * 230.0)) * smoothstep(2.27, 2.25, r);
+    // Saturno (en radios de 60 268 km): anillo C tenue (1,239–1,527) con mesetas claras y la división de Maxwell
+    // (1,450); B (1,527–1,951), el denso, con su núcleo casi opaco; la división de Cassini (1,951–2,025) con rizos
+    // tenues y el hueco de Huygens; A (2,025–2,267) con las divisiones de Encke (2,214) y Keeler (2,265)
+    float c = 0.06 + 0.05 * smoothstep(1.24, 1.52, r) + 0.03 * rnz(r, 160.0, 1.0, fw);
+    c += 0.13 * smoothstep(0.35, 0.6, snoise(vec3(r * 55.0, 3.0, 0.5))) * smoothstep(1.34, 1.38, r) * rfade(55.0, fw);   // mesetas
+    c *= 1.0 - 0.85 * (1.0 - redge(abs(r - 1.4505), 0.0025, 0.0008, fw));
+    float bb = mix(0.62, 0.92, smoothstep(1.56, 1.66, r)) + 0.06 * smoothstep(1.72, 1.80, r) - 0.18 * smoothstep(1.88, 1.95, r);
+    bb += 0.10 * rnz(r, 90.0, 2.0, fw) + 0.07 * rnz(r, 330.0, 4.0, fw);
+    float cas = 0.035 + 0.11 * smoothstep(0.5, 0.75, snoise(vec3(r * 260.0, 5.0, 0.5))) * rfade(260.0, fw) + 0.05 * smoothstep(2.0, 2.025, r);
+    cas *= redge(r, 1.9605, 0.0015, fw);   // hueco de Huygens
+    float aa = mix(0.62, 0.48, smoothstep(2.03, 2.2, r)) + 0.06 * rnz(r, 140.0, 6.0, fw) + 0.05 * smoothstep(2.235, 2.26, r);
+    aa *= redge(abs(r - 2.2135), 0.0028, 0.0005, fw) * redge(abs(r - 2.2648), 0.0006, 0.0002, fw);
+    aa *= 1.0 - redge(r, 2.2665, 0.0006, fw);
+    d = mix(c, bb, redge(r, 1.527, 0.002, fw));
+    d = mix(d, cas, redge(r, 1.951, 0.0015, fw));
+    d = mix(d, aa, redge(r, 2.025, 0.002, fw));
+    // ondulación fina de todo el sistema (ondas de densidad y rizos, hasta decenas de km) cuando se resuelve
+    d *= 1.0 + 0.16 * rnz(r, 1200.0, 7.0, fw) + 0.1 * rnz(r, 4200.0, 8.0, fw) + 0.06 * rnz(r, 14000.0, 9.0, fw);
   } else if (uRingStyle < 1.5) {
     // Urano: anillos angostos y oscuros; el ε, el exterior, más ancho y denso
     float k = abs(fract(x * 8.0 + 0.25) - 0.5);
-    d = (1.0 - smoothstep(0.03, 0.06, k)) * 0.55 * step(x, 0.86) + (1.0 - smoothstep(0.02, 0.035, abs(x - 0.93))) * 0.95;
+    d = (1.0 - smoothstep(0.03, 0.06 + fw * 8.0, k)) * 0.55 * step(x, 0.86) + (1.0 - smoothstep(0.02, 0.035 + fw * 4.0, abs(x - 0.93))) * 0.95;
   } else {
     // generados: bandas y huecos según la semilla, bordes suaves
-    d = 0.55 + 0.25 * sin(x * 37.0 + uSeed * 5.0) + 0.35 * snoise(vec3(x * 14.0, uSeed, 0.5)) + 0.15 * snoise(vec3(x * 60.0, uSeed, 2.5));
+    float sx = 1.0 / (uRingOut - uRingIn);
+    d = 0.55 + 0.25 * sin(x * 37.0 + uSeed * 5.0) * rfade(37.0 * sx, fw) + 0.35 * rnz(x, 14.0, uSeed, fw / sx) + 0.15 * rnz(x, 60.0, uSeed + 2.0, fw / sx);
+    d *= 1.0 + 0.12 * rnz(r, 900.0, uSeed + 4.0, fw);
     d *= smoothstep(0.0, 0.07, x) * smoothstep(1.0, 0.92, x);
     if (uRingStyle > 2.5) d *= 0.45;
   }
-  return clamp(d, 0.0, 1.0) * uRingK;
+  return clamp(d, 0.0, 0.985) * uRingK;
 }
+// profundidad óptica normal (la opacidad vista de frente es 1 − e^−τ)
+float ringTau(float r, float fw){ return -log(1.0 - ringDensity(r, fw)); }
+// fracción de la luz que atraviesa el anillo con un ángulo de coseno mu respecto de su plano
+float ringTrans(float r, float mu, float fw){ return exp(-ringTau(r, fw) / max(mu, 0.02)); }
 `;
 
-// atmósfera de la Tierra: coeficientes por km (Rayleigh, Mie y ozono, que absorbe en el verde y el rojo: hace más
-// profundo el azul sobre la franja anaranjada del limbo) y la profundidad óptica de un punto hasta el tope en la
-// dirección L (6 muestras), en el marco del cuerpo (radio 1)
+// atmósfera de cada cuerpo (parámetros en atmoParams): coeficientes de dispersión por km al nivel de referencia
+// (Rayleigh por canal; Mie, polvo o neblina, con su color: lo que no dispersa lo absorbe), sus alturas de escala y la
+// extinción de Rayleigh con el ozono sumado (en la Tierra absorbe el verde y el rojo: el azul profundo sobre la franja
+// anaranjada del limbo). La profundidad óptica de un punto hasta el espacio, analítica: la función de Chapman en la
+// aproximación de Schüler (GPU Pro 3), también por debajo del horizonte (el rayo que pasa por la sombra del planeta
+// se apaga de a poco: el crepúsculo sale solo, sin un corte duro). Marco del cuerpo (radio 1), alturas en km.
 const ATMO_GLSL = /* glsl */`
-const vec3 A_BR = vec3(5.8e-3, 13.5e-3, 33.1e-3);
-const float A_BM = 4.0e-3, A_HR = 8.0, A_HM = 1.2;
-const vec3 A_BO = vec3(0.65e-3, 1.881e-3, 0.085e-3);
-float ozoneD(float hk){ return max(0.0, 1.0 - abs(hk - 25.0) / 15.0); }
+uniform vec3 uBR, uBRe, uBM, uBMe; uniform float uHR, uHM, uMieG;
 vec2 sph(vec3 o, vec3 d, float r){ float b = dot(o, d), c = dot(o, o) - r * r, D = b * b - c; if (D < 0.0) return vec2(1e9, -1e9); D = sqrt(D); return vec2(-b - D, -b + D); }
-vec3 odToTop(vec3 x, vec3 L, float top, float rkm){
-  float dl = max(0.0, sph(x, L, top).y) / 6.0;
-  vec3 od = vec3(0.0);
-  for (int j = 0; j < 6; j++) {
-    float hy = max(0.0, (length(x + L * (float(j) + 0.5) * dl) - 1.0) * rkm);
-    od += vec3(exp(-hy / A_HR), exp(-hy / A_HM), ozoneD(hy)) * dl * rkm;
-  }
-  return od;
+// columna relativa (Ch × e^−h) con X y h en alturas del 50 % (H·ln 2)
+float chapH(float X, float h, float mu){
+  float c = sqrt(X + h);
+  if (mu >= 0.0) return c / (c * mu + 1.0) * exp2(-h);
+  float x0 = sqrt(1.0 - mu * mu) * (X + h), c0 = sqrt(x0);
+  return 2.0 * c0 * exp2(min(X - x0, 80.0)) - c / (1.0 - c * mu) * exp2(-h);
 }
-vec3 extinct(vec3 od){ return A_BR * od.x + A_BM * 1.11 * od.y + A_BO * od.z; }
+// columnas (km × densidad relativa) de Rayleigh y de Mie desde x hasta el espacio en la dirección L
+vec2 odSun(vec3 x, vec3 L){
+  float r = length(x), mu = dot(x, L) / r, hk = max(0.0, r - 1.0) * uRkm;
+  float kR = 1.4427 / uHR, kM = 1.4427 / uHM;
+  return vec2(uHR * chapH(uRkm * kR, hk * kR, mu), uHM * chapH(uRkm * kM, hk * kM, mu));
+}
+vec3 extinct2(vec2 od){ return uBRe * od.x + uBMe * od.y; }
 `;
 
 const VERT = /* glsl */`
@@ -325,9 +355,12 @@ uniform vec3 uAtmo; uniform float uAtmoK;
 uniform float uOcean, uClouds, uGlow; uniform vec3 uOceanCol, uCloudCol, uSunObj;
 uniform float uMaps; uniform sampler2D uDay, uLights, uWater, uClouds2, uTopo, uSlope; uniform float uRkm, uTop, uSlopeOn;
 uniform float uMapK, uTopoMin, uTopoSpan, uTopoOn, uPartial; uniform vec2 uTopoTexel;
+uniform float uScat; uniform vec3 uSkyCol, uCamObj; uniform float uDetail;
 varying vec3 vObj; varying vec3 vNw; varying vec3 vPw; varying float vScale; varying vec3 vEastW; varying vec3 vNorthW;
 ${NOISE}
+#ifdef RINGS
 ${RING_GLSL}
+#endif
 ${ATMO_GLSL}
 // mapa equirectangular (+Y polo, +X meridiano 0, este hacia −Z: el sentido en que gira el cuerpo). Las derivadas de la
 // longitud se toman de la coordenada que no salta en ±180° (si no, la costura elige el mip más chico: una línea)
@@ -373,10 +406,14 @@ void main(){
     return;
   }
   float lat = asin(clamp(p.y, -1.0, 1.0));
+  float pxW = length(fwidth(p));   // tamaño del píxel sobre la esfera (radianes), fuera de toda bifurcación
   vec3 col; float h = 0.0; float zone = 0.5;
   float water = 0.0, cloud = 0.0; vec3 emit = vec3(0.0);
   vec3 mapPert = vec3(0.0); float hHor = 0.0;   // relieve de un mapa de elevación: inclinación de la normal y altura
-  if (uKind == 2) {
+  vec3 cloudPert = vec3(0.0); float cloudA = 0.0, cloudThick = 0.0;   // nubes de la Tierra: relieve de los topes, opacidad y espesor
+  float cloudH = 0.0, cloudDet = 0.0;                                   // altura de los topes con el detalle procedural y el detalle
+#ifdef GAS
+  {
     // gaseoso: bandas zonales deformadas por turbulencia; los vientos arrastran cada latitud a distinta velocidad
     float lon = atan(p.z, p.x) + uTime * (0.6 * sin(lat * 6.0) + 0.25 * sin(lat * 13.0));
     vec3 q = vec3(cos(lat) * cos(lon), sin(lat), cos(lat) * sin(lon));
@@ -414,9 +451,23 @@ void main(){
     col *= mix(1.0, 0.72, smoothstep(0.75, 1.0, abs(p.y)));
     col = mix(col, mix(uC1, vec3(0.55, 0.62, 0.72), 0.5), smoothstep(0.8, 0.97, abs(p.y)) * 0.35);
     if (uGlow > 0.0) emit = uGlow * vec3(0.55, 0.13, 0.04) * (0.35 + 0.65 * (1.0 - zone)) * 0.5;
-    if (uMaps > 1.5) col = mapTexHQ(uDay, mapUV(p), 1.0 - smoothstep(0.0008, 0.0025, length(fwidth(p)))).rgb * uMapK;   // nubes reales (Júpiter, Cassini)
-  } else {
+    if (uMaps > 1.5) {
+      // nubes reales (Júpiter, Saturno: Cassini). De cerca el mapa (≈ 100 km por píxel) se ve blando: se le suman vetas
+      // finas estiradas por los vientos zonales y ondas en los bordes de las bandas, que aparecen sólo al resolverse
+      float pxG = pxW;
+      col = mapTexHQ(uDay, mapUV(p), 1.0 - smoothstep(0.0008, 0.0025, pxG)).rgb * uMapK;
+      float wG = 1.0 - smoothstep(0.0015, 0.006, pxG);
+      if (wG > 0.01) {
+        float s1 = snoise(q * vec3(22.0, 240.0, 22.0) + vec3(w * 3.0, 0.0, w * 3.0));
+        float s2 = snoise(q * vec3(70.0, 640.0, 70.0) + vec3(s1 * 0.6, 0.0, 0.0)) * (1.0 - smoothstep(0.0004, 0.0016, pxG));
+        col *= 1.0 + (0.075 * s1 + 0.045 * s2) * wG;
+      }
+    }
+  }
+#else
+  {
     // sólidos: regiones claras y oscuras de gran escala, relieve fractal y cráteres en tres escalas (altura en radios)
+#ifndef EARTH
     float big = fbm(sp * 1.6, 4);
     float rel = fbm(sp * 4.0, 6) * 0.5 + ridged(sp * 2.5, 5) * 0.25;
     vec3 c1 = craters(sp, 4.0, 0.3 * uCraters, 1.0), c2 = craters(sp + 3.0, 11.0, 0.32 * uCraters, 0.6), c3 = craters(sp + 7.0, 30.0, 0.4 * uCraters, 0.0);
@@ -471,6 +522,12 @@ void main(){
     col *= mix(vec3(1.0), vec3(0.95, 0.985, 1.05), smoothstep(0.15, 0.7, snoise(sp * 3.0 + 5.0) * 0.5) * 0.8);
     col = mix(col, uC3 * 1.08, clamp(rays, 0.0, 1.0) * 0.45);
     col *= 1.0 + fineCol;
+#else
+    // la Tierra: todo sale de los mapas; sólo el grano fino de cerca
+    float wD = 1.0 - smoothstep(0.0006, 0.0025, pxW);
+    float fineCol = wD > 0.001 ? wD * fbm(sp * 120.0, 2) * 0.05 : 0.0;
+#endif
+#ifndef EARTH
     if (uMaps > 1.5) {
       // la Luna: color real (LRO WAC) y elevación real (LOLA, de −9 a +11 km). De cerca, donde el mapa (≈ 2,7 km por
       // píxel en color, 7,6 km en elevación) se vería blando, el relieve suma los cráteres chicos procedurales y el color
@@ -510,7 +567,9 @@ void main(){
       hHor = topoKm / uRkm;
       // sólo el detalle procedural va por derivadas de pantalla (de cerca); donde falta el mapa, el relieve procedural
       h = mix(hProc, uTopoOn > 0.5 ? hProc * 0.35 * wM : hFine, cov);
-    } else if (uMaps > 0.5) {
+    }
+#else
+    {
       // mapas reales: color del día, máscara de agua y luces nocturnas; el relieve fino sólo en tierra
       vec2 uv = mapUV(p);
       // cerca (un píxel de pantalla más chico que uno del mapa): interpolación cúbica y detalle fino sobre el color
@@ -518,9 +577,20 @@ void main(){
       col = mapTexHQ(uDay, uv, wM).rgb;
       water = smoothstep(0.35, 0.65, mapTex(uWater, uv).r);
       if (wM > 0.01) col *= mix(1.0, 0.82 + 0.36 * (fbm(p * 700.0, 4) * 0.5 + 0.5), wM * (1.0 - water));
-      // relieve: elevación real (0–1 ≈ 0–8,8 km, en radios); de cerca, rugosidad fina, mayor donde hay montañas
+      // relieve: elevación real (0–1 ≈ 0–8,8 km). La pendiente, por diferencias centrales en el mapa (estable: con las
+      // derivadas de pantalla salían bloques de 2 × 2), exagerada para que las cordilleras se lean con el sol bajo como
+      // desde la órbita (la luz del mosaico ya trae el sombreado de media mañana); de cerca, rugosidad fina por pantalla
       float topo = mapTexHQ(uTopo, uv, wM).r;
-      h = (topo * 0.00138 + fineCol * 0.0004 * (0.3 + 2.0 * topo)) * (1.0 - water);
+      {
+        float EU = uTopoTexel.x * 1.5, EV = uTopoTexel.y * 1.5;
+        float hE = mapTex(uTopo, uv + vec2(EU, 0.0)).r, hW = mapTex(uTopo, uv - vec2(EU, 0.0)).r;
+        float hN = mapTex(uTopo, uv + vec2(0.0, EV)).r, hS = mapTex(uTopo, uv - vec2(0.0, EV)).r;
+        float gE = (hE - hW) * 8.8 / uRkm / (4.0 * 3.14159265 * EU * max(0.05, cos(lat)));
+        float gN = (hN - hS) * 8.8 / uRkm / (2.0 * 3.14159265 * EV);
+        mapPert = -(gE * normalize(vEastW) + gN * normalize(vNorthW)) * 3.0 * uBump * (1.0 - water);
+      }
+      hHor = topo * 0.00138 * (1.0 - water);
+      h = fineCol * 0.0004 * (0.3 + 2.0 * topo) * (1.0 - water);
       // luces de ciudades: sodio y LED, más cálidas las tenues
       float li = mapTex(uLights, uv).r;
       // de cerca el mapa (≈ 10 km por píxel) se vería en manchas: se desgrana en núcleos y puntos sueltos
@@ -531,7 +601,13 @@ void main(){
         li *= mix(1.0, 1.7 * smoothstep(0.42, 0.8, g1 * 0.6 + g2 * 0.4) + 0.12, wL);
       }
       emit = vec3(1.0, 0.72, 0.42) * li * li * 0.9 + vec3(1.0, 0.86, 0.66) * li * 0.25;
-    } else if (uOcean > 0.0) {
+      // halo: el mismo mapa varios niveles de mip más borroso (la bruma difunde la luz de las ciudades grandes)
+      float liB = textureLod(uLights, uv, log2(max(1.0, length(fwidth(uv)) * 4096.0)) + 3.0).r;
+      emit += vec3(1.0, 0.6, 0.3) * liB * 0.16;
+    }
+#endif
+#ifndef EARTH
+    if (uOcean > 0.0) {
       // continentes del ruido de gran escala; el nivel del mar deja cubierta la fracción pedida
       float elev = big * 0.9 + rel * 0.6 + fbm(sp * 9.0, 3) * 0.12;
       float lvl = (uOcean - 0.5) * 0.75;
@@ -555,6 +631,7 @@ void main(){
       emit = uGlow * vec3(1.0, 0.33, 0.07) * clamp(hot, 0.0, 1.0) * (0.75 + 0.25 * fbm(sp * 40.0, 2));
       col *= 1.0 - 0.6 * clamp(hot, 0.0, 1.0);
     }
+#endif
     // casquetes polares (sólo en los mundos que los tienen: el ruido del borde no se calcula en los demás)
     if (uCaps < 1.5) {
       float capEdge = uCaps + 0.04 * fbm(sp * 9.0, 4);
@@ -562,19 +639,59 @@ void main(){
       col = mix(col, vec3(0.86, 0.87, 0.88), cap * 0.8);
       water *= 1.0 - cap;
     }
-    if (uMaps > 0.5 && uMaps < 1.5) {
+#ifdef EARTH
+    {
       // nubes reales (mapa de la NASA), con una deriva lenta hacia el este; de cerca, donde el mapa (≈ 10 km por
       // píxel) se vería blando, se les suma textura fina: cúmulos y bordes deshilachados
-      // el mapa trae un velo tenue en casi todo el globo: se recorta abajo para que el aire limpio se vea limpio
-      cloud = smoothstep(0.04, 0.85, mapTexHQ(uClouds2, mapUV(p) + vec2(uTime * 0.05, 0.0), 1.0 - smoothstep(0.0008, 0.0025, length(fwidth(p)))).r);
-      if (wD > 0.001 && cloud > 0.02) {
-        float cf = fbm(p * 260.0, 3) + 0.5 * fbm(p * 900.0, 2);
-        cloud = clamp(cloud + cf * 1.4 * cloud * (1.0 - cloud) * wD, 0.0, 1.0);
+      // el mapa trae un velo tenue en casi todo el globo: se recorta abajo para que el aire limpio se vea limpio.
+      // Paralaje: la capa está a ≈ 9 km; se lee donde el rayo visual la cruza (hacia el limbo, las nubes se separan de
+      // su sombra en el suelo)
+      vec3 Vo = normalize(uCamObj - p);
+      vec3 pc = normalize(p + Vo * (9.0 / uRkm) / max(0.08, dot(p, Vo)));
+      vec2 uvc = mapUV(pc) + vec2(uTime * 0.05, 0.0);
+      float raw = mapTexHQ(uClouds2, uvc, 1.0 - smoothstep(0.0008, 0.0025, length(fwidth(p)))).r;
+      cloud = smoothstep(0.04, 0.85, raw);
+      // detalle: el mapa sólo da las masas (de cerca, manchas blandas). Se les suma estructura procedural que viaja con
+      // ellas: bordes erosionados en jirones estirados por el viento, topes ondulados en las masas espesas y, de más
+      // cerca, campos de cúmulos (ruido «abultado»). Cada octava se apaga cuando su período baja de ≈ 2 px (sin ruido de
+      // muestreo): a cualquier distancia se ve sólo el detalle que la pantalla resuelve
+      float cDet = 0.0, hC = 0.0, pxC = pxW;
+      if (raw > 0.012 && uDetail > 0.0) {
+        float aD = uTime * 0.05 * 6.2831853, ca = cos(aD), sa = sin(aD);
+        vec3 pr = vec3(pc.x * ca + pc.z * sa, pc.y, pc.z * ca - pc.x * sa);   // el marco de la capa de nubes (deriva)
+        float wq = snoise(pr * 22.0 + uSeed);
+        vec3 qq = pr + vec3(wq, wq * 0.4, -wq) * 0.01;
+        float amp = 0.5, fo = 55.0;
+        for (int i = 0; i < 6; i++) {
+          if (float(i) >= uDetail) break;
+          float fw = 1.0 - smoothstep(0.1, 0.4, pxC * fo);
+          if (fw < 0.01) break;
+          float nz = snoise(qq * fo * vec3(1.0, 1.7, 1.0) + float(i) * 7.3);
+          cDet += amp * fw * (i < 2 ? nz : 0.6 - 1.4 * abs(nz));   // las altas, abultadas (coliflor de los cúmulos)
+          amp *= 0.5; fo *= 2.13;
+        }
+        // erosión fuerte en los bordes y los velos, leve en el corazón de las masas (ahí el detalle es relieve)
+        float edgeK = 1.0 - smoothstep(0.55, 0.95, raw);
+        float dens = raw + cDet * (0.09 + 0.38 * edgeK) * min(1.0, raw * 6.0);
+        cloud = smoothstep(0.07, 0.72, dens);
+        // abolladura de los topes (km → radios); la forma grande ya la da la pendiente del mapa (cloudPert)
+        hC = cDet * (1.2 + 2.4 * smoothstep(0.2, 0.6, raw)) / uRkm;
       }
-      col = mix(col, uCloudCol, cloud * 0.96);
+      // volumen: la altura de los topes crece con el espesor (cúmulos y yunques más altos que los velos); su pendiente
+      // inclina la normal de la nube, y con el sol bajo cada masa tiene su lado iluminado y su lado en sombra
+      if (cloud > 0.01) {
+        float EC = 2.5 / 4096.0;
+        float cE = mapTex(uClouds2, uvc + vec2(EC, 0.0)).r, cN = mapTex(uClouds2, uvc + vec2(0.0, EC * 2.0)).r;
+        float gE = (cE - raw) * 7.0 / uRkm / (6.2831853 * EC * max(0.05, cos(lat))), gN = (cN - raw) * 7.0 / uRkm / (3.14159265 * EC * 2.0);
+        cloudPert = -(gE * normalize(vEastW) + gN * normalize(vNorthW)) * 2.5;
+      }
+      cloudA = cloud * 0.97;
+      cloudThick = raw; cloudH = hC; cloudDet = cDet;
       h *= 1.0 - cloud;
       emit *= 1.0 - 0.75 * cloud;   // las nubes tapan las luces (las difunden: queda un resplandor)
-    } else if (uClouds > 0.0) {
+    }
+#else
+    if (uClouds > 0.0) {
       // nubes: remolinos deformados por el viento, más en el ecuador y en las latitudes medias (frentes), menos en
       // los subtrópicos; tapan el relieve y el brillo del mar
       vec3 cp = vec3(p.x, p.y * 1.7, p.z) * 2.6 + vec3(uSeed * 2.0, 0.0, uTime * 0.3);
@@ -588,17 +705,22 @@ void main(){
       h *= 1.0 - cloud;
       emit *= 1.0 - 0.75 * cloud;   // las nubes tapan las luces (las difunden: queda un resplandor)
     }
+#endif
   }
+#endif
   vec3 ng = normalize(vNw), n = normalize(ng + mapPert);
   if (uBump > 0.0) n = bumpNormal(n, h * vScale, uBump);   // pendientes reales: altura en unidades de la escena
   vec3 L = normalize(uSun), V = normalize(cameraPosition - vPw);
   float ndl = dot(n, L), ndv = max(0.0, dot(ng, V));
   float diff; vec3 extra = vec3(0.0);
-  if (uKind == 2) {
+#ifdef GAS
+  {
     // limbo oscurecido (Minnaert): las zonas (nubes altas y claras) se oscurecen menos hacia el borde que los cinturones
     float nl = max(0.0, dot(ng, L));
     diff = pow(nl, 0.9) * pow(max(ndv, 1e-3), mix(0.36, 0.2, zone)) + 0.04 * smoothstep(-0.15, 0.1, dot(ng, L));
-  } else {
+  }
+#else
+  {
     // regolito: Lommel-Seeliger mezclado con Lambert según la fase (disco "plano" cerca de la oposición, como la Luna
     // llena) y oleada de oposición por ocultamiento de sombras; el hielo, más lambertiano, con un terminador apenas
     // suavizado (luz que se difunde en la capa) y un brillo especular débil
@@ -614,106 +736,170 @@ void main(){
     float horizon = smoothstep(-0.035, 0.03, dot(ng, L) + max(max(h, hHor), 0.0) * 8.0);
     diff *= horizon; extra *= horizon;
     if (water > 0.0) {
-      // el mar: reflejo especular del sol (un punto nítido y un halo por el oleaje), tapado por las nubes
+      // el mar: microfacetas (GGX) con Fresnel de Schlick: el reflejo del sol es una mancha ancha y alargada hacia el
+      // limbo, más nítida donde el viento calma (rugosidad variable a gran escala) y tapada por las nubes; además el agua
+      // refleja el azul del cielo, cada vez más hacia el borde del disco
       vec3 H = normalize(L + V);
-      float sp1 = pow(max(0.0, dot(ng, H)), 400.0) * 1.2 + pow(max(0.0, dot(ng, H)), 40.0) * 0.06;
-      extra += uSunCol * sp1 * water * (1.0 - cloud) * step(0.0, dot(ng, L));
+      float nh = max(0.0, dot(ng, H)), nl = max(0.0, dot(ng, L)), nv = max(1e-3, dot(ng, V)), vh = max(0.0, dot(V, H));
+      // α: rugosidad del oleaje (Cox y Munk dan pendientes de 0,1–0,25 con 1–10 m/s de viento); calmas y vientos en manchas
+      // grandes: el reflejo es un núcleo plateado intenso con un halo que se deshace en las zonas ventosas
+      float rough = 0.11 + 0.08 * smoothstep(-0.5, 0.7, snoise(p * 7.0 + uSeed)) + 0.025 * snoise(p * 31.0);
+      // de cerca, franjas de calma y de viento (manchas de aceite natural, frentes) que rayan el reflejo
+      float wSl = 1.0 - smoothstep(0.002, 0.008, pxW);
+      if (wSl > 0.01) rough += 0.045 * wSl * snoise(p * vec3(140.0, 260.0, 140.0) + uSeed * 3.0);
+      rough = max(0.05, rough);
+      float a2 = rough * rough, dd = nh * nh * (a2 - 1.0) + 1.0;
+      float D = a2 / (3.14159265 * dd * dd);
+      float F = 0.02 + 0.98 * pow(1.0 - vh, 5.0), Fv = 0.02 + 0.98 * pow(1.0 - nv, 5.0);
+      float kG = rough * 0.5, G = nv / (nv * (1.0 - kG) + kG) * nl / (nl * (1.0 - kG) + kG);
+      float spec = 3.14159265 * D * F * G / (4.0 * nv);   // en las unidades del resto (π × radiancia / irradiancia)
+      extra += (uSunCol * spec + uSunCol * uSkyCol * Fv * 3.0 * smoothstep(-0.1, 0.3, dot(ng, L))) * water * (1.0 - max(cloud, cloudA));
       diff = mix(diff, max(0.0, dot(ng, L)) * 0.75, water);   // el agua es lambertiana, sin la oleada de oposición
     }
   }
+#endif
   vec3 light = uSunCol * diff;
-  if (uMaps > 0.5 && uMaps < 1.5) {
-    // sombra de las nubes: la capa está a ≈ 10 km; se mira el mapa en el punto donde el rayo al sol la cruza
-    // (desplazado hacia el sol, más cuanto más rasante es la luz); las nubes mismas no se sombrean
-    vec3 Lo = normalize(uSunObj);
-    vec3 ps = normalize(p + Lo * (0.0016 / max(0.08, dot(p, Lo))));
+  vec3 lightC = vec3(0.0);   // luz sobre las nubes de la Tierra (con su propia normal y altura)
+  vec3 Lo = normalize(uSunObj);
+#ifdef EARTH
+  {
+    // sombra de las nubes: la capa está a ≈ 9 km; se mira el mapa en el punto donde el rayo al sol la cruza
+    // (desplazado hacia el sol, más cuanto más rasante es la luz); bajo una nube espesa la sombra es más honda
+    vec3 ps = normalize(p + Lo * (0.0014 / max(0.08, dot(p, Lo))));
     float cs = smoothstep(0.04, 0.85, mapTex(uClouds2, mapUV(ps) + vec2(uTime * 0.05, 0.0)).r);
-    float sh = 1.0 - 0.6 * cs * (1.0 - cloud);
+    float sh = 1.0 - 0.7 * cs;
     light *= sh; extra *= sh * sh;
-    // la luz del sol llega después de atravesar el aire: cerca del terminador el camino es de cientos de km y llega
-    // anaranjada o roja. Relativa al sol cenital (el mapa ya es la reflectancia vista desde arriba): al mediodía no cambia
-    vec3 x0 = p * (1.0 + 0.5 / uRkm);
-    vec3 tr = exp(-(extinct(odToTop(x0, Lo, uTop, uRkm)) - extinct(odToTop(x0, p, uTop, uRkm))));
-    light *= tr; extra *= tr;
+    // las nubes: difusión con la normal de sus topes, envuelta (la luz se difunde dentro de la nube: el lado en sombra
+    // no queda negro) y un poco de brillo hacia adelante a contraluz; se iluminan un poco más allá del terminador
+    // del suelo (están más altas) y las finas dejan pasar parte de la luz
+    vec3 nC = normalize(ng + cloudPert);
+    nC = bumpNormal(nC, cloudH * vScale, 1.0);   // topes abollados por el detalle procedural
+    float sC = dot(nC, L);
+    float dC = max(0.0, sC + 0.3) / 1.3 * 0.8 + 0.12 * pow(max(0.0, dot(-V, L)), 4.0);
+    // las finas dejan ver el gris del fondo y las grietas entre cúmulos quedan en penumbra (luz que se pierde adentro)
+    dC *= mix(0.8, 1.0, smoothstep(0.1, 0.7, cloudThick)) * (0.84 + 0.16 * smoothstep(-0.35, 0.3, cloudDet));
+    vec3 xc = p * (1.0 + 8.0 / uRkm);
+    lightC = uSunCol * dC * exp(-(extinct2(odSun(xc, Lo)) - extinct2(odSun(xc, p))));
   }
-  if (uAtmoK > 0.0 && uMaps < 0.5) {
-    // atmósfera: la luz rasante del terminador llega enrojecida y más allá queda una franja de crepúsculo
+#endif
+  if (uScat > 0.5) {
+    // la luz del sol llega después de atravesar el aire: cerca del terminador el camino es de cientos de km y llega
+    // anaranjada o roja. Relativa al sol cenital (el color del mapa ya es la reflectancia vista desde arriba)
+    vec3 x0 = p * (1.0 + 0.3 / uRkm);
+    vec3 tr = exp(-(extinct2(odSun(x0, Lo)) - extinct2(odSun(x0, p))));
+    light *= tr; extra *= tr;
+    // luz del cielo: de día un poco de azul desde arriba y, pasado el terminador, el resplandor del crepúsculo que
+    // todavía ilumina el suelo (se apaga unos 15° más allá)
+    float s = dot(ng, L);
+    light += uSunCol * uSkyCol * smoothstep(-0.2, 0.04, s) * (1.0 - 0.6 * smoothstep(0.04, 0.5, s));
+  } else if (uAtmoK > 0.0) {
+    // atmósfera sin dispersión calculada: la luz rasante del terminador llega enrojecida y más allá queda una franja
+    // de crepúsculo
     float s = dot(ng, L);
     light *= mix(vec3(1.0), vec3(1.0, 0.72, 0.5), (1.0 - smoothstep(0.0, 0.25, s)) * min(1.0, uAtmoK) * 0.6);
     light += uSunCol * uAtmo * smoothstep(-0.14, 0.0, s) * (1.0 - smoothstep(0.0, 0.2, s)) * uAtmoK * 0.035;
   }
+#ifdef RINGS
   if (uRingK > 0.0) {
-    // sombra de los anillos: el rayo hacia el sol cruza el plano del anillo (y = 0 del cuerpo)
-    vec3 Lo = normalize(uSunObj);
-    if (abs(Lo.y) > 1e-4) { float tt = -p.y / Lo.y; if (tt > 0.0) { vec3 q = p + tt * Lo; light *= 1.0 - ringDensity(length(q.xz)) * 0.9; extra *= 1.0 - ringDensity(length(q.xz)); } }
+    // sombra de los anillos: el rayo hacia el sol cruza el plano del anillo (y = 0 del cuerpo); la luz que pasa es la
+    // transmisión del anillo en esa dirección (más opaco cuanto más rasante)
+    if (abs(Lo.y) > 1e-4) { float tt = -p.y / Lo.y; if (tt > 0.0) { vec3 q = p + tt * Lo; float rt = ringTrans(length(q.xz), abs(Lo.y), 0.004); light *= rt; extra *= rt; lightC *= rt; } }
   }
-  light += uFillCol * max(0.0, dot(ng, normalize(uFillDir))) + vec3(0.006);
-  if (uMaps > 0.5 && uMaps < 1.5) emit *= smoothstep(0.08, -0.12, dot(ng, L));   // las luces se ven de noche (de día, el sol las tapa)
-  gl_FragColor = vec4(col * light + extra + emit, 1.0);
-  #include <tonemapping_fragment>
-  #include <colorspace_fragment>
-}`;
-
-const ATMO_FRAG = /* glsl */`
-#include <common>
-#include <logdepthbuf_pars_fragment>
-uniform vec3 uColor; uniform float uK; uniform vec3 uSun;
-varying vec3 vObj; varying vec3 vNw; varying vec3 vPw; varying float vScale;
-void main(){
-  #include <logdepthbuf_fragment>
-  vec3 n = normalize(vNw), V = normalize(cameraPosition - vPw), L = normalize(uSun);
-  float mu = abs(dot(n, V));
-  // espesor óptico del camino visual por la capa: tenue de frente (velo leve sobre el disco), denso en el limbo
-  float tau = uK * 0.3 / (mu + 0.06);
-  float a = 1.0 - exp(-tau);
-  float s = dot(n, L);
-  float lit = smoothstep(-0.25, 0.35, s);
-  float fwd = pow(max(0.0, dot(V, -L)), 8.0) * 1.1;          // dispersión hacia adelante a contraluz
-  // cerca del terminador la luz atraviesa más aire: el limbo se enrojece (atardecer visto desde afuera)
-  vec3 c = mix(uColor, uColor * vec3(1.15, 0.62, 0.38), (1.0 - smoothstep(-0.1, 0.35, s)) * lit);
-  a = clamp(a * (lit + fwd), 0.0, 1.0);
-  gl_FragColor = vec4(c * a, a);
+#endif
+  vec3 amb = uFillCol * max(0.0, dot(ng, normalize(uFillDir))) + vec3(0.006);
+  light += amb;
+#ifdef EARTH
+  {
+    // las luces se ven de noche (de día, el sol las tapa), con un halo tenue (el mismo mapa más borroso: el aire y la
+    // bruma difunden la luz de las ciudades grandes)
+    emit *= smoothstep(0.1, -0.14, dot(ng, L));
+    lightC += amb + uSunCol * uSkyCol * 0.6 * smoothstep(-0.2, 0.04, dot(ng, L));
+    vec3 ground = col * light + extra + emit;
+    gl_FragColor = vec4(mix(ground, uCloudCol * lightC + emit * 0.35, cloudA), 1.0);
+  }
+#else
+  {
+    gl_FragColor = vec4(col * light + extra + emit, 1.0);
+  }
+#endif
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`;
 
 // atmósfera con dispersión simple (Rayleigh y Mie), marchando el rayo visual por la capa y, desde cada muestra, el
-// rayo al sol: limbo azul, velo sobre el disco que lava los colores hacia el borde, terminador anaranjado y brillo a
-// contraluz. Todo en el marco del cuerpo (radio 1); las alturas de escala y los coeficientes, los de la Tierra (por km).
+// rayo al sol (analítico): limbo azul, velo sobre el disco que lava los colores hacia el borde, terminador anaranjado y
+// brillo a contraluz. Todo en el marco del cuerpo (radio 1); coeficientes y alturas de escala de cada cuerpo, por km.
 const ATMO_SCAT_FRAG = /* glsl */`
 #include <common>
 #include <logdepthbuf_pars_fragment>
-uniform vec3 uCamObj, uSunObj, uSunI; uniform float uRkm, uTop;
+uniform vec3 uCamObj, uSunObj, uSunI; uniform float uRkm, uTop; uniform int uSteps; uniform float uMS, uAirglow;
 varying vec3 vObj; varying vec3 vNw; varying vec3 vPw; varying float vScale;
 ${ATMO_GLSL}
+#ifdef RINGS
+uniform float uSeed;
+${NOISE}
+${RING_GLSL}
+#endif
 void main(){
   #include <logdepthbuf_fragment>
-  vec3 o = uCamObj, d = normalize(vObj * uTop - o);
+  vec3 o = uCamObj;
+  // las dos caras: desde afuera, la de adelante; desde adentro de la capa (aerofrenando), la de atrás (el cielo)
+  if (!gl_FrontFacing && dot(o, o) > uTop * uTop) discard;
+  vec3 d = normalize(vObj * uTop - o);
   vec2 ta = sph(o, d, uTop);
   if (ta.x > ta.y || ta.y < 0.0) discard;
   vec2 tp = sph(o, d, 1.0);
   float t0 = max(ta.x, 0.0), t1 = ta.y;
-  if (tp.x < tp.y && tp.x > 0.0) t1 = min(t1, tp.x);
+  bool ground = tp.x < tp.y && tp.x > 0.0;
+  if (ground) t1 = min(t1, tp.x);
   vec3 L = normalize(uSunObj);
-  float ds = (t1 - t0) / 16.0;
-  vec3 od = vec3(0.0), sR = vec3(0.0), sM = vec3(0.0);
-  for (int i = 0; i < 16; i++) {
-    vec3 x = o + d * (t0 + (float(i) + 0.5) * ds);
+  // muestras apretadas junto al punto del rayo más cercano al planeta (en el limbo, donde está casi todo el aire; si
+  // el rayo toca el suelo, junto al suelo): dos tramos con paso cuadrático. Un poco de ruido por píxel en la posición
+  // de las muestras borra las bandas que dejarían pocas muestras fijas
+  float tm = clamp(-dot(o, d), t0, t1);
+  float N = float(uSteps), jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
+  vec2 od = vec2(0.0); vec3 sR = vec3(0.0), sM = vec3(0.0);
+  for (int i = 0; i < 32; i++) {
+    if (i >= uSteps) break;
+    float fi = clamp((float(i) + 0.5 + jit * 0.8) / N, 0.0, 1.0);
+    float a = abs(1.0 - fi * 2.0), seg = fi < 0.5 ? tm - t0 : t1 - tm;
+    float t = fi < 0.5 ? tm - seg * a * a : tm + seg * a * a;
+    float dt = seg * 4.0 * a / N;
+    vec3 x = o + d * t;
     float hk = max(0.0, (length(x) - 1.0) * uRkm);
-    float dR = exp(-hk / A_HR) * ds * uRkm, dM = exp(-hk / A_HM) * ds * uRkm;
-    od += vec3(dR, dM, ozoneD(hk) * ds * uRkm);
-    vec2 tpl = sph(x, L, 1.0);
-    if (tpl.x < tpl.y && tpl.y > 0.0) continue;   // la muestra está en la sombra del planeta
-    vec3 att = exp(-extinct(od + odToTop(x, L, uTop, uRkm)));
-    sR += att * dR; sM += att * dM;
+    vec2 dd = vec2(exp(-hk / uHR), exp(-hk / uHM)) * dt * uRkm;
+    vec3 att = exp(-extinct2(od + dd * 0.5 + odSun(x, L)));
+    od += dd;
+    sR += att * dd.x; sM += att * dd.y;
   }
-  float mu = dot(d, L), g = 0.8;
+  float mu = dot(d, L), g = uMieG;
   float phR = 0.0597 * (1.0 + mu * mu);
   float phM = 0.1194 * ((1.0 - g * g) * (1.0 + mu * mu)) / ((2.0 + g * g) * pow(1.0 + g * g - 2.0 * g * mu, 1.5));
-  vec3 col = uSunI * (sR * A_BR * phR + sM * A_BM * phM);
-  vec3 T = exp(-extinct(od));
-  float a = clamp(1.0 - dot(T, vec3(0.3333)), 0.0, 1.0);
-  gl_FragColor = vec4(col, a);   // mezcla: color propio + lo de atrás × (1 − a), la extinción del aire
+  // dispersión múltiple (aproximada): una parte de la luz ya dispersada vuelve a dispersarse sin dirección preferida;
+  // aclara el azul del día y estira el resplandor del crepúsculo hacia el lado nocturno
+  vec3 col = uSunI * (sR * uBR * (phR + uMS * 0.0796) + sM * uBM * (phM + uMS * 0.0796));
+  #ifdef RINGS
+  // la sombra de los anillos también cae sobre la bruma (si no, la franja en sombra del disco quedaba azulada por el aire
+  // que seguía iluminado): se evalúa una vez, donde el rayo pasa más cerca del planeta (o donde toca las nubes)
+  {
+    vec3 xs = o + d * (ground ? t1 : tm);
+    if (abs(L.y) > 1e-4) { float tt = -xs.y / L.y; if (tt > 0.0) { vec3 q = xs + tt * L; col *= mix(1.0, ringTrans(length(q.xz), abs(L.y), 0.004), 0.9); } }
+  }
+  #endif
+  if (uAirglow > 0.0) {
+    // resplandor nocturno (airglow, oxígeno a ≈ 90 km): una capa delgada que de frente no se ve y en el limbo del lado
+    // de noche se suma a lo largo de cientos de km: la línea verde tenue sobre el borde (fotos desde la ISS). Analítico:
+    // el largo de la cuerda del rayo dentro de la cáscara
+    float b2 = dot(o, o) - dot(o, d) * dot(o, d);
+    float r1 = 1.0 + 86.0 / uRkm, r2 = 1.0 + 98.0 / uRkm;
+    float ch = (sqrt(max(0.0, r2 * r2 - b2)) - sqrt(max(0.0, r1 * r1 - b2))) * (ground ? 1.0 : 2.0) * uRkm;
+    vec3 xt = o + d * (ground ? tp.x : tm);
+    float night = smoothstep(0.05, -0.25, dot(normalize(xt), L));
+    col += vec3(0.32, 1.0, 0.45) * ch * 6e-5 * night * uAirglow;
+  }
+  vec3 T = exp(-extinct2(od));
+  float alpha = clamp(1.0 - dot(T, vec3(0.3333)), 0.0, 1.0);
+  gl_FragColor = vec4(col, alpha);   // mezcla: color propio + lo de atrás × (1 − a), la extinción del aire
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`;
@@ -730,27 +916,54 @@ void main(){
 const RING_FRAG = /* glsl */`
 #include <common>
 #include <logdepthbuf_pars_fragment>
-uniform vec3 uSunObj, uCamObj, uSunCol, uColA, uColB; uniform float uSeed;
+uniform vec3 uSunObj, uCamObj, uSunCol, uColA, uColB; uniform float uSeed; uniform vec3 uShine;
 varying vec3 vPos;
 ${NOISE}
 ${RING_GLSL}
+// color de las partículas según la región (Saturno): el C y la división de Cassini, grises y pardos (más polvo y
+// material oscuro); el B, crema; el A, algo más gris
+vec3 ringCol(float r, float dens){
+  if (uRingStyle < 0.5) {
+    vec3 cC = vec3(0.42, 0.37, 0.32), cB = vec3(0.86, 0.74, 0.56), cK = vec3(0.47, 0.43, 0.39), cA = vec3(0.74, 0.68, 0.58);
+    vec3 c = mix(cC, cB, smoothstep(1.50, 1.56, r));
+    c = mix(c, mix(cB * vec3(1.03, 1.0, 0.95), cB, smoothstep(1.7, 1.85, r)), smoothstep(1.6, 1.7, r));
+    c = mix(c, cK, smoothstep(1.945, 1.96, r));
+    c = mix(c, cA, smoothstep(2.015, 2.03, r));
+    return c;
+  }
+  return mix(uColA, uColB, smoothstep(0.2, 0.85, dens));
+}
 void main(){
   #include <logdepthbuf_fragment>
   float r = length(vPos.xz);
-  float dens = ringDensity(r);
-  if (dens < 0.004) discard;
+  float fw = max(fwidth(r), 1e-5);
+  float dens = ringDensity(r, fw);
+  if (dens < 0.003) discard;
+  float tau = -log(1.0 - dens);
   vec3 Lo = normalize(uSunObj), Vo = normalize(uCamObj - vPos);
-  // sombra del planeta sobre el anillo (cilindro de radio 1 detrás del planeta, con penumbra)
+  float mu0 = max(abs(Lo.y), 0.01), mu = max(abs(Vo.y), 0.01);
+  // sombra del planeta sobre el anillo: cilindro de radio 1 detrás del planeta, con la penumbra del disco del sol
   float along = dot(vPos, Lo), sh = 1.0;
-  if (along < 0.0) sh = smoothstep(0.97, 1.03, length(vPos - along * Lo));
-  // cara iluminada: la luz rasante la oscurece; vista desde el otro lado, sólo la luz que atraviesa las partículas
+  if (along < 0.0) sh = smoothstep(0.985, 1.02, length(vPos - along * Lo));
+  // ángulo de fase: las partículas grandes de hielo reflejan más hacia atrás (oposición, sombras ocultas); el polvo
+  // fino (abundante en los anillos tenues) dispersa hacia adelante: a contraluz el C, la división de Cassini y los
+  // bordes se encienden mientras el B, opaco, se apaga
+  float ca = dot(Lo, Vo);
+  float pB = 0.85 + 0.6 * exp(-acos(clamp(ca, -1.0, 1.0)) / 0.12) + 0.35 * max(0.0, ca);
+  float g = 0.72, hg = (1.0 - g * g) / pow(1.0 + g * g + 2.0 * g * ca, 1.5);   // Henyey-Greenstein hacia adelante (−Vo · Lo)
+  float dust = 0.15 + 0.85 * (1.0 - smoothstep(0.05, 0.5, dens));
+  // capa de partículas (dispersión simple): la cara iluminada refleja; la otra deja pasar la luz difusa, que sale
+  // por donde el anillo es tenue (el B se ve oscuro desde abajo y el C claro)
   bool lit = (Lo.y > 0.0) == (Vo.y > 0.0);
-  float mu0 = abs(Lo.y);
-  float lum = lit ? 0.25 + 0.75 * sqrt(mu0) : 0.9 * (1.0 - dens) * dens * 2.0 + 0.05;
-  vec3 col = mix(uColA, uColB, smoothstep(0.2, 0.85, dens)) * (0.92 + 0.16 * snoise(vec3(r * 80.0, uSeed, 1.0)));
-  // dispersión hacia adelante a contraluz (los anillos tenues se encienden)
-  lum += pow(max(0.0, dot(-Vo, Lo)), 6.0) * (1.0 - dens) * 0.8;
-  gl_FragColor = vec4(col * uSunCol * lum * sh, dens);
+  float I;
+  if (lit) I = mu0 / (mu0 + mu) * (1.0 - exp(-tau * (1.0 / mu0 + 1.0 / mu)));
+  else I = abs(mu - mu0) < 1e-3 ? tau / mu * exp(-tau / mu) : mu0 / (mu - mu0) * (exp(-tau / mu) - exp(-tau / mu0));
+  vec3 col = ringCol(r, dens) * (0.93 + 0.14 * rnz(r, 600.0, uSeed + 11.0, fw));
+  float alpha = 1.0 - exp(-tau / mu);
+  vec3 rad = col * uSunCol * sh * (I * pB * 1.35 + alpha * dust * hg * 0.05);
+  // luz del planeta (su lado de día) sobre el anillo: lo que se ve en la cara nocturna cerca del planeta
+  rad += col * uShine * alpha * 0.25 / max(1.0, r * r);
+  gl_FragColor = vec4(rad, alpha);   // mezcla premultiplicada: rad + lo de atrás × (1 − alpha)
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`;
@@ -795,8 +1008,61 @@ export interface PlanetVisual {
   update(sunDir: THREE.Vector3, sunCol: THREE.Color, t: number, fillDir?: THREE.Vector3, fillCol?: THREE.Color): void;
 }
 
+/**
+ * Octavas de detalle procedural de las nubes de la Tierra (0–6; compartido por todos los materiales). Sólo se calculan
+ * las que la pantalla resuelve, pero en una GPU integrada con la Tierra llenando la pantalla conviene bajarlo.
+ */
+const DETAIL_U = { value: 6 };
+export function setPlanetDetail(level: 'baja' | 'media' | 'alta' | 'ultra' | number) {
+  DETAIL_U.value = typeof level === 'number' ? Math.max(0, Math.min(6, level)) : { baja: 2, media: 4, alta: 6, ultra: 6 }[level];
+}
+
 /** Intensidad del sol para la dispersión de la atmósfera (ajustada a ojo contra el brillo de la superficie). */
-const SCAT_GAIN = 2;
+const SCAT_GAIN = 1.5;
+
+/**
+ * Parámetros visuales de la atmósfera de cada cuerpo (no los de la física del aerofrenado, en universe/atmosphere.ts):
+ * dispersión de Rayleigh (por canal, por km, al nivel de referencia) y su extinción con el ozono; Mie (polvo o neblina:
+ * dispersión por canal y extinción), alturas de escala (km), asimetría de Mie, tope de la capa (km) y la parte de
+ * dispersión múltiple. La Tierra, con los coeficientes medidos; los demás, por su aspecto y la presión del escenario.
+ */
+interface AtmoP { bR: RGB; bRe: RGB; bM: RGB; bMe: RGB; hR: number; hM: number; g: number; top: number; ms: number }
+const EARTH_BR: RGB = [5.8e-3, 13.5e-3, 33.1e-3];
+function atmoParams(b: BodyDef, L: Look): AtmoP | null {
+  if (!L.atmo) return null;
+  if (L.maps === 'earth') {
+    const bO: RGB = [0.65e-3, 1.881e-3, 0.085e-3];   // ozono (columna ≈ 1,9 veces la de Rayleigh, en su altura de escala)
+    return { bR: EARTH_BR, bRe: [EARTH_BR[0] + bO[0] * 1.9, EARTH_BR[1] + bO[1] * 1.9, EARTH_BR[2] + bO[2] * 1.9],
+      bM: [4.0e-3, 4.0e-3, 4.0e-3], bMe: [4.4e-3, 4.4e-3, 4.4e-3], hR: 8, hM: 1.2, g: 0.78, top: 100, ms: 0.2 };
+  }
+  const c = L.atmo, m = Math.max(c[0], c[1], c[2], 1e-6), tint: RGB = [c[0] / m, c[1] / m, c[2] / m];
+  const k = L.atmoK;
+  const scaleR = (f: number): RGB => [EARTH_BR[0] * f, EARTH_BR[1] * f, EARTH_BR[2] * f];
+  if (L.kind === 2) {
+    // gaseosos (la «superficie» es el tope de las nubes): neblina del color de la atmósfera sobre un poco de Rayleigh
+    // (más en los gigantes de hielo, azules); Venus y Titán, neblinas espesas y altas
+    const venus = b.look?.type === 'venus' || b.look?.type === 'cloudy', titan = b.look?.type === 'titan';
+    const H = titan ? 45 : venus ? 6 : Math.min(80, Math.max(15, (atmosphereOf(b)?.H ?? 30e3) / 1e3));
+    const blue = tint[2] > tint[0] * 1.08;
+    const tauR = titan ? 0.04 : blue ? 0.3 * k : 0.06 * k, tauM = (titan ? 1.6 : venus ? 0.5 : 0.18) * k;
+    const bR = scaleR(tauR / (EARTH_BR[1] * H));   // Rayleigh con la forma de la Tierra; tauR: profundidad vertical en el verde
+    const bM: RGB = [tauM / H * tint[0] * 0.92, tauM / H * tint[1] * 0.92, tauM / H * tint[2] * 0.92];
+    const bMe: RGB = [tauM / H, tauM / H, tauM / H];
+    return { bR, bRe: bR, bM, bMe, hR: H, hM: H, g: titan ? 0.55 : 0.68, top: H * (titan ? 14 : 12), ms: 0.3 };
+  }
+  const blue = tint[2] > tint[0] * 1.08;
+  if (blue) {
+    // aire de tipo terrestre (oceánicos): Rayleigh según el espesor
+    const f = k / 0.75;
+    return { bR: scaleR(f), bRe: scaleR(f), bM: [3e-3 * f, 3e-3 * f, 3e-3 * f], bMe: [3.4e-3 * f, 3.4e-3 * f, 3.4e-3 * f], hR: 8, hM: 1.2, g: 0.76, top: 100, ms: 0.35 };
+  }
+  // aire tenue y polvoriento (Marte, desiertos): polvo que dispersa el rojo y absorbe el azul; con el sol bajo el
+  // polvo hacia el sol se ve azulado (las partículas desvían el azul hacia adelante), acá queda en el tono del polvo
+  const H = Math.min(20, Math.max(6, (b.surface.atmosphere?.scaleHeight ?? 11e3) / 1e3));
+  const tauM = Math.min(0.7, 0.28 + 0.35 * k), e = tauM / H;
+  const bM: RGB = [e * Math.pow(tint[0], 1.4) * 0.95, e * Math.pow(tint[1], 1.4) * 0.95, e * Math.pow(tint[2], 1.4) * 0.95];
+  return { bR: scaleR(0.03), bRe: scaleR(0.03), bM, bMe: [e, e, e], hR: H, hM: H, g: 0.68, top: H * 9, ms: 0.4 };
+}
 // mapas de la Tierra (NASA, dominio público), cargados una vez y compartidos; los demás cuerpos usan un píxel vacío
 const BLANK = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1);
 BLANK.needsUpdate = true;
@@ -906,6 +1172,8 @@ export function buildPlanet(b: BodyDef): PlanetVisual {
   const earth = L.maps === 'earth', bm = earth ? undefined : BODY_MAPS[b.id], moon = !!bm;
   if (bm && !bm.partial) L.caps = 2;   // los casquetes, si los hay, ya están en el mapa (Marte)
   const topo = bm?.topo;
+  const AP = atmoParams(b, L);
+  const v3 = (c: RGB) => new THREE.Vector3(...c);
   const uniforms = {
     uKind: { value: L.kind }, uC0: { value: new THREE.Vector3(...L.c[0]) }, uC1: { value: new THREE.Vector3(...L.c[1]) }, uC2: { value: new THREE.Vector3(...L.c[2]) }, uC3: { value: new THREE.Vector3(...L.c[3]) },
     uCraters: { value: L.craters }, uCaps: { value: L.caps }, uBands: { value: L.bands }, uContrast: { value: L.contrast }, uStorms: { value: L.storms },
@@ -917,33 +1185,46 @@ export function buildPlanet(b: BodyDef): PlanetVisual {
     uMaps: { value: earth ? 1 : moon ? 2 : 0 }, uDay: { value: earth ? mapTexture('earth-blue-marble.jpg', true) : bm ? mapTexture(bm.file, true) : BLANK },
     uMapK: { value: bm?.k ?? 1 }, uPartial: { value: bm?.partial ? 1 : 0 },
     uTopoOn: { value: topo ? 1 : 0 }, uTopoMin: { value: topo?.min ?? 0 }, uTopoSpan: { value: topo?.span ?? 1 },
-    uTopoTexel: { value: new THREE.Vector2(1 / (topo?.w ?? 1440), 1 / (topo?.h ?? 720)) },
+    uTopoTexel: { value: earth ? new THREE.Vector2(1 / 2048, 1 / 1024) : new THREE.Vector2(1 / (topo?.w ?? 1440), 1 / (topo?.h ?? 720)) },
     uLights: { value: earth ? mapTexture('earth-lights.jpg', false) : BLANK }, uWater: { value: earth ? mapTexture('earth-water.png', false) : BLANK },
     uClouds2: { value: earth ? mapTexture('earth-clouds.jpg', false) : BLANK }, uTopo: { value: earth ? mapTexture('earth-topology.png', false) : topo ? mapTexture(topo.file, false) : BLANK },
-    uRkm: { value: b.radius / 1e3 }, uTop: { value: 1 + 100e3 / b.radius },
+    uRkm: { value: b.radius / 1e3 }, uTop: { value: 1 + (AP?.top ?? 100) * 1e3 / b.radius },
+    // atmósfera con dispersión (compartida con la capa): coeficientes, alturas de escala y luz del cielo sobre el suelo
+    uScat: { value: AP ? 1 : 0 }, uBR: { value: v3(AP?.bR ?? [0, 0, 0]) }, uBRe: { value: v3(AP?.bRe ?? [0, 0, 0]) }, uBM: { value: v3(AP?.bM ?? [0, 0, 0]) }, uBMe: { value: v3(AP?.bMe ?? [0, 0, 0]) },
+    uHR: { value: AP?.hR ?? 8 }, uHM: { value: AP?.hM ?? 1.2 }, uMieG: { value: AP?.g ?? 0.76 },
+    uSkyCol: { value: v3(AP ? [0, 1, 2].map(i => 0.16 * (1 - Math.exp(-(AP.bR[i] * AP.hR + AP.bM[i] * AP.hM)))) as RGB : [0, 0, 0]) },
+    uCamObj: { value: new THREE.Vector3(0, 0, 5) }, uDetail: DETAIL_U,
     uSlope: { value: topo ? slopeTexture(topo.file, b.radius / 1e3, topo.span, topo.w, topo.h) : BLANK }, uSlopeOn: { value: topo ? 1 : 0 },
     uRingIn: { value: L.rings?.inner ?? 0 }, uRingOut: { value: L.rings?.outer ?? 0 }, uRingK: { value: L.rings?.k ?? 0 }, uRingStyle: { value: L.rings?.style ?? 0 },
   };
-  const mat = new THREE.ShaderMaterial({ uniforms, vertexShader: VERT, fragmentShader: FRAG });
+  // variantes del sombreador por clase (sólo el código que usa cada cuerpo: compila más rápido y ocupa menos registros)
+  const defines: Record<string, number> = {};
+  if (L.kind === 2) defines.GAS = 1;
+  if (earth) defines.EARTH = 1;
+  if (L.rings) defines.RINGS = 1;
+  const mat = new THREE.ShaderMaterial({ uniforms, defines, vertexShader: VERT, fragmentShader: FRAG });
   const mesh = new THREE.Mesh(sphereLod(1, 4000, 160), mat);
   const lods: [THREE.Mesh, number, number][] = [[mesh, 1, 160]];   // malla, radio, subdivisión máxima
-  let atmoU: { uColor: { value: THREE.Color }; uK: { value: number }; uSun: { value: THREE.Vector3 } } | null = null;
-  let scatU: { uCamObj: { value: THREE.Vector3 }; uSunObj: { value: THREE.Vector3 }; uSunI: { value: THREE.Color }; uRkm: { value: number }; uTop: { value: number } } | null = null;
-  if (earth) {
-    // la Tierra: atmósfera con dispersión (hasta 100 km)
-    const top = 1 + 100e3 / b.radius;
-    scatU = { uCamObj: { value: new THREE.Vector3(0, 0, 5) }, uSunObj: uniforms.uSunObj, uSunI: { value: new THREE.Color(1, 1, 1) }, uRkm: { value: b.radius / 1e3 }, uTop: { value: top } };
-    const am = new THREE.ShaderMaterial({ uniforms: scatU, vertexShader: VERT, fragmentShader: ATMO_SCAT_FRAG, transparent: true, depthWrite: false,
+  // la cámara en el marco del cuerpo (paralaje de las nubes de la Tierra)
+  mesh.onBeforeRender = (_r, _s, camera) => { uniforms.uCamObj.value.copy(camera.position); mesh.worldToLocal(uniforms.uCamObj.value); };
+  let scatU: { uSunI: { value: THREE.Color } } | null = null;
+  let atmoMesh: THREE.Mesh | null = null, atmoS = 1;
+  if (AP) {
+    // atmósfera con dispersión: una esfera hasta el tope de la capa (la misma cámara en el marco del cuerpo); la Tierra,
+    // con más muestras (es la que se ve de cerca y con el sol rasante)
+    const top = uniforms.uTop.value;
+    const su = { uCamObj: uniforms.uCamObj, uSunObj: uniforms.uSunObj, uSunI: { value: new THREE.Color(1, 1, 1) }, uRkm: uniforms.uRkm, uTop: uniforms.uTop,
+      uBR: uniforms.uBR, uBRe: uniforms.uBRe, uBM: uniforms.uBM, uBMe: uniforms.uBMe, uHR: uniforms.uHR, uHM: uniforms.uHM, uMieG: uniforms.uMieG,
+      uSteps: { value: earth ? 16 : 12 }, uMS: { value: AP.ms }, uAirglow: { value: earth ? 1 : 0 } };
+    scatU = su;
+    if (L.rings) Object.assign(su, { uSeed: uniforms.uSeed, uRingIn: uniforms.uRingIn, uRingOut: uniforms.uRingOut, uRingK: uniforms.uRingK, uRingStyle: uniforms.uRingStyle });
+    const am = new THREE.ShaderMaterial({ uniforms: su, vertexShader: VERT, fragmentShader: ATMO_SCAT_FRAG, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+      defines: L.rings ? { RINGS: 1 } : {},
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor });
     const atmo = new THREE.Mesh(sphereLod(top, 4000, 112), am); lods.push([atmo, top, 112]);
-    const cam = scatU.uCamObj.value;
-    atmo.onBeforeRender = (_r, _s, camera) => { cam.copy(camera.position); atmo.worldToLocal(cam); };
-    mesh.add(atmo);
-  } else if (L.atmo) {
-    atmoU = { uColor: { value: new THREE.Color(...L.atmo) }, uK: { value: L.atmoK }, uSun: { value: new THREE.Vector3(1, 0, 0) } };
-    const am = new THREE.ShaderMaterial({ uniforms: atmoU, vertexShader: VERT, fragmentShader: ATMO_FRAG, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
-    const ar = L.kind === 2 ? 1.025 : 1.012;
-    const atmo = new THREE.Mesh(sphereLod(ar, 4000, 112), am); lods.push([atmo, ar, 112]);
+    atmoMesh = atmo;
+    // en el marco del planeta (la capa puede estar escalada: ver setLod)
+    atmo.onBeforeRender = (_r, _s, camera) => { su.uCamObj.value.copy(camera.position); mesh.worldToLocal(su.uCamObj.value); };
     mesh.add(atmo);
   }
   let ringU: Record<string, { value: unknown }> | null = null;
@@ -953,10 +1234,12 @@ export function buildPlanet(b: BodyDef): PlanetVisual {
       uSunObj: uniforms.uSunObj, uCamObj: { value: new THREE.Vector3(0, 5, 0) }, uSunCol: uniforms.uSunCol, uSeed: uniforms.uSeed,
       uColA: { value: new THREE.Vector3(...R.a) }, uColB: { value: new THREE.Vector3(...R.b) },
       uRingIn: uniforms.uRingIn, uRingOut: uniforms.uRingOut, uRingK: uniforms.uRingK, uRingStyle: uniforms.uRingStyle,
+      uShine: { value: new THREE.Color(0, 0, 0) },
     };
     const g = new THREE.RingGeometry(R.inner, R.outer, 256, 4);
     g.rotateX(-Math.PI / 2);   // en el plano ecuatorial (y = 0 del cuerpo)
-    const rm = new THREE.Mesh(g, new THREE.ShaderMaterial({ uniforms: ringU, vertexShader: RING_VERT, fragmentShader: RING_FRAG, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
+    const rm = new THREE.Mesh(g, new THREE.ShaderMaterial({ uniforms: ringU, vertexShader: RING_VERT, fragmentShader: RING_FRAG, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+      blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor }));
     rm.renderOrder = 2;
     const cam = ringU.uCamObj.value as THREE.Vector3;
     rm.onBeforeRender = (_r, _s, camera) => { cam.copy(camera.position); rm.worldToLocal(cam); };
@@ -990,6 +1273,21 @@ export function buildPlanet(b: BodyDef): PlanetVisual {
         else if (have && (!ultraOn || texelPx < ULTRA_OUT)) releaseUltra(id);
         else if (have) ultraSlots.get(id)!.used = performance.now();
       }
+      if (AP && atmoMesh) {
+        // de lejos la capa (≈ 4 alturas de escala visibles) mide menos de un píxel y el limbo azul desaparece: se la
+        // engrosa hasta ≈ 5 px (a lo sumo ×3) estirando las alturas de escala y bajando los coeficientes en la misma
+        // proporción, así la profundidad óptica vertical (el color del disco y la luz sobre el suelo) no cambia
+        const bandPx = diamPx * 2 * AP.hR / (b.radius / 1e3);
+        const sA = Math.min(3, Math.max(1, 5 / Math.max(1e-3, bandPx)));
+        if (Math.abs(sA - atmoS) > 0.02 || (sA === 1 && atmoS !== 1)) {
+          atmoS = sA;
+          uniforms.uHR.value = AP.hR * sA; uniforms.uHM.value = AP.hM * sA;
+          uniforms.uBR.value.set(...AP.bR).divideScalar(sA); uniforms.uBRe.value.set(...AP.bRe).divideScalar(sA);
+          uniforms.uBM.value.set(...AP.bM).divideScalar(sA); uniforms.uBMe.value.set(...AP.bMe).divideScalar(sA);
+          uniforms.uTop.value = 1 + AP.top * sA * 1e3 / b.radius;
+          atmoMesh.scale.setScalar(uniforms.uTop.value / (1 + AP.top * 1e3 / b.radius));
+        }
+      }
       if (PERF.planetLod === lodFlag && Math.abs(diamPx - lodPx) < Math.max(2, lodPx * 0.1)) return;   // sólo al cambiar de verdad
       lodPx = diamPx; lodFlag = PERF.planetLod;
       for (const [m, r, mx] of lods) { const g = sphereLod(r, diamPx, mx); if (m.geometry !== g) m.geometry = g; }
@@ -1003,8 +1301,12 @@ export function buildPlanet(b: BodyDef): PlanetVisual {
       // los gaseosos: los vientos zonales deforman las bandas despacio (tiempo de simulación comprimido)
       uniforms.uTime.value = (L.kind === 2 || L.clouds > 0) && rotP ? ((t / rotP) % 1000) * 0.02 : 0;
       if (fillDir && fillCol) { uniforms.uFillDir.value.copy(fillDir); uniforms.uFillCol.value.copy(fillCol); }
-      if (atmoU) atmoU.uSun.value.copy(sunDir);
       if (scatU) scatU.uSunI.value.copy(sunCol).multiplyScalar(SCAT_GAIN);
+      if (ringU) {
+        // luz del planeta sobre los anillos: su color y albedo, como si se viera medio disco iluminado
+        const sc = shineColor(b), sh = ringU.uShine.value as THREE.Color;
+        sh.copy(sunCol).multiplyScalar(b.surface.albedo * 0.5); sh.r *= sc[0]; sh.g *= sc[1]; sh.b *= sc[2];
+      }
     },
   };
 }
