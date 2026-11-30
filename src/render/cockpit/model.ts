@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import type { CockpitMaterials } from './materials.ts';
 import { makeMaterials } from './materials.ts';
-import { filletPath, sweepMember, castNode, gusset } from './structure.ts';
+import { filletPath, sweepMember, sealMember, castNode, gusset, memberFrame } from './structure.ts';
 import type { SweepOpts } from './structure.ts';
 import { glassSmudgeTexture, paneReflector } from './glass.ts';
 import type { Reflector } from 'three/addons/objects/Reflector.js';
@@ -16,6 +16,22 @@ import type { CabinLife } from './cabinLife.ts';
 type V = THREE.Vector3;
 const V3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 const Z = V3(0, 0, 1);
+
+/** UV proyectadas por caja, en metros (1 unidad = 0,5 m): las texturas de material (granulado, cepillado, trama)
+ *  conservan su escala real en losas largas y finas en lugar de estirarse con la pieza. */
+function boxUV(geo: THREE.BufferGeometry, k = 2): THREE.BufferGeometry {
+  const p = geo.attributes.position, n = geo.attributes.normal, uv = geo.attributes.uv as THREE.BufferAttribute;
+  for (let i = 0; i < p.count; i++) {
+    const ax = Math.abs(n.getX(i)), ay = Math.abs(n.getY(i)), az = Math.abs(n.getZ(i));
+    if (ax >= ay && ax >= az) uv.setXY(i, p.getY(i) * k, p.getZ(i) * k);
+    else if (ay >= az) uv.setXY(i, p.getX(i) * k, p.getZ(i) * k);
+    else uv.setXY(i, p.getX(i) * k, p.getY(i) * k);
+  }
+  uv.needsUpdate = true;
+  return geo;
+}
+/** Caja redondeada con UV en metros. */
+const rbox = (w: number, h: number, d: number, seg?: number, r?: number) => boxUV(new RoundedBoxGeometry(w, h, d, seg, r));
 
 /** Tecla de un panel táctil o celda de un anunciador (coordenadas en píxeles del lienzo). */
 export interface TouchKey { id: string; act: string; v: string; label: string; x: number; y: number; w: number; h: number; color: string; group?: string; /** Atajo de teclado equivalente. */ hint?: string }
@@ -49,7 +65,14 @@ export interface CockpitModel {
   /** Pose desplegada de las consolas móviles (ciencia) y su brazo articulado. */
   deployed: Map<string, ConsoleAnchor>;
   sciArm: { bezel: THREE.Mesh; arm: THREE.Mesh; pivot: V };
-  interiorLights: { flood: THREE.PointLight[]; warn: THREE.PointLight; warp: THREE.PointLight; screenGlow: THREE.PointLight[] };
+  interiorLights: {
+    flood: THREE.PointLight[]; warn: THREE.PointLight; warp: THREE.PointLight; screenGlow: THREE.PointLight[];
+    /** Luz de tablero bajo el labio de la visera (baña la fascia y las pantallas). */ panel: THREE.SpotLight;
+    /** El parabrisas como emisor: la luz del planeta o la luna que lo llena entra y rebota en la visera, el asiento y los marcos. */
+    window: THREE.PointLight;
+    /** Luz de lectura del techo (cabina): cono cálido sobre la visera, el tablero y los apoyabrazos. */
+    map: THREE.SpotLight;
+  };
   throttleLever: THREE.Object3D; stick: THREE.Object3D;
   /** Parasol enrollable: lámina ahumada que baja desde el arco superior del parabrisas. */
   visor: { film: THREE.Mesh; bar: THREE.Object3D; top: V; down: V; n: V; width: number; length: number };
@@ -101,7 +124,7 @@ export function buildCockpit(): CockpitModel {
     if (zz.lengthSq() < 1e-6) zz = V3(0, 1, 0);
     zz.normalize();
     const y = new THREE.Vector3().crossVectors(zz, x);
-    const m = new THREE.Mesh(new RoundedBoxGeometry(L, w, t, 2, Math.min(w, t) * 0.3), mat);
+    const m = new THREE.Mesh(rbox(L, w, t, 2, Math.min(w, t) * 0.3), mat);
     orient(m, x, y, zz, a.clone().add(b).multiplyScalar(0.5));
     add(m);
     if (boltsEvery > 0) for (let s = boltsEvery / 2; s < L; s += boltsEvery) bolts.push({ p: a.clone().add(x.clone().multiplyScalar(s)).add(zz.clone().multiplyScalar(t / 2 + 0.001)), n: zz.clone() });
@@ -110,7 +133,7 @@ export function buildCockpit(): CockpitModel {
 
   /** Losa con orientación dada: ancho sobre `r`, alto sobre `u`, espesor hacia −n desde la cara. */
   const slab = (center: V, r: V, u: V, n: V, w: number, h: number, t: number, mat: THREE.Material, radius = 0.01) => {
-    const m = new THREE.Mesh(new RoundedBoxGeometry(w, h, t, 2, Math.min(radius, t * 0.45, w * 0.45, h * 0.45)), mat);
+    const m = new THREE.Mesh(rbox(w, h, t, 2, Math.min(radius, t * 0.45, w * 0.45, h * 0.45)), mat);
     orient(m, r, u, n, center.clone().add(n.clone().multiplyScalar(-t / 2)));
     add(m);
     return m;
@@ -156,6 +179,20 @@ export function buildCockpit(): CockpitModel {
     return m;
   };
 
+  /** Sombra de contacto (oclusión ambiental falsa): rectángulo suave y oscuro apoyado sobre una cara, alrededor o
+   *  debajo de una pieza que sobresale. `k` = opacidad del centro. Comparte textura; se fusiona por material. */
+  const aoMats = new Map<number, THREE.MeshBasicMaterial>();
+  const ao = (center: V, r: V, u: V, n: V, w: number, h: number, k = 0.55, lift = 0.0009) => {
+    const kk = Math.round(k * 20) / 20;
+    let mat = aoMats.get(kk);
+    if (!mat) { mat = new THREE.MeshBasicMaterial({ color: 0x000000, alphaMap: aoTexture(), transparent: true, opacity: kk, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }); aoMats.set(kk, mat); }
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+    orient(m, r, u, n, center.clone().addScaledVector(n, lift));
+    m.renderOrder = 1; m.raycast = () => {};
+    g.add(m);
+    return m;
+  };
+
   const screenGlass = new THREE.MeshPhysicalMaterial({ color: 0x9fb4c8, transparent: true, opacity: 0.06, roughness: 0.08, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.04, depthWrite: false });
   /** Pantalla integrada: marco + vidrio emisivo con textura dinámica. */
   // película antirreflejo mate sobre pantallas y paneles táctiles: cuando el sol le da de lleno dispersa su luz y
@@ -172,6 +209,16 @@ export function buildCockpit(): CockpitModel {
   };
   const screen = (id: string, center: V, r: V, u: V, n: V, wm: number, hm: number, pxW: number) => {
     slab(center.clone().add(n.clone().multiplyScalar(0.004)), r, u, n, wm + 0.026, hm + 0.026, 0.02, M.bezel, 0.006);
+    // marco mecanizado: bisel real (chaflán redondeado) que sobresale 1 cm y deja el vidrio hundido
+    const fr = new THREE.Mesh(bevelFrame(wm, hm, 0.0125, 0.007), M.bezel);
+    orient(fr, r, u, n, center.clone().addScaledVector(n, 0.0035)); add(fr);
+    ao(center, r, u, n, wm + 0.07, hm + 0.06, 0.6);   // sombra de contacto del marco sobre la consola
+    // sombra interior del marco sobre el vidrio (más marcada arriba) y viñeta del panel
+    const inner = new THREE.Mesh(new THREE.PlaneGeometry(wm, hm), innerShadowMat());
+    orient(inner, r, u, n, center.clone().addScaledVector(n, 0.0051)); inner.renderOrder = 3; inner.raycast = () => {}; g.add(inner);
+    // reflejo tenue del vidrio: una banda diagonal y el techo claro arriba (no es una calcomanía plana)
+    const sheen = new THREE.Mesh(new THREE.PlaneGeometry(wm, hm), sheenMat());
+    orient(sheen, r, u, n, center.clone().addScaledVector(n, 0.0066)); sheen.renderOrder = 5; sheen.raycast = () => {}; g.add(sheen);
     const pxH = Math.round(pxW * hm / wm);
     const canvas = document.createElement('canvas'); canvas.width = pxW; canvas.height = pxH;
     const ctx = canvas.getContext('2d')!;
@@ -218,7 +265,7 @@ export function buildCockpit(): CockpitModel {
   const button = (id: string, act: string, v: string, text: string, center: V, r: V, u: V, n: V, w = 0.034, h = 0.022, color = 0xffb347) => {
     slab(center.clone().add(n.clone().multiplyScalar(0.002)), r, u, n, w + 0.005, h + 0.005, 0.004, M.bezel, 0.002);
     const capMat = new THREE.MeshStandardMaterial({ color: 0x0b0c0e, roughness: 0.18, metalness: 0.2 });
-    const cap = new THREE.Mesh(new RoundedBoxGeometry(w, h, 0.004, 2, 0.0015), capMat);
+    const cap = new THREE.Mesh(rbox(w, h, 0.004, 2, 0.0015), capMat);
     orient(cap, r, u, n, center.clone().add(n.clone().multiplyScalar(0.004)));
     cap.userData.control = id;
     add(cap, true, true);
@@ -253,7 +300,7 @@ export function buildCockpit(): CockpitModel {
     ctl.kind = 'guarded';
     const hinge = new THREE.Group();
     orient(hinge, r, u, n, center.clone().add(u.clone().multiplyScalar(0.022)).add(n.clone().multiplyScalar(0.011)));
-    const cover = new THREE.Mesh(new RoundedBoxGeometry(0.054, 0.042, 0.009, 2, 0.003), M.redGuard);
+    const cover = new THREE.Mesh(rbox(0.054, 0.042, 0.009, 2, 0.003), M.redGuard);
     cover.position.set(0, -0.021, 0);
     hinge.add(cover);
     add(hinge, false, false);
@@ -262,7 +309,7 @@ export function buildCockpit(): CockpitModel {
 
   /** Lámpara-pulsador de aviso maestro (leyenda sólo en la cara frontal). */
   const lamp = (id: string, text: string, center: V, r: V, u: V, n: V, color: number, w = 0.05, h = 0.022) => {
-    const body = new THREE.Mesh(new RoundedBoxGeometry(w, h, 0.004, 2, 0.0015), new THREE.MeshStandardMaterial({ color: 0x0b0c0e, roughness: 0.18, metalness: 0.2 }));
+    const body = new THREE.Mesh(rbox(w, h, 0.004, 2, 0.0015), new THREE.MeshStandardMaterial({ color: 0x0b0c0e, roughness: 0.18, metalness: 0.2 }));
     orient(body, r, u, n, center.clone().add(n.clone().multiplyScalar(0.002)));
     add(body);
     const c = document.createElement('canvas'); c.width = 256; c.height = Math.round(256 * h / w);
@@ -353,23 +400,39 @@ export function buildCockpit(): CockpitModel {
   // marcos: miembros continuos barridos (structure.ts) en lugar de vigas apoyadas
   const towardEye = (p: V) => p.clone().multiplyScalar(-1).normalize();
   const taper = (p: V, base: number, top: number) => top + (base - top) * THREE.MathUtils.clamp((0.33 - p.z) / 0.73, 0, 1);
-  const member = (path: THREE.CurvePath<V>, o: SweepOpts, mat: THREE.Material = M.metal) => add(new THREE.Mesh(sweepMember(path, o), mat));
+  // cada miembro lleva su sello de caucho del lado del vidrio (asoma unos milímetros a cada lado del marco)
+  const member = (path: THREE.CurvePath<V>, o: SweepOpts, mat: THREE.Material = M.frame, seal = true) => { if (seal) add(new THREE.Mesh(sealMember(path, o), M.seal), false, true); return add(new THREE.Mesh(sweepMember(path, o), mat)); };
   // anillo frontal: parante A → arco superior → parante A, una sola pieza con radios de acuerdo y ahusamiento
   const frontRing = filletPath([W.baseL, W.topL, V3(0.83, 0, 0.385), W.topR, W.baseR], [0, 0.15, 0.7, 0.15, 0]);
-  member(frontRing, { width: p => taper(p, 0.13, 0.088), depth: p => taper(p, 0.09, 0.068), inward: towardEye, innerRatio: 0.66 });
+  // perfil extruido con canal central y tramos de chapa atornillados cada 30 cm (no un tubo liso)
+  const frontOpts: SweepOpts = { width: p => taper(p, 0.13, 0.088), depth: p => taper(p, 0.09, 0.068), inward: towardEye, innerRatio: 0.66, groove: true, seams: { every: 0.3, bolts } };
+  member(frontRing, frontOpts);
   const arcMid = frontRing.getPointAt(0.5);
+  // luces de posición ámbar en los parantes A (como en las cabinas de carga): cápsula atornillada sobre el canal
+  for (const u0 of [0.13, 0.87]) {
+    const f = memberFrame(frontRing, frontOpts, u0);
+    const at0 = f.p.clone().addScaledVector(f.N, f.d);
+    const pod = new THREE.Mesh(rbox(0.024, 0.046, 0.012, 2, 0.004), M.metalDark);
+    orient(pod, f.B, f.T, f.N, at0.clone().addScaledVector(f.N, 0.005)); add(pod);
+    const lens = new THREE.Mesh(new THREE.PlaneGeometry(0.014, 0.034), new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffa83c).multiplyScalar(1.6), toneMapped: false }));
+    orient(lens, f.B, f.T, f.N, at0.clone().addScaledVector(f.N, 0.0117)); g.add(lens);
+    const halo = new THREE.Mesh(new THREE.PlaneGeometry(0.05, 0.075), haloMat(0xffa040, 0.55));
+    orient(halo, f.B, f.T, f.N, at0.clone().addScaledVector(f.N, 0.0124)); halo.renderOrder = 6; halo.raycast = () => {}; g.add(halo);
+    for (const sd of [-1, 1]) bolts.push({ p: at0.clone().addScaledVector(f.T, sd * 0.019).addScaledVector(f.N, 0.0112), n: f.N.clone() });
+    ao(at0.clone().addScaledVector(f.N, 0.0004), f.B, f.T, f.N, 0.04, 0.07, 0.5);
+  }
   // anillo del techo: rieles → arco trasero → rieles
   const roofRing = filletPath([W.topL, W.roofL, V3(-0.07, 0, 0.67), W.roofR, W.topR], [0, 0.13, 0.55, 0.13, 0]);
   const roofInward = (p: V) => V3(0.15, 0, -0.1).sub(p).normalize();
-  member(roofRing, { width: () => 0.084, depth: () => 0.07, inward: roofInward, innerRatio: 0.66 });
+  member(roofRing, { width: () => 0.084, depth: () => 0.07, inward: roofInward, innerRatio: 0.66, groove: true, seams: { every: 0.34, bolts } });
   const roofMid = roofRing.getPointAt(0.5);
   // marcos laterales: base del parante → umbral → parante B → techo
   for (const s of [1, -1]) {
     const base = s > 0 ? W.baseL : W.baseR, sill = s > 0 ? W.sillL : W.sillR, sideB = s > 0 ? W.sideBL : W.sideBR, roof = s > 0 ? W.roofL : W.roofR;
-    member(filletPath([base, sill, sideB, roof], [0, 0.1, 0.16, 0]), { width: p => taper(p, 0.12, 0.09), depth: () => 0.08, inward: p => V3(p.x * 0.6, 0, 0.05).sub(p).normalize(), innerRatio: 0.66 });
+    member(filletPath([base, sill, sideB, roof], [0, 0.1, 0.16, 0]), { width: p => taper(p, 0.12, 0.09), depth: () => 0.08, inward: p => V3(p.x * 0.6, 0, 0.05).sub(p).normalize(), innerRatio: 0.66, groove: true, seams: { every: 0.32, bolts } });
   }
   // nervio central del techo, entre los dos arcos
-  member(filletPath([arcMid, roofMid], [0, 0]), { width: () => 0.046, depth: () => 0.042, inward: roofInward }, M.metalDark);
+  member(filletPath([arcMid, roofMid], [0, 0]), { width: () => 0.046, depth: () => 0.042, inward: roofInward }, M.metalDark, false);
   // nodos fundidos donde se encuentran tres miembros
   for (const [p, r] of [[W.topL, 0.1], [W.topR, 0.1], [W.roofL, 0.092], [W.roofR, 0.092], [arcMid, 0.058], [roofMid, 0.058]] as [V, number][]) {
     add(new THREE.Mesh(castNode(p, towardEye(p), r, 0.5), M.metal));
@@ -443,7 +506,7 @@ export function buildCockpit(): CockpitModel {
     for (let j = 0; j < 6; j++) {
       const c = ovAt(OV_LAMP_X0 + j * OV_LAMP_DX, OV_LAMP_Y);
       const bodyMat = new THREE.MeshStandardMaterial({ color: 0x0b0c0e, roughness: 0.2, metalness: 0.2 });
-      const body = new THREE.Mesh(new RoundedBoxGeometry(0.024, 0.017, 0.005, 2, 0.0015), bodyMat);
+      const body = new THREE.Mesh(rbox(0.024, 0.017, 0.005, 2, 0.0015), bodyMat);
       orient(body, ovR, ovU, ovN, c.clone().addScaledVector(ovN, 0.0025)); g.add(body);
       // la lámpara es un pulsador: elige el par para soltarlo aunque tenga LH₂
       body.userData.control = `tk_p${j}`; pickables.push(body);
@@ -475,7 +538,7 @@ export function buildCockpit(): CockpitModel {
     const ring = new THREE.Mesh(new THREE.RingGeometry(0.35, 0.39, 48), M.stripeYellow);
     ring.position.set(-0.974, 0, -0.1); ring.rotation.y = Math.PI / 2; add(ring);
     label('ESCLUSA', V3(-0.976, 0, 0.33), V3(0, 1, 0), V3(0, 0, 1), V3(1, 0, 0), 0.2, 0.034, '#e8eef4');
-    const lockPanel = new THREE.Mesh(new RoundedBoxGeometry(0.02, 0.12, 0.16, 2, 0.006), M.bezel);
+    const lockPanel = new THREE.Mesh(rbox(0.02, 0.12, 0.16, 2, 0.006), M.bezel);
     lockPanel.position.set(-0.97, -0.5, -0.05); add(lockPanel);
     label('PRESIÓN', V3(-0.958, -0.5, 0.0), V3(0, 1, 0), V3(0, 0, 1), V3(1, 0, 0), 0.09, 0.016);
     const led = new THREE.Mesh(new THREE.CircleGeometry(0.009, 16), new THREE.MeshBasicMaterial({ color: 0x5cff8a, toneMapped: false }));
@@ -486,15 +549,59 @@ export function buildCockpit(): CockpitModel {
   // ════════════════════════════ CONSOLA FRONTAL ════════════════════════════
   // Visera antirreflejo (mate) desde el borde trasero hasta la base del parabrisas.
   const lip = V3(0.63, 0, -0.30), hoodFront = V3(1.15, 0, -0.40);
+  const hoodN = V3(0, 0, 1), hoodX = V3(1, 0, 0);
+  /** Punto sobre la cara superior de la visera a una distancia `t` (0 … 1) del labio. */
+  const hoodTop = (t: number, y: number) => lip.clone().lerp(hoodFront, t).setY(y).addScaledVector(hoodN, 0.03);
   {
     const d = new THREE.Vector3().subVectors(hoodFront, lip);
     const L = d.length();
-    const hood = new THREE.Mesh(new RoundedBoxGeometry(L + 0.02, 1.18, 0.03, 2, 0.012), M.matteBlack);
+    const hood = new THREE.Mesh(rbox(L + 0.02, 1.18, 0.03, 2, 0.012), M.matteBlack);
     const x = d.clone().normalize(), zz = new THREE.Vector3().crossVectors(x, V3(0, 1, 0)).multiplyScalar(-1).normalize();
     orient(hood, x, new THREE.Vector3().crossVectors(zz, x), zz, lip.clone().add(hoodFront).multiplyScalar(0.5).add(zz.clone().multiplyScalar(-0.015)));
     add(hood);
+    hoodN.copy(zz).negate(); hoodX.copy(x);
+    // borde acolchado de la visera: rollo forrado en cuero con costura, donde termina el flocado (capta la luz del tablero)
+    const roll = new THREE.Mesh(new THREE.CapsuleGeometry(0.013, 1.12, 6, 16), M.leather);
+    roll.position.set(0.626, 0, -0.276); roll.scale.set(1, 1, 0.8); add(roll);
+    const stitch = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 0.004), stitchMat());
+    orient(stitch, V3(0, -1, 0), V3(1, 0, 0.25).normalize(), V3(-0.25, 0, 1).normalize(), V3(0.629, 0, -0.2638)); g.add(stitch);
     // reborde de aluminio en el labio de la visera
     beam(V3(0.632, 0.59, -0.296), V3(0.632, -0.59, -0.296), 0.018, 0.016, M.aluminum, V3(-1, 0, 1));
+  }
+  // Sobre la visera: proyector del visor (la simbología del parabrisas sale de algún lado), rejilla del desempañador al
+  // pie del vidrio y una tarjeta plastificada sujeta con elástico (nave usada)
+  {
+    const Y = V3(0, 1, 0), PR = V3(0, -1, 0);
+    const pc = hoodTop(0.4, 0);
+    // carcasa en cuña: tapa plana con la ventana y la cara trasera inclinada hacia el piloto (bisel en todas las aristas)
+    const prof = new THREE.Shape([new THREE.Vector2(-0.053, 0.0015), new THREE.Vector2(0.053, 0.0015), new THREE.Vector2(0.053, 0.0225), new THREE.Vector2(-0.02, 0.0225), new THREE.Vector2(-0.053, 0.011)]);
+    const pg = new THREE.ExtrudeGeometry(prof, { depth: 0.192, bevelEnabled: true, bevelThickness: 0.004, bevelSize: 0.0015, bevelSegments: 3, curveSegments: 2 });
+    pg.translate(0, 0, -0.096); pg.computeVertexNormals();
+    const proj = new THREE.Mesh(pg, M.metalDark);
+    orient(proj, hoodX, hoodN, Y.clone().negate(), pc); add(proj);
+    // ventana de salida del combinador: vidrio oscuro y brillante (refleja el entorno), con su marco
+    const win = new THREE.Mesh(new THREE.PlaneGeometry(0.07, 0.165), M.withEnv(new THREE.MeshStandardMaterial({ color: 0x06090c, roughness: 0.06, metalness: 0.6 }), 1.4));
+    orient(win, hoodX, Y, hoodN, pc.clone().addScaledVector(hoodN, 0.0246).addScaledVector(hoodX, 0.017)); add(win, false, true);
+    const winRim = new THREE.Mesh(rbox(0.08, 0.176, 0.002, 2, 0.002), M.aluminum);
+    orient(winRim, hoodX, Y, hoodN, pc.clone().addScaledVector(hoodN, 0.0232).addScaledVector(hoodX, 0.017)); add(winRim);
+    // testigo del proyector (verde azulado, tenue) y rótulo en la cara que mira al piloto
+    const ledM = new THREE.MeshBasicMaterial({ color: new THREE.Color(0x3fe0c8).multiplyScalar(0.7), toneMapped: false });
+    const led = new THREE.Mesh(new THREE.PlaneGeometry(0.0035, 0.03), ledM);
+    orient(led, hoodX, Y, hoodN, pc.clone().addScaledVector(hoodN, 0.0242).addScaledVector(hoodX, -0.0135)); g.add(led);
+    { const su = hoodX.clone().multiplyScalar(0.946).addScaledVector(hoodN, 0.324), sn = hoodN.clone().multiplyScalar(0.946).addScaledVector(hoodX, -0.324);
+      label('HUD · PROYECTOR', pc.clone().addScaledVector(hoodX, -0.037).addScaledVector(hoodN, 0.0168).addScaledVector(sn, 0.0016), PR, su, sn, 0.12, 0.011, '#9aa6b2'); }
+    for (const sy of [-1, 1]) for (const sx of [-1, 1]) bolts.push({ p: pc.clone().addScaledVector(hoodN, 0.0262).addScaledVector(Y, sy * 0.09).addScaledVector(hoodX, sx > 0 ? 0.046 : -0.012), n: hoodN.clone() });
+    ao(pc, PR, hoodX, hoodN, 0.27, 0.17, 0.75, 0.0015);
+    // rejilla del desempañador: ranuras a lo largo del pie del parabrisas
+    const vent = new THREE.Mesh(new THREE.PlaneGeometry(1.02, 0.034), M.withEnv(new THREE.MeshStandardMaterial({ map: ventTexture(), roughness: 0.7, metalness: 0.4 }), 0.6));
+    orient(vent, PR, hoodX, hoodN, hoodTop(0.88, 0).addScaledVector(hoodN, 0.0012)); add(vent, false, true);
+    // tarjeta plastificada (frecuencias y códigos) sobre velcro, con un elástico que la cruza
+    const cc = hoodTop(0.3, 0.34);
+    const card = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 0.072), new THREE.MeshStandardMaterial({ map: hoodCardTexture(), roughness: 0.35, metalness: 0 }));
+    orient(card, PR, hoodX, hoodN, cc.clone().addScaledVector(hoodN, 0.0016)); card.rotateZ(0.08); add(card, false, true);
+    const band = new THREE.Mesh(rbox(0.006, 0.09, 0.002, 2, 0.0008), M.rubber);
+    orient(band, PR, hoodX, hoodN, cc.clone().addScaledVector(hoodN, 0.0028).addScaledVector(Y, -0.03)); band.rotateZ(0.08); add(band, false, true);
+    ao(cc, PR, hoodX, hoodN, 0.13, 0.09, 0.45, 0.0008);
   }
   // Fascia (anunciadores + franja de propulsión), cara de pantallas y panel inferior de asistentes.
   const faces = {
@@ -513,6 +620,16 @@ export function buildCockpit(): CockpitModel {
   slab(FF.c, FF.r, FF.u, FF.n, 1.12, FF.h + 0.004, 0.05, M.composite, 0.008);
   slab(FM.c, FM.r, FM.u, FM.n, 1.12, FM.h + 0.004, 0.06, M.metalDark, 0.01);
   slab(FL.c, FL.r, FL.u, FL.n, 0.9, FL.h + 0.004, 0.06, M.composite, 0.01);
+  // sombra del labio de la visera sobre la fascia y del borde de la fascia sobre la cara de pantallas
+  ao(at(FF, 0, FF.h / 2), FF.r, FF.u, FF.n, 1.16, 0.034, 0.7);
+  ao(at(FM, 0, FM.h / 2), FM.r, FM.u, FM.n, 1.16, 0.03, 0.5);
+  ao(at(FL, 0, FL.h / 2), FL.r, FL.u, FL.n, 0.94, 0.026, 0.45);
+  // tornillería de las tapas de la consola (las caras se desmontan para acceder a la aviónica)
+  for (const su of [-1, 1]) {
+    for (const sv of [-1, 1]) bolts.push({ p: at(FM, su * 0.535, sv * (FM.h / 2 - 0.013)), n: FM.n.clone() });
+    bolts.push({ p: at(FM, su * 0.535, 0), n: FM.n.clone() });
+    for (const sv of [-1, 1]) bolts.push({ p: at(FL, su * 0.432, sv * (FL.h / 2 - 0.012)), n: FL.n.clone() });
+  }
   // módulos anunciadores sobre la visera, en las esquinas inferiores del parabrisas: por encima de la consola
   // (no los tapa la visera) y en la periferia de la vista frontal, sin cruzar el centro del parabrisas
   for (const s of [1, -1]) {
@@ -523,6 +640,15 @@ export function buildCockpit(): CockpitModel {
     slab(c, rr, u, n, 0.235, 0.15, 0.035, M.metalDark, 0.01);
     // soporte hasta la visera
     beam(c.clone().add(u.clone().multiplyScalar(-0.07)).add(n.clone().multiplyScalar(-0.02)), V3(0.80, s * 0.60, -0.335), 0.03, 0.02, M.metal, n);
+    { const hp = hoodTop((0.79 - lip.x) / (hoodFront.x - lip.x), s * 0.6); ao(hp, V3(0, -1, 0), hoodX, hoodN, 0.3, 0.16, 0.7, 0.002); }
+    // mazo de cables del panel a la visera: dos cables con algo de comba, funda en espiral y pasacables de goma
+    for (const [k, rad] of [[0, 0.0042], [1, 0.0028]] as [number, number][]) {
+      const a0 = c.clone().addScaledVector(u, -0.06).addScaledVector(rr, s * (0.07 + k * 0.012)).addScaledVector(n, -0.03);
+      const a1 = hoodTop((0.83 - lip.x) / (hoodFront.x - lip.x), s * (0.6 - 0.05 - k * 0.012));
+      const mid = a0.clone().lerp(a1, 0.5).add(V3(-0.02, 0, -0.012));
+      add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([a0, mid, a1]), 16, rad, 8), k ? M.cable : M.rubber), false, true);
+      if (k === 0) { const gr = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.011, 0.008, 14), M.rubber); gr.position.copy(a1).addScaledVector(hoodN, 0.003); gr.quaternion.setFromUnitVectors(V3(0, 1, 0), hoodN); add(gr); }
+    }
     // anunciadores: celdas en un panel de vidrio (estilo CAS), el texto sólo se enciende con el estado
     const cells = s > 0
       ? [['docked', 'ACOPLADA', '#59d8ff'], ['tidal', 'MAREA', '#ffb347'], ['obs', 'OBSERVANDO', '#b69bff'], ['free', 'LIBRE', '#eef6ff'], ['nav', 'POSICIÓN ±', '#59d8ff'], ['burn', 'NODO', '#ffb347']]
@@ -583,6 +709,7 @@ export function buildCockpit(): CockpitModel {
   const atP = (uu: number, vv: number) => FP.c.clone().add(FP.r.clone().multiplyScalar(uu)).add(FP.u.clone().multiplyScalar(vv));
   slab(FP.c, FP.r, FP.u, FP.n, 0.30, FP.h + 0.02, 0.22, M.metalDark, 0.015);
   for (const s of [1, -1]) beam(atP(s * 0.152, 0.14), atP(s * 0.152, -0.14), 0.02, 0.025, M.aluminum, FP.n);
+  for (const su of [-1, 1]) for (const sv of [-1, 1]) bolts.push({ p: atP(su * 0.125, sv * (FP.h / 2 - 0.006)), n: FP.n.clone() });
   touch('tp_ped', 'touch', atP(0, 0.103), FP.r, FP.u, FP.n, 0.26, 0.04, 1024, [
     { id: 'sw_rad', act: 'raddeploy', v: '', label: 'RADIADORES', color: '#ffb347', x: 12, y: 28, w: 240, h: 112 },
     { id: 'sw_lidar', act: 'inst', v: 'lidar', label: 'LIDAR', color: '#59d8ff', x: 264, y: 28, w: 240, h: 112 },
@@ -606,7 +733,7 @@ export function buildCockpit(): CockpitModel {
     // borde de aluminio gastado donde se apoyan las manos
     beam(V3(0.62, s * (inner + 0.005), -0.395), V3(-0.38, s * (inner + 0.005), -0.395), 0.025, 0.02, M.aluminum);
     // gabinete bajo el escritorio
-    const cab = new THREE.Mesh(new RoundedBoxGeometry(1.0, outer - inner, 0.55, 2, 0.02), M.metalDark);
+    const cab = new THREE.Mesh(rbox(1.0, outer - inner, 0.55, 2, 0.02), M.metalDark);
     cab.position.set(0.12, s * (inner + outer) / 2 + s * 0.02, -0.72); add(cab);
     const gr = new THREE.Mesh(new THREE.PlaneGeometry(0.4, 0.14), M.grille);
     gr.position.set(0.12, s * (inner - 0.003), -0.62); gr.rotation.x = Math.PI / 2; if (s < 0) gr.rotateY(Math.PI); add(gr);
@@ -651,7 +778,7 @@ export function buildCockpit(): CockpitModel {
   anchor('log', V3(-0.3, -0.6, -0.215), 0.29, 0.34, DR);
   // ciencia: pantalla desplegable. Guardada en el pedestal; al abrirla sube sobre un brazo hasta el pecho del piloto.
   const deployed = new Map<string, ConsoleAnchor>();
-  const sciArm = { bezel: new THREE.Mesh(new RoundedBoxGeometry(1, 1, 0.02, 2, 0.006), M.bezel), arm: new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.014, 1, 12), M.aluminum), pivot: atP(0, -0.16) };
+  const sciArm = { bezel: new THREE.Mesh(rbox(1, 1, 0.02, 2, 0.006), M.bezel), arm: new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.014, 1, 12), M.aluminum), pivot: atP(0, -0.16) };
   {
     const pos = atP(0, -0.08);
     anchors.set('sci', { id: 'sci', pos: pos.clone().add(FP.n.clone().multiplyScalar(0.006)), right: FP.r.clone(), up: FP.u.clone(), normal: FP.n.clone(), widthM: 0.2, heightM: 0.143 });
@@ -673,7 +800,7 @@ export function buildCockpit(): CockpitModel {
    * Puño ergonómico (mano izquierda; para la derecha se refleja): sección oval que se ensancha en la palma,
    * apoyo para el índice al frente y, del lado del pulgar (interior, −Y), selector tipo hat y botón con anillo luminoso.
    */
-  const softTouch = new THREE.MeshStandardMaterial({ color: 0x33373d, roughness: 0.6, metalness: 0.08, bumpMap: M.fabric.bumpMap, bumpScale: 0.12 });
+  const softTouch = M.withEnv(new THREE.MeshStandardMaterial({ color: 0x3a3e45, roughness: 0.55, metalness: 0.05, normalMap: M.leather.normalMap, normalScale: new THREE.Vector2(0.5, 0.5) }), 0.6);
   const ergoGrip = (ringMat: THREE.Material) => {
     const grip = new THREE.Group();
     const prof: [number, number][] = [[0, 0], [0.015, 0], [0.018, 0.006], [0.021, 0.02], [0.0235, 0.042], [0.0225, 0.062], [0.0195, 0.078], [0.0205, 0.09], [0.022, 0.1], [0.02, 0.11], [0.013, 0.117], [0, 0.12]];
@@ -688,7 +815,7 @@ export function buildCockpit(): CockpitModel {
     grip.add(finger);
     // cabeza: placa del pulgar inclinada hacia el interior y arriba
     const thumbN = V3(0, -0.72, 0.7).normalize();
-    const plate = new THREE.Mesh(new RoundedBoxGeometry(0.03, 0.026, 0.006, 2, 0.003), M.metalDark);
+    const plate = new THREE.Mesh(rbox(0.03, 0.026, 0.006, 2, 0.003), M.metalDark);
     plate.position.set(0.002, -0.014, 0.104); plate.quaternion.setFromUnitVectors(V3(0, 0, 1), thumbN);
     grip.add(plate);
     const hat = new THREE.Group();
@@ -714,12 +841,12 @@ export function buildCockpit(): CockpitModel {
   const thumbMat = new THREE.MeshBasicMaterial({ color: 0x3a1a08, toneMapped: false });
   const throttleLeds: THREE.MeshBasicMaterial[] = [];
   {
-    const housing = new THREE.Mesh(new RoundedBoxGeometry(0.15, 0.09, 0.05, 4, 0.018), M.metalDark);
+    const housing = new THREE.Mesh(rbox(0.15, 0.09, 0.05, 4, 0.018), M.metalDark);
     housing.position.copy(TQ); add(housing);
-    const top = new THREE.Mesh(new RoundedBoxGeometry(0.13, 0.07, 0.004, 3, 0.0018), softTouch);
+    const top = new THREE.Mesh(rbox(0.13, 0.07, 0.004, 3, 0.0018), softTouch);
     top.position.copy(TQ).add(V3(0, 0, 0.0255)); add(top);
     // compuerta y escala de segmentos luminosos (del lado del pulgar)
-    const gate = new THREE.Mesh(new RoundedBoxGeometry(0.108, 0.014, 0.003, 2, 0.0012), M.matteBlack);
+    const gate = new THREE.Mesh(rbox(0.108, 0.014, 0.003, 2, 0.0012), M.matteBlack);
     gate.position.copy(TQ).add(V3(0, 0, 0.0276)); add(gate);
     for (let i = 0; i < 10; i++) {
       const m = new THREE.MeshBasicMaterial({ color: 0x1a1408, toneMapped: false });
@@ -748,7 +875,7 @@ export function buildCockpit(): CockpitModel {
   // Controlador de rotación (apoyabrazos derecho): mismo puño, reflejado para la mano derecha
   const stick = new THREE.Group();
   {
-    const base = new THREE.Mesh(new RoundedBoxGeometry(0.11, 0.09, 0.04, 4, 0.016), M.metalDark);
+    const base = new THREE.Mesh(rbox(0.11, 0.09, 0.04, 4, 0.016), M.metalDark);
     base.position.set(0.13, -0.31, -0.44); add(base);
     stick.position.set(0.13, -0.31, -0.42);
     const boot = new THREE.Mesh(new THREE.SphereGeometry(0.024, 20, 12, 0, Math.PI * 2, 0, Math.PI / 2), M.rubber); boot.rotation.x = Math.PI / 2;
@@ -764,21 +891,21 @@ export function buildCockpit(): CockpitModel {
   }
   // Asiento: apoyabrazos, almohadones laterales y cabezal (periferia inferior y trasera)
   for (const s of [1, -1]) {
-    const arm = new THREE.Mesh(new RoundedBoxGeometry(0.42, 0.085, 0.06, 3, 0.025), M.fabric);
+    const arm = new THREE.Mesh(rbox(0.42, 0.085, 0.06, 3, 0.025), M.leather);
     arm.position.set(-0.06, s * 0.31, -0.47); add(arm);
-    const armBase = new THREE.Mesh(new RoundedBoxGeometry(0.3, 0.07, 0.18, 2, 0.015), M.metalDark);
+    const armBase = new THREE.Mesh(rbox(0.3, 0.07, 0.18, 2, 0.015), M.metalDark);
     armBase.position.set(-0.1, s * 0.31, -0.58); add(armBase);
-    const bolster = new THREE.Mesh(new RoundedBoxGeometry(0.5, 0.09, 0.16, 3, 0.04), M.fabric);
+    const bolster = new THREE.Mesh(rbox(0.5, 0.09, 0.16, 3, 0.04), M.fabric);
     bolster.position.set(-0.05, s * 0.23, -0.66); add(bolster);
-    const wing = new THREE.Mesh(new RoundedBoxGeometry(0.12, 0.08, 0.6, 3, 0.035), M.fabric);
+    const wing = new THREE.Mesh(rbox(0.12, 0.08, 0.6, 3, 0.035), M.fabric);
     wing.position.set(-0.28, s * 0.25, -0.15); wing.rotation.z = s * 0.25; add(wing);
     // arnés
     const strap = new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.045, 0.5), new THREE.MeshStandardMaterial({ color: 0x3a3022, roughness: 0.95 }));
     strap.position.set(-0.17, s * 0.12, -0.25); strap.rotation.y = 0.35; add(strap);
   }
-  { const cushion = new THREE.Mesh(new RoundedBoxGeometry(0.5, 0.42, 0.1, 3, 0.04), M.fabric); cushion.position.set(-0.02, 0, -0.74); add(cushion);
-    const back = new THREE.Mesh(new RoundedBoxGeometry(0.1, 0.46, 0.8, 3, 0.04), M.fabric); back.position.set(-0.32, 0, -0.25); back.rotation.y = -0.2; add(back);
-    const head = new THREE.Mesh(new RoundedBoxGeometry(0.1, 0.3, 0.2, 3, 0.04), M.fabric); head.position.set(-0.24, 0, 0.12); add(head); }
+  { const cushion = new THREE.Mesh(rbox(0.5, 0.42, 0.1, 3, 0.04), M.fabric); cushion.position.set(-0.02, 0, -0.74); add(cushion);
+    const back = new THREE.Mesh(rbox(0.1, 0.46, 0.8, 3, 0.04), M.fabric); back.position.set(-0.32, 0, -0.25); back.rotation.y = -0.2; add(back);
+    const head = new THREE.Mesh(rbox(0.1, 0.3, 0.2, 3, 0.04), M.leather); head.position.set(-0.24, 0, 0.12); add(head); }
 
   // ════════════════════════════ DETALLES DE USO ════════════════════════════
   const cabinFx = addCabinDetails({ add, label, orient, M });
@@ -801,14 +928,48 @@ export function buildCockpit(): CockpitModel {
     const l = new THREE.PointLight(0xdfe7f2, 0.05, 1.5, 2);
     l.position.set(0.34, s * 0.42, -0.3); g.add(l); flood.push(l);
   }
-  const dome = new THREE.PointLight(0xd8e4ff, 0.03, 2.5, 2); dome.position.set(-0.4, 0, 0.55); g.add(dome); flood.push(dome);
+  const dome = new THREE.PointLight(0xd8e4ff, 0.03, 3.4, 2); dome.position.set(-0.4, 0, 0.55); g.add(dome); flood.push(dome);
   const warn = new THREE.PointLight(0xff2a1a, 0, 0.75, 2); warn.position.set(0.58, -0.3, -0.27); warn.visible = false; g.add(warn);
   const warp = new THREE.PointLight(0xa58aff, 0, 3, 2); warp.position.set(-0.3, 0, 0.2); warp.visible = false; g.add(warp);
   const screenGlow: THREE.PointLight[] = [];
   { const l = new THREE.PointLight(0xa9bccd, 0, 0.95, 2); l.position.set(0.5, 0, -0.36); g.add(l); screenGlow.push(l); }
+  // luz de tablero: proyector de panel oculto sobre el tablero, cálido (≈ 3800 K), que baña la fascia, los marcos de las
+  // pantallas y el panel inferior de arriba hacia abajo (como el "flood" de los paneles de los aviones). Caída suave; su
+  // cono no alcanza la visera (le llega rasante y de espaldas).
+  const panel = new THREE.SpotLight(0xffd7b0, 0, 0.95, 0.95, 1, 1);
+  panel.position.set(0.5, 0, -0.27); panel.target.position.set(0.6, 0, -0.44);
+  g.add(panel, panel.target);
+  // pantallas como emisores de área (su luz cae con el ángulo sólido, como la de un monitor real): tiñen el panel
+  // inferior, los mandos, los apoyabrazos y los cantos de los marcos del color de lo que muestran
+  // (cada luz puntual alarga la compilación de TODOS los sombreadores de la cabina: con nueve, el vigía de la GPU
+  // integrada mataba el contexto. Las pantallas comparten el resplandor único, teñido con el color medio de las tres.)
+  // el parabrisas como emisor: la luz del cuerpo que lo llena (planeta, luna) entra por todo el vidrio
+  const winLight = (() => {
+    const base = W.baseL.clone().add(W.baseR).multiplyScalar(0.5), top = W.topL.clone().add(W.topR).multiplyScalar(0.5);
+    const Yw = top.clone().sub(base).normalize();
+    const nIn = new THREE.Vector3().crossVectors(V3(0, 1, 0), Yw).normalize();
+    if (nIn.dot(base.clone().add(top).multiplyScalar(-0.5)) < 0) nIn.negate();
+    // luz puntual lejana detrás del vidrio, en el eje del parabrisas: ilumina lo que mira hacia él
+    const l = new THREE.PointLight(0xffffff, 0, 0, 0);
+    l.position.copy(base).add(top).multiplyScalar(0.5).addScaledVector(nIn, -1.2);
+    g.add(l);
+    return l;
+  })();
+  // luz de lectura en el nervio del techo, por delante de los ojos: cono cálido sobre la visera y el tablero
+  const map = new THREE.SpotLight(0xffe2c4, 0, 1.9, 0.78, 0.85, 2);
+  map.position.set(0.42, 0, 0.455); map.target.position.set(0.74, 0, -0.38);
+  g.add(map, map.target);
+  {
+    const puck = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.03, 0.014, 24).rotateX(Math.PI / 2), M.metalDark);
+    puck.position.set(0.42, 0, 0.472); add(puck);
+    const lensM = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffe8cc).multiplyScalar(0.9), toneMapped: false });
+    const lensP = new THREE.Mesh(new THREE.CircleGeometry(0.018, 20), lensM);
+    lensP.position.set(0.42, 0, 0.4645); lensP.rotation.x = Math.PI; g.add(lensP);
+  }
 
   // Tornillos (instanciados)
-  const boltGeo = new THREE.CylinderGeometry(0.0042, 0.0042, 0.003, 6);
+  // cabeza de tornillo de cabeza redondeada (bisel en el borde superior) con 10 lados
+  const boltGeo = new THREE.CylinderGeometry(0.0034, 0.0042, 0.0026, 10);
   boltGeo.rotateX(Math.PI / 2);
   const inst = new THREE.InstancedMesh(boltGeo, M.bolt, bolts.length);
   const tmp = new THREE.Object3D();
@@ -825,7 +986,7 @@ export function buildCockpit(): CockpitModel {
     const width = 1.22, length = 0.42;
     const rr = V3(0, -1, 0), uu = down.clone().negate();
     // casete
-    const cas = new THREE.Mesh(new THREE.CylinderGeometry(0.019, 0.019, width + 0.06, 20), M.metalDark);
+    const cas = new THREE.Mesh(new THREE.CylinderGeometry(0.019, 0.019, width + 0.06, 32), M.metal);   // la pintura de los marcos: una línea de brillo lo recorre
     cas.quaternion.setFromUnitVectors(V3(0, 1, 0), V3(0, 1, 0));
     cas.position.copy(top).addScaledVector(nIn, 0.012); add(cas);
     for (const sd of [1, -1]) {
@@ -841,8 +1002,8 @@ export function buildCockpit(): CockpitModel {
     g.add(film);
     // barra inferior con agarre central (se arrastra)
     const bar = new THREE.Group();
-    const rail = new THREE.Mesh(new RoundedBoxGeometry(width + 0.02, 0.016, 0.01, 2, 0.004), M.aluminum);
-    const grip = new THREE.Mesh(new RoundedBoxGeometry(0.07, 0.022, 0.024, 2, 0.008), M.rubber);
+    const rail = new THREE.Mesh(rbox(width + 0.02, 0.016, 0.01, 2, 0.004), M.aluminum);
+    const grip = new THREE.Mesh(rbox(0.07, 0.022, 0.024, 2, 0.008), M.rubber);
     grip.position.z = 0.012;
     bar.add(rail, grip);
     orient(bar, rr, uu, nIn, top);
@@ -882,7 +1043,7 @@ export function buildCockpit(): CockpitModel {
   // rendimiento: las piezas de menos de 3 cm (bulones, remaches, tornillos) no se ven en el reflejo del vidrio
   g.updateMatrixWorld(true);
   g.traverse(o => { const mm = o as THREE.Mesh; if (!mm.isMesh || mirrors.includes(mm as unknown as Reflector)) return; mm.geometry.computeBoundingSphere(); const sc = mm.getWorldScale(new THREE.Vector3()); if (mm.geometry.boundingSphere!.radius * Math.max(sc.x, sc.y, sc.z) < 0.03) noReflect.push(mm); });
-  const model = { group: g, screens, controls, lamps, anchors, deployed, sciArm, interiorLights: { flood, warn, warp, screenGlow }, throttleLever, stick, visor, throttleLeds, thumbMat, mats: M, pickables, glassFx: { dust: dustMat, smudge: smudgeMat, frost: frostMat, mirrors, mirrorFront, screenGhosts }, films, cabinFx, life, tankPanel };
+  const model = { group: g, screens, controls, lamps, anchors, deployed, sciArm, interiorLights: { flood, warn, warp, screenGlow, panel, window: winLight, map }, throttleLever, stick, visor, throttleLeds, thumbMat, mats: M, pickables, glassFx: { dust: dustMat, smudge: smudgeMat, frost: frostMat, mirrors, mirrorFront, screenGhosts }, films, cabinFx, life, tankPanel };
   // rendimiento: lo que no se anima ni recibe clics se fusiona por material (todo lo referenciado por el modelo queda aparte)
   const keep = new Set<THREE.Object3D>();
   const visit = (v: unknown, depth: number): void => {
@@ -966,7 +1127,7 @@ function glassEdgeTexture(): THREE.CanvasTexture {
   x.clearRect(0, 0, W, H);
   const band = (x0: number, y0: number, x1: number, y1: number) => {
     const g = x.createLinearGradient(x0, y0, x1, y1);
-    g.addColorStop(0, 'rgba(0,0,0,0.85)'); g.addColorStop(1, 'rgba(0,0,0,0)');
+    g.addColorStop(0, 'rgba(2,8,7,0.88)'); g.addColorStop(0.35, 'rgba(10,30,26,0.45)'); g.addColorStop(1, 'rgba(10,30,26,0)');   // canto verdoso del laminado
     x.fillStyle = g; x.fillRect(0, 0, W, H);
   };
   band(0, 0, 26, 0); band(W, 0, W - 26, 0); band(0, H, 0, H - 22); band(0, 0, 0, 14);
@@ -1022,3 +1183,142 @@ function drawOverhead(x: CanvasRenderingContext2D, model: string) {
 }
 /** Posiciones (en píxeles de la textura del panel del techo) de las piezas de la sección de tanques. */
 const OV_LAMP_X0 = 570, OV_LAMP_DX = 72, OV_LAMP_Y = 372, OV_BTN_Y = 462;
+
+/** Sombra de contacto: rectángulo con bordes difusos (alfa), núcleo pleno en el 60 % central. */
+let aoTex: THREE.CanvasTexture | null = null;
+function aoTexture(): THREE.CanvasTexture {
+  if (aoTex) return aoTex;
+  const N = 128, c = document.createElement('canvas'); c.width = c.height = N;
+  const x = c.getContext('2d')!, img = x.createImageData(N, N);
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    const u = Math.abs((i + 0.5) / N - 0.5) * 2, v = Math.abs((j + 0.5) / N - 0.5) * 2;
+    const f = (t: number) => 1 - THREE.MathUtils.smoothstep(t, 0.45, 1);
+    const a = Math.pow(f(u) * f(v), 1.3) * 255, o = (j * N + i) * 4;
+    img.data[o] = img.data[o + 1] = img.data[o + 2] = a; img.data[o + 3] = 255;
+  }
+  x.putImageData(img, 0, 0);
+  aoTex = new THREE.CanvasTexture(c);
+  return aoTex;
+}
+
+/** Costura de la visera: puntadas claras en línea (alfa). */
+function stitchMat(): THREE.MeshStandardMaterial {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 8;
+  const x = c.getContext('2d')!;
+  x.fillStyle = '#000'; x.fillRect(0, 0, 512, 8);
+  x.fillStyle = '#fff'; for (let i = 0; i < 512; i += 8) x.fillRect(i + 1, 2, 5, 4);
+  const t = new THREE.CanvasTexture(c); t.wrapS = THREE.RepeatWrapping; t.repeat.set(3, 1); t.anisotropy = 8;
+  return new THREE.MeshStandardMaterial({ color: 0x55585d, roughness: 0.8, metalness: 0, alphaMap: t, transparent: true, opacity: 0.75, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
+}
+
+/** Marco de pantalla con bisel real: rectángulo redondeado con hueco, extruido con chaflán redondeado en ambas aristas.
+ *  La abertura es exactamente w × h; el marco ocupa `border` a cada lado y sobresale `depth` (más el bisel). */
+function bevelFrame(w: number, h: number, border: number, depth: number): THREE.BufferGeometry {
+  const bs = 0.0022, bt = 0.0018;
+  const ow = w + 2 * border - 2 * bs, oh = h + 2 * border - 2 * bs, rad = 0.005;
+  const sh = new THREE.Shape();
+  sh.moveTo(-ow / 2 + rad, -oh / 2); sh.lineTo(ow / 2 - rad, -oh / 2); sh.quadraticCurveTo(ow / 2, -oh / 2, ow / 2, -oh / 2 + rad);
+  sh.lineTo(ow / 2, oh / 2 - rad); sh.quadraticCurveTo(ow / 2, oh / 2, ow / 2 - rad, oh / 2);
+  sh.lineTo(-ow / 2 + rad, oh / 2); sh.quadraticCurveTo(-ow / 2, oh / 2, -ow / 2, oh / 2 - rad);
+  sh.lineTo(-ow / 2, -oh / 2 + rad); sh.quadraticCurveTo(-ow / 2, -oh / 2, -ow / 2 + rad, -oh / 2);
+  const hw = w / 2 + bs, hh = h / 2 + bs, hr = 0.002;
+  const hole = new THREE.Path();
+  hole.moveTo(-hw + hr, -hh); hole.quadraticCurveTo(-hw, -hh, -hw, -hh + hr); hole.lineTo(-hw, hh - hr); hole.quadraticCurveTo(-hw, hh, -hw + hr, hh);
+  hole.lineTo(hw - hr, hh); hole.quadraticCurveTo(hw, hh, hw, hh - hr); hole.lineTo(hw, -hh + hr); hole.quadraticCurveTo(hw, -hh, hw - hr, -hh); hole.lineTo(-hw + hr, -hh);
+  sh.holes.push(hole);
+  const geo = new THREE.ExtrudeGeometry(sh, { depth, bevelEnabled: true, bevelThickness: bt, bevelSize: bs, bevelSegments: 3, curveSegments: 4 });
+  geo.translate(0, 0, bt);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Sombra interior del marco sobre el vidrio de la pantalla: borde oscuro difuso, más ancho arriba (la luz viene del
+ *  techo) y una viñeta suave en las esquinas. Textura compartida. */
+let innerShadow: THREE.MeshBasicMaterial | null = null;
+function innerShadowMat(): THREE.MeshBasicMaterial {
+  if (innerShadow) return innerShadow;
+  const W = 256, H = 144, c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d')!, img = x.createImageData(W, H);
+  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+    const u = (i + 0.5) / W, v = (j + 0.5) / H;   // v = 0 arriba
+    const e = (d: number, k: number) => Math.exp(-d / k);
+    let a = 0.85 * e(v, 0.045) + 0.5 * e(1 - v, 0.025) + 0.6 * e(u, 0.02) + 0.6 * e(1 - u, 0.02);
+    const du = u - 0.5, dv = v - 0.5;
+    a += 0.22 * Math.pow(Math.min(1, (du * du + dv * dv) * 4), 2);
+    const o = (j * W + i) * 4;
+    img.data[o] = img.data[o + 1] = img.data[o + 2] = Math.min(255, a * 255); img.data[o + 3] = 255;
+  }
+  x.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c);
+  innerShadow = new THREE.MeshBasicMaterial({ color: 0x000000, alphaMap: t, transparent: true, opacity: 0.8, depthWrite: false });
+  return innerShadow;
+}
+
+/** Reflejo fijo y tenue en el vidrio de una pantalla: el techo claro arriba y una banda diagonal suave. */
+let sheen: THREE.MeshBasicMaterial | null = null;
+function sheenMat(): THREE.MeshBasicMaterial {
+  if (sheen) return sheen;
+  const W = 256, H = 144, c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d')!;
+  x.fillStyle = '#000'; x.fillRect(0, 0, W, H);
+  const top = x.createLinearGradient(0, 0, 0, H * 0.45); top.addColorStop(0, 'rgba(200,215,235,0.55)'); top.addColorStop(1, 'rgba(200,215,235,0)');
+  x.fillStyle = top; x.fillRect(0, 0, W, H);
+  x.save(); x.translate(W * 0.62, H * 0.5); x.rotate(-0.55);
+  const band = x.createLinearGradient(-60, 0, 60, 0); band.addColorStop(0, 'rgba(220,230,245,0)'); band.addColorStop(0.45, 'rgba(220,230,245,0.35)'); band.addColorStop(0.55, 'rgba(220,230,245,0.35)'); band.addColorStop(1, 'rgba(220,230,245,0)');
+  x.fillStyle = band; x.fillRect(-60, -200, 120, 400);
+  x.restore();
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  sheen = new THREE.MeshBasicMaterial({ map: t, transparent: true, opacity: 0.09, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+  return sheen;
+}
+
+/** Rejilla del desempañador: chapa oscura con ranuras alargadas en el sentido del aire (hacia el vidrio). */
+function ventTexture(): THREE.CanvasTexture {
+  const W = 1024, H = 34, c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d')!;
+  x.fillStyle = '#3a3d42'; x.fillRect(0, 0, W, H);
+  for (let i = 6; i < W - 6; i += 14) {
+    x.fillStyle = '#050506'; x.beginPath(); x.roundRect(i, 6, 8, H - 12, 3); x.fill();
+    x.fillStyle = 'rgba(160,168,178,0.35)'; x.fillRect(i, H - 6, 8, 1);   // canto iluminado de cada ranura
+  }
+  x.strokeStyle = '#121315'; x.lineWidth = 2; x.strokeRect(1, 1, W - 2, H - 2);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  return t;
+}
+
+/** Tarjeta plastificada de la visera: frecuencias de las estaciones y códigos de acople, gastada en las esquinas. */
+function hoodCardTexture(): THREE.CanvasTexture {
+  const W = 256, H = 168, c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d')!;
+  x.fillStyle = '#d9d6cc'; x.fillRect(0, 0, W, H);
+  x.fillStyle = '#23406e'; x.fillRect(0, 0, W, 26);
+  x.fillStyle = '#eef2f6'; x.font = '700 15px "Segoe UI", sans-serif'; x.fillText('FRECUENCIAS · ACOPLE', 10, 18);
+  const rows: [string, string][] = [['UMBRAL · CONTROL', '121,450'], ['UMBRAL · PUERTO 2', '118,075'], ['SELENE · TORRE', '126,900'], ['EMERGENCIA', '121,500'], ['TRÁFICO LOCAL', '133,325']];
+  x.font = '600 12px "Segoe UI", sans-serif';
+  rows.forEach(([a, b], i) => {
+    const y = 46 + i * 22;
+    x.fillStyle = i === 3 ? '#9a1c14' : '#20242c'; x.fillText(a, 10, y); x.fillText(b, 190, y);
+    x.fillStyle = 'rgba(30,40,60,0.25)'; x.fillRect(10, y + 6, W - 20, 1);
+  });
+  x.fillStyle = '#1d6b3a'; x.font = '700 13px "Segoe UI", sans-serif'; x.fillText('✓ 13/03', 196, 160);   // tilde a mano
+  // desgaste: esquinas y una mancha de dedo
+  const g = x.createRadialGradient(20, 150, 0, 20, 150, 40); g.addColorStop(0, 'rgba(70,55,35,0.25)'); g.addColorStop(1, 'rgba(70,55,35,0)');
+  x.fillStyle = g; x.fillRect(0, 100, 80, 68);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  return t;
+}
+
+/** Halo aditivo suave alrededor de una lámpara pequeña (la difusión del lente y del aire). */
+const haloMats = new Map<string, THREE.MeshBasicMaterial>();
+function haloMat(color: number, opacity: number): THREE.MeshBasicMaterial {
+  const key = color + ':' + opacity;
+  let m = haloMats.get(key);
+  if (m) return m;
+  const N = 64, c = document.createElement('canvas'); c.width = c.height = N;
+  const x = c.getContext('2d')!, gr = x.createRadialGradient(N / 2, N / 2, 0, N / 2, N / 2, N / 2);
+  gr.addColorStop(0, 'rgba(255,255,255,0.9)'); gr.addColorStop(0.25, 'rgba(255,255,255,0.35)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+  x.fillStyle = gr; x.fillRect(0, 0, N, N);
+  m = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), color, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+  haloMats.set(key, m);
+  return m;
+}

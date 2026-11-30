@@ -17,8 +17,8 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import type { StationModel } from './station.ts';
-import { canvas, rng, mliTextures, betaClothTextures, hullTextures, decalTexture, strut } from './exterior.ts';
-import { mliColor, radiatorTextures2, solarCells, solarBackTex, microDetail, dishTexture } from './exteriorFx.ts';
+import { canvas, rng, betaClothTextures, hullTextures, decalTexture, strut } from './exterior.ts';
+import { radiatorPBR, foilPBR, solarCells, solarBackTex, microDetail, dishTexture } from './exteriorFx.ts';
 import { mergeStatic } from './merge.ts';
 
 export const DEPOT_PORT_Z = 45;
@@ -28,6 +28,7 @@ const P = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 /** Punto a radio r del eje Z, en el ángulo a (rad) y la altura z. */
 const pol = (a: number, r: number, z: number) => P(Math.cos(a) * r, Math.sin(a) * r, z);
 const DEG = Math.PI / 180;
+const MZ1_AO = 34.2;   // punta de proa del cargador (MZ0 + TL)
 
 // ───────────────────────────── luces de posición (un solo punto por luz, una sola llamada de dibujo) ─────────────────────────────
 /** 0 fija · 1 destello (80 ms cada 1,2 s) · 2 latido lento · 3 destello doble de baliza */
@@ -63,7 +64,8 @@ void main(){
   else if (kind > 2.5) { float f = fract(t / 2.0); b = step(f, 0.05) + step(0.14, f) * step(f, 0.19); }
   vA = b * uOn; vC = tint;
   float px = size * uPx / max(0.5, -mv.z);
-  gl_PointSize = vA > 0.001 ? clamp(px * 6.0, 3.0, 48.0) : 0.0;
+  // (mínimo de 12 px: el núcleo ocupa unos 3 y el resto es el halo; el núcleo pasa el umbral del resplandor)
+  gl_PointSize = vA > 0.001 ? clamp(px * 12.0, 12.0, 72.0) : 0.0;
 }`,
     fragmentShader: `#include <common>
 #include <logdepthbuf_pars_fragment>
@@ -71,8 +73,8 @@ varying vec3 vC; varying float vA;
 void main(){
   #include <logdepthbuf_fragment>
   vec2 p = gl_PointCoord - 0.5; float r2 = dot(p, p) * 4.0;
-  float a = (exp(-r2 * 26.0) * 2.2 + exp(-r2 * 6.0) * 0.35) * vA;
-  if (a < 0.004) discard;
+  float a = (exp(-r2 * 25.0) * 6.0 + exp(-r2 * 5.0) * 0.35) * vA;
+  if (a < 0.003) discard;
   gl_FragColor = vec4(vC * a, a);
 }`,
   });
@@ -86,6 +88,54 @@ void main(){
   return { points, mat, setTime(now: number) { mat.uniforms.uTime.value = now; } };
 }
 
+/** Texturas caras de generar (un millón de píxeles en JS cada una): una sola vez por sesión, compartidas entre el
+ *  depósito y la Albatros (que se construyen juntas al llegar al depósito). */
+const texMemo = new Map<string, unknown>();
+export function memoTex<T>(key: string, make: () => T): T { if (!texMemo.has(key)) texMemo.set(key, make()); return texMemo.get(key) as T; }
+
+/**
+ * Piel de los tanques desmontables (los de la Albatros y los del cargador del depósito): aislamiento multicapa con la
+ * capa exterior de tela beta, en mantas de ≈ 2 m a lo largo por un sexto de vuelta, cada una de su lote (unas más
+ * nuevas, otras amarillentas por el ultravioleta), costuras con pespunte, lengüetas de velcro y ojales de atado,
+ * mugre en las costuras y raspones del brazo, dos anillos azules de identificación del contenido (LH₂) cerca de cada
+ * domo y la flecha del sentido de flujo. Una sola textura para el tanque entero (u alrededor, v a lo largo de la
+ * cápsula); cada tanque usa una copia girada (comparten la imagen en la GPU).
+ */
+export function tankSkin() {
+  return memoTex('tankSkin', () => {
+    const W = 1024, H = 2048, r = rng(5150), { c, x } = canvas(W, H);
+    const rows = 16, cols = 6, rh = H / rows, cw = W / cols;
+    for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+      const t = r(), v = t < 0.12 ? 236 : t < 0.3 ? 200 + r() * 10 : 214 + r() * 14, yel = t > 0.85 ? 10 + r() * 10 : r() * 4;
+      x.fillStyle = `rgb(${v | 0},${(v - yel * 0.4) | 0},${(v - yel * 1.5 - 4) | 0})`; x.fillRect(i * cw, j * rh, cw, rh);
+      // arrugas suaves de la manta (sombras alargadas a lo largo)
+      for (let k = 0; k < 10; k++) { const px = i * cw + r() * cw, py = j * rh + r() * rh, g = x.createRadialGradient(px, py, 0, px, py, 20 + r() * 40); g.addColorStop(0, `rgba(90,88,80,${0.05 + r() * 0.06})`); g.addColorStop(1, 'rgba(90,88,80,0)'); x.fillStyle = g; x.fillRect(px - 60, py - 60, 120, 120); }
+    }
+    // mugre: manchas grandes y muy tenues (manipulación en los depósitos)
+    for (let k = 0; k < 40; k++) { const px = r() * W, py = r() * H, rr = 20 + r() * 60, g = x.createRadialGradient(px, py, 0, px, py, rr); g.addColorStop(0, `rgba(80,72,60,${0.015 + r() * 0.035})`); g.addColorStop(1, 'rgba(80,72,60,0)'); x.fillStyle = g; x.fillRect(px - rr, py - rr, rr * 2, rr * 2); }
+    // costuras: cinta gris con mugre a los lados y pespunte
+    const seam = (x0: number, y0: number, x1: number, y1: number) => {
+      x.strokeStyle = 'rgba(60,58,54,0.1)'; x.lineWidth = 12; x.beginPath(); x.moveTo(x0, y0); x.lineTo(x1, y1); x.stroke();
+      x.strokeStyle = 'rgba(178,178,172,0.85)'; x.lineWidth = 4; x.beginPath(); x.moveTo(x0, y0); x.lineTo(x1, y1); x.stroke();
+      x.setLineDash([4, 4]); x.strokeStyle = 'rgba(40,40,40,0.45)'; x.lineWidth = 1; x.beginPath(); x.moveTo(x0 + (y1 - y0 ? 0 : 0), y0); x.lineTo(x1, y1); x.stroke(); x.setLineDash([]);
+    };
+    for (let i = 0; i <= cols; i++) seam(i * cw, 0, i * cw, H);
+    for (let j = 0; j <= rows; j++) seam(0, j * rh, W, j * rh);
+    // ojales de atado en los cruces y lengüetas de velcro sobre las costuras largas
+    for (let i = 0; i <= cols; i++) for (let j = 0; j <= rows; j++) { x.fillStyle = '#2a2a2c'; x.beginPath(); x.arc(i * cw, j * rh, 5, 0, 7); x.fill(); x.fillStyle = '#9a9a96'; x.beginPath(); x.arc(i * cw, j * rh, 2.5, 0, 7); x.fill(); }
+    for (let i = 0; i < cols; i++) for (let j = 0; j < rows; j++) if (r() < 0.6) { x.fillStyle = 'rgba(70,72,76,0.9)'; x.fillRect(i * cw - 7, j * rh + rh * (0.3 + r() * 0.4), 14, 26); }
+    // anillos azules de identificación (LH₂) cerca de los domos y flechas de flujo hacia popa
+    for (const yc of [H * 0.11, H * 0.125, H * 0.875, H * 0.89]) { x.fillStyle = 'rgb(28,64,132)'; x.fillRect(0, yc - 9, W, 18); }
+    x.fillStyle = 'rgba(40,52,72,0.6)'; x.font = '700 22px "Segoe UI", Arial, sans-serif'; x.textAlign = 'center';
+    for (let i = 0; i < cols; i++) { const cx = (i + 0.5) * cw, cy = H * 0.15; x.beginPath(); x.moveTo(cx - 9, cy); x.lineTo(cx + 9, cy); x.lineTo(cx + 9, cy + 26); x.lineTo(cx + 17, cy + 26); x.lineTo(cx, cy + 44); x.lineTo(cx - 17, cy + 26); x.lineTo(cx - 9, cy + 26); x.closePath(); x.fill();
+      x.fillText('LH₂', cx, cy - 10); x.fillText('FLUJO', cx, cy + 68); }
+    // raspones y huellas del brazo alrededor del agarre (una por sexto, cerca del tercio de popa)
+    for (let i = 0; i < cols; i++) for (let k = 0; k < 16; k++) { const px = (i + 0.5) * cw + (r() - 0.5) * 120, py = H * 0.33 + (r() - 0.5) * 140; x.strokeStyle = `rgba(70,62,52,${0.15 + r() * 0.3})`; x.lineWidth = 1 + r() * 2.5; x.beginPath(); x.moveTo(px, py); x.lineTo(px + (r() - 0.5) * 60, py + (r() - 0.5) * 20); x.stroke(); }
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = THREE.RepeatWrapping; t.anisotropy = 8;
+    return t;
+  });
+}
+
 // ───────────────────────────── luz de relleno de los exteriores (nave capital y depósito) ─────────────────────────────
 /**
  * Relleno compartido por los materiales de la Albatros y del depósito: el lado en sombra nunca queda en negro puro (la
@@ -96,11 +146,35 @@ void main(){
  *  · borde: un filo tenue en las siluetas, de la luz que rebota en el resto de la estructura.
  * setFill escala los dos (la nave en tránsito o lejos de todo queda más oscura).
  */
-const FILL_U = { uFillCol: { value: new THREE.Color(0.05, 0.058, 0.074) }, uRimCol: { value: new THREE.Color(0.05, 0.068, 0.1) } };
+//
+// Además, en estos materiales la luz indirecta de la escena (ambiente, hemisférica y la irradiancia del mapa de entorno,
+// que trae el disco del sol y los planetas y bañaba la nave entera como una caja de luz de estudio) queda reducida a
+// una fracción: en el espacio hay UNA luz, el sol, y la cara en sombra recibe muy poco. Lo que sí se conserva es el
+// reflejo especular del entorno (el metal sigue mostrando el sol, la Tierra y la estructura vecina).
+// Oclusión ambiental procedimental (por modelo, en su propio marco): el haz de tanques alrededor de un eje tapa el cielo
+// de las caras que miran hacia adentro y de todo lo que queda hundido en el haz (tanque central, cuadros, colectores).
+// Contraluz: con el sol detrás del objeto, un filo brillante en las siluetas (la luz rasante que atraviesa las fibras
+// de la tela beta y las arrugas de las mantas), del color del sol.
+const FILL_U = {
+  uFillCol: { value: new THREE.Color(0.048, 0.056, 0.078) }, uRimCol: { value: new THREE.Color(0.02, 0.028, 0.045) },
+  uIndK: { value: new THREE.Vector2(0.2, 1.0) },     // fracción de la luz indirecta difusa y especular de la escena
+  uSunRim: { value: 0.55 },
+};
 const FILL_BASE = { fill: FILL_U.uFillCol.value.clone(), rim: FILL_U.uRimCol.value.clone() };
 export function setExteriorFill(k: number) { FILL_U.uFillCol.value.copy(FILL_BASE.fill).multiplyScalar(k); FILL_U.uRimCol.value.copy(FILL_BASE.rim).multiplyScalar(k); }
+/** Marco de la oclusión de un modelo: inversa de su matriz de mundo (se actualiza cada cuadro), eje del haz, tramo a lo
+ *  largo del eje (a0, a1) y radios (interior, exterior) entre los que la oclusión crece hacia adentro. */
+/*  grime: fuerza de la mugre a gran escala (manchas de varios metros, vetas a lo largo del eje y variación de
+ *  rugosidad: sin eso, a cien metros cada manta y cada chapa se ve recién salida de fábrica). rings: hasta cuatro
+ *  posiciones a lo largo del eje donde un cuadro o una banda abraza el haz (sombra de contacto de ±0,9 m sobre los
+ *  tanques y lo que pasa cerca); 1e5 = sin uso. */
+export interface AoFrame { inv: { value: THREE.Matrix4 }; ax: { value: THREE.Vector3 }; span: { value: THREE.Vector2 }; rad: { value: THREE.Vector2 }; grime: { value: number }; rings: { value: THREE.Vector4 } }
+export function aoFrame(ax: THREE.Vector3, a0: number, a1: number, rIn: number, rOut: number, grime = 1, rings: number[] = []): AoFrame {
+  const r = [...rings, 1e5, 1e5, 1e5, 1e5];
+  return { inv: { value: new THREE.Matrix4() }, ax: { value: ax.clone().normalize() }, span: { value: new THREE.Vector2(a0, a1) }, rad: { value: new THREE.Vector2(rIn, rOut) }, grime: { value: grime }, rings: { value: new THREE.Vector4(r[0], r[1], r[2], r[3]) } };
+}
 /** Aplica el relleno a todos los MeshStandardMaterial opacos bajo root (una sola vez por material). */
-export function applyExteriorFill(root: THREE.Object3D, skip: Set<THREE.Material> = new Set()) {
+export function applyExteriorFill(root: THREE.Object3D, skip: Set<THREE.Material> = new Set(), ao?: AoFrame) {
   const done = new Set<THREE.Material>();
   root.traverse(o => {
     const mm = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
@@ -112,19 +186,75 @@ export function applyExteriorFill(root: THREE.Object3D, skip: Set<THREE.Material
       const prev = st.onBeforeCompile;
       st.onBeforeCompile = (sh, r) => {
         prev?.call(st, sh, r);
-        sh.uniforms.uFillCol = FILL_U.uFillCol; sh.uniforms.uRimCol = FILL_U.uRimCol;
+        sh.uniforms.uFillCol = FILL_U.uFillCol; sh.uniforms.uRimCol = FILL_U.uRimCol; sh.uniforms.uIndK = FILL_U.uIndK; sh.uniforms.uSunRim = FILL_U.uSunRim;
+        if (ao) {
+          sh.uniforms.uXfInv = ao.inv; sh.uniforms.uXfAx = ao.ax; sh.uniforms.uXfSpan = ao.span; sh.uniforms.uXfRad = ao.rad;
+          sh.uniforms.uXfGrime = ao.grime; sh.uniforms.uXfRings = ao.rings;
+          sh.vertexShader = sh.vertexShader
+            .replace('#include <common>', '#include <common>\nuniform mat4 uXfInv; varying vec3 vXfP; varying vec3 vXfN;')
+            .replace('#include <project_vertex>', `#include <project_vertex>
+  vXfP = (uXfInv * (modelMatrix * vec4(transformed, 1.0))).xyz;
+  vXfN = mat3(uXfInv) * (mat3(modelMatrix) * objectNormal);`);
+        }
         sh.fragmentShader = sh.fragmentShader
-          .replace('#include <common>', '#include <common>\nuniform vec3 uFillCol; uniform vec3 uRimCol;')
-          .replace('#include <lights_physical_fragment>', `#include <lights_physical_fragment>
+          .replace('#include <common>', `#include <common>
+uniform vec3 uFillCol; uniform vec3 uRimCol; uniform vec2 uIndK; uniform float uSunRim;
+${ao ? `uniform vec3 uXfAx; uniform vec2 uXfSpan; uniform vec2 uXfRad; uniform float uXfGrime; uniform vec4 uXfRings; varying vec3 vXfP; varying vec3 vXfN;
+float xfAO() {
+  vec3 n = normalize(vXfN);
+  float a = dot(vXfP, uXfAx); vec3 rv = vXfP - a * uXfAx; float r = length(rv); vec3 rd = rv / max(r, 1e-3);
+  float inside = smoothstep(uXfRad.y, uXfRad.x, r) * smoothstep(uXfSpan.x - 3.0, uXfSpan.x + 1.0, a) * smoothstep(uXfSpan.y + 3.0, uXfSpan.y - 1.0, a);
+  float inward = clamp(-dot(n, rd), 0.0, 1.0), axial = abs(dot(n, uXfAx));
+  // sombra de contacto de los cuadros que abrazan el haz (sólo dentro de él: las caras que miran a lo largo del eje, más)
+  vec4 dr = abs(vec4(a) - uXfRings);
+  float ring = max(max(1.0 - smoothstep(0.25, 1.1, dr.x), 1.0 - smoothstep(0.25, 1.1, dr.y)), max(1.0 - smoothstep(0.25, 1.1, dr.z), 1.0 - smoothstep(0.25, 1.1, dr.w)));
+  ring *= smoothstep(uXfRad.y + 1.5, uXfRad.y - 1.0, r) * (0.55 + 0.45 * axial);
+  return clamp((1.0 - inside * (0.3 + 0.55 * inward) * (1.0 - 0.5 * axial)) * (1.0 - 0.45 * ring), 0.12, 1.0);
+}
+// ruido de valor 3D (barato, sin texturas): manchas a escala de metros, sin frecuencias que puedan hacer moiré
+float xfH(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+float xfN(vec3 x) { vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(xfH(i), xfH(i + vec3(1, 0, 0)), f.x), mix(xfH(i + vec3(0, 1, 0)), xfH(i + vec3(1, 1, 0)), f.x), f.y),
+             mix(mix(xfH(i + vec3(0, 0, 1)), xfH(i + vec3(1, 0, 1)), f.x), mix(xfH(i + vec3(0, 1, 1)), xfH(i + vec3(1, 1, 1)), f.x), f.y), f.z); }` : 'float xfAO() { return 1.0; }'}`)
+          .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+${ao ? `{
+  // mugre y envejecimiento a gran escala, en el marco del modelo: manchas de manipulación (3–9 m), vetas a lo largo del
+  // eje (gas venteado, partículas que barren el casco en las maniobras) y la rugosidad que cambia con ellas
+  float al = dot(vXfP, uXfAx); vec3 pr = vXfP - al * uXfAx;
+  float m1 = xfN(vXfP * 0.11 + 3.1) * 0.6 + xfN(vXfP * 0.37 + 7.7) * 0.4;
+  float vt = xfN(pr * 1.35 + uXfAx * (al * 0.045) + 11.3);
+  float gr = (smoothstep(0.42, 0.85, m1) * 0.65 + smoothstep(0.5, 0.92, vt) * 0.55) * uXfGrime;
+  diffuseColor.rgb *= mix(vec3(1.0), vec3(0.72, 0.68, 0.62), clamp(gr, 0.0, 1.0)) * (1.0 + (m1 - 0.5) * 0.16 * uXfGrime);
+  roughnessFactor = clamp(roughnessFactor * (1.0 + (m1 - 0.5) * 0.45 * uXfGrime) + gr * 0.12, 0.04, 1.0);
+}` : ''}`)
+          .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
 {
-  float nvF = clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
+  float occ = xfAO();
+  reflectedLight.indirectDiffuse *= uIndK.x * occ;
+  reflectedLight.indirectSpecular *= uIndK.y * mix(occ, 1.0, 0.3);
+  vec3 vV = normalize(vViewPosition);
+  float nvF = clamp(dot(normal, vV), 0.0, 1.0);
   // el metal casi no tiene difuso: su relleno es un reflejo apagado del mismo cielo
   vec3 alb = mix(diffuseColor.rgb, vec3(0.35) * diffuseColor.rgb + 0.12, metalnessFactor * 0.7);
-  totalEmissiveRadiance += alb * uFillCol * (0.3 + 0.7 * nvF) + uRimCol * pow(1.0 - nvF, 4.0) * (0.35 + 0.65 * alb);
+  // relleno: la luz que devuelve la estructura iluminada (y el planeta) llega sobre todo del lado contrario al sol;
+  // así la cara en sombra conserva el modelado en vez de aplanarse como con una luz desde la cámara
+  float fw = 0.5;
+  #if NUM_DIR_LIGHTS > 0
+  fw = clamp(0.5 - 0.5 * dot(normal, directionalLights[0].direction), 0.0, 1.0);
+  #endif
+  totalEmissiveRadiance += occ * alb * uFillCol * (0.2 + 0.8 * fw) * (0.6 + 0.4 * nvF) + uRimCol * pow(1.0 - nvF, 4.0) * (0.35 + 0.65 * alb) * mix(occ, 1.0, 0.5);
+  #if NUM_DIR_LIGHTS > 0
+  {
+    // contraluz: el sol detrás del objeto enciende el borde de las siluetas
+    vec3 sd = directionalLights[0].direction;
+    float back = clamp(-dot(sd, vV), 0.0, 1.0), wrap = clamp(dot(normal, sd) + 0.35, 0.0, 1.0);
+    totalEmissiveRadiance += directionalLights[0].color * uSunRim * pow(1.0 - nvF, 3.0) * back * back * wrap * (0.25 + 0.75 * alb) * occ;
+  }
+  #endif
 }`);
       };
       const pk = st.customProgramCacheKey.bind(st);
-      st.customProgramCacheKey = () => pk() + '|xfill';
+      st.customProgramCacheKey = () => pk() + '|xfill' + (ao ? 'a' : '');
       st.needsUpdate = true;
     }
   });
@@ -152,19 +282,19 @@ export function buildDepotModel(): StationModel {
   const addFine = <T extends THREE.Object3D>(o: T) => add(o, fineG);
 
   // ── materiales ──
-  const mliT = mliTextures(11), mliC = mliColor(11);
-  mliT.bump.repeat.set(5, 3); mliT.rough.repeat.set(5, 3); mliC.repeat.set(5, 3);
-  const goldT = mliTextures(23, 96), goldC = mliColor(23, 96);
-  for (const t of [goldT.bump, goldT.rough, goldC]) t.repeat.set(2, 2);
   const hullT = hullTextures();
   const beta = (rx: number, ry: number, color = 0xf2f0ea) => { const t = betaClothTextures(); t.map.repeat.set(rx, ry); t.bump.repeat.set(rx, ry); return new THREE.MeshStandardMaterial({ color, map: t.map, bumpMap: t.bump, bumpScale: 1.8, roughness: 0.92, metalness: 0 }); };
   const stripeTex = (() => { const { c, x } = canvas(256, 32); for (let i = -2; i < 20; i++) { x.fillStyle = i % 2 ? '#1a1a1a' : '#e8b41c'; x.beginPath(); x.moveTo(i * 16, 32); x.lineTo(i * 16 + 16, 32); x.lineTo(i * 16 + 32, 0); x.lineTo(i * 16 + 16, 0); x.fill(); } const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = THREE.RepeatWrapping; t.repeat.set(8, 1); return t; })();
   const solar = solarCells(), solarBack = solarBackTex();
-  const radT = radiatorTextures2();
+  const radT = memoTex('radPBR', radiatorPBR);
   const M = {
     // tanques de granel: mantas MLI plateadas cosidas (cada una de otro lote) sobre el tanque de aluminio–litio
-    mli: new THREE.MeshStandardMaterial({ color: 0xd8dade, map: mliC, bumpMap: mliT.bump, bumpScale: 2.4, roughnessMap: mliT.rough, roughness: 0.55, metalness: 0.4 }),
-    gold: new THREE.MeshStandardMaterial({ color: 0xdcaa48, map: goldC, bumpMap: goldT.bump, bumpScale: 2.6, roughnessMap: goldT.rough, roughness: 0.5, metalness: 0.55 }),
+    // (lámina aluminizada arrugada en facetas: cada una refleja el sol o el negro del espacio según su inclinación)
+    // (facetas de ≈ 10 cm en mantas de ≈ 70 cm; con la normal a media fuerza: de lejos la manta es un plateado apagado)
+    mli: (() => { const t0 = memoTex('foil11', () => foilPBR(11, false)), t = { map: t0.map.clone(), normal: t0.normal.clone(), orm: t0.orm.clone() }; for (const x of [t.map, t.normal, t.orm]) x.repeat.set(4, 3);   // mantas de ≈ 1,3 × 2,9 m (con más costuras se veía un resorte)
+      return new THREE.MeshStandardMaterial({ color: 0xe4e6ea, map: t.map, normalMap: t.normal, normalScale: new THREE.Vector2(0.55, 0.55), roughnessMap: t.orm, metalnessMap: t.orm, roughness: 1.25, metalness: 0.9 }); })(),
+    gold: (() => { const t = memoTex('foil23', () => foilPBR(23, true)); for (const x of [t.map, t.normal, t.orm]) x.repeat.set(2, 2);
+      return new THREE.MeshStandardMaterial({ map: t.map, normalMap: t.normal, normalScale: new THREE.Vector2(0.6, 0.6), roughnessMap: t.orm, metalnessMap: t.orm, roughness: 1, metalness: 1 }); })(),
     tank: beta(12, 4),
     hull: new THREE.MeshStandardMaterial({ map: hullT.map, bumpMap: hullT.bump, bumpScale: 1.2, roughnessMap: hullT.rough, roughness: 1, metalness: 0.08 }),
     truss: new THREE.MeshStandardMaterial({ color: 0xa3a8ae, roughness: 0.42, metalness: 0.72 }),
@@ -173,13 +303,16 @@ export function buildDepotModel(): StationModel {
     alu: new THREE.MeshStandardMaterial({ color: 0xc4c9cf, roughness: 0.34, metalness: 0.88 }),
     black: new THREE.MeshStandardMaterial({ color: 0x101114, roughness: 0.8, metalness: 0.1 }),
     stripe: new THREE.MeshStandardMaterial({ map: stripeTex, roughness: 0.6 }),
-    rad: new THREE.MeshStandardMaterial({ map: radT.map, bumpMap: radT.bump, bumpScale: 1.0, roughnessMap: radT.rough, roughness: 0.9, metalness: 0.05, side: THREE.DoubleSide }),
-    cells: new THREE.MeshStandardMaterial({ map: solar.map, roughnessMap: solar.rough, roughness: 1, metalness: 0.35, color: 0xffffff }),
-    kapton: new THREE.MeshStandardMaterial({ map: solarBack, roughness: 0.7, metalness: 0.1 }),
+    rad: new THREE.MeshStandardMaterial({ map: radT.map, normalMap: radT.normal, roughnessMap: radT.orm, roughness: 1, metalness: 0, side: THREE.DoubleSide }),
+    // celdas bajo el vidrio de cubierta: azul muy oscuro, el brillo es el reflejo del vidrio (capa clara aparte)
+    cells: new THREE.MeshPhysicalMaterial({ map: solar.map, roughnessMap: solar.rough, roughness: 0.9, metalness: 0.3, color: 0xd8dcff, clearcoat: 1, clearcoatRoughness: 0.06 }),
+    // reverso de kapton: con el sol del otro lado no queda negro (la manta es delgada y ámbar: deja pasar algo de luz
+    // entre las celdas y por los bordes, y la Tierra o la Luna la iluminan de este lado)
+    kapton: new THREE.MeshStandardMaterial({ map: solarBack, roughness: 0.62, metalness: 0.1, color: 0xe8e2d6, emissive: 0xffffff, emissiveMap: solarBack, emissiveIntensity: 0.06, side: THREE.DoubleSide }),
     arm: beta(2, 8, 0xf4f2ec),
     rail: new THREE.MeshStandardMaterial({ color: 0xd9a92a, roughness: 0.5, metalness: 0.2 }),
-    beacon: new THREE.MeshBasicMaterial({ color: 0xff3b30, toneMapped: false }),
-    lamp: new THREE.MeshBasicMaterial({ color: 0xfff4dc, toneMapped: false }),
+    beacon: new THREE.MeshBasicMaterial({ color: new THREE.Color(0xff3b30).multiplyScalar(6), toneMapped: false }),
+    lamp: new THREE.MeshBasicMaterial({ color: new THREE.Color(0xfff4dc).multiplyScalar(5), toneMapped: false }),
   };
   microDetail(M.truss, { mode: 1, freq: 220, amp: 0.05, near: 0.8, far: 6, rough: 0.6 });
   microDetail(M.alu, { mode: 1, freq: 260, amp: 0.05, near: 0.8, far: 5, rough: 0.6 });
@@ -252,7 +385,9 @@ export function buildDepotModel(): StationModel {
     const lens = new THREE.Mesh(new THREE.CircleGeometry(0.15, 16), M.lamp); lens.position.copy(p).add(P(0, 0, 0.18)); add(lens);
     markers.push({ p: p.clone().add(P(0, 0, 0.25)), color: 0xfff1d8, size: 0.16, kind: 0 });
     if (k === 1 || k === 3) {
-      const sl = new THREE.SpotLight(0xfff1d6, 650, 70, 0.62, 0.55, 1.6); sl.position.copy(p).add(P(0, 0, 0.3)); sl.target.position.copy(pol(a, 4.6, 58)); sl.visible = false;
+      // (la nave acoplada queda a pocos metros: más fuerte la quema)
+      const sl = new THREE.SpotLight(0xfff1d6, 14, 70, 0.7, 0.9, 0.9);
+      sl.position.copy(p).add(P(0, 0, 0.3)); sl.target.position.copy(pol(a, 4.6, 58)); sl.visible = false;
       group.add(sl, sl.target); portFloods.push(sl);
     }
   }
@@ -290,7 +425,7 @@ export function buildDepotModel(): StationModel {
     const deg = 30 + k * 60, a = deg * DEG, d = pol(a, 1, 0), cx = d.x * MAG_R, cy = d.y * MAG_R;
     const full = deg !== MAG_EMPTY;
     if (full) {
-      const m = new THREE.Mesh(tankGeo, (() => { const mm = M.tank.clone(), age = tr(); mm.color.setRGB(0.95 - 0.03 * age, 0.94 - 0.06 * age, 0.92 - 0.12 * age); return mm; })());
+      const m = new THREE.Mesh(tankGeo, (() => { const mm = M.tank.clone(), age = tr(); mm.color.setRGB(1.04 - 0.03 * age, 1.03 - 0.06 * age, 1.02 - 0.12 * age); const sk = tankSkin().clone(); sk.offset.set(k / 6 + 0.1, 0); mm.map = sk; mm.bumpScale = 1.2; return mm; })());
       m.rotation.x = Math.PI / 2; m.position.set(cx, cy, MZC); add(m);
       for (const z of bands) { const b = new THREE.Mesh(bandGeo, M.stripe); b.rotation.x = Math.PI / 2; b.position.set(cx, cy, z); add(b); }
       // agarre normalizado del brazo (placa, perno con leva y blanco de alineación), hacia afuera
@@ -302,6 +437,12 @@ export function buildDepotModel(): StationModel {
       // rótulo a lo largo del tanque
       const id = decalTexture([{ text: `T-${String(13 + k).padStart(2, '0')}`, size: 170, color: '#1f2a38', weight: 800 }, { text: 'LH₂ · 46 t · LLENO · LISTO PARA ENTREGA', size: 44, color: '#8a2a1a', weight: 700 }], 1024, 280);
       add(new THREE.Mesh(zStrip(cx, cy, TR + 0.02, a, MZC - 9.5, MZC - 3.0, 0.68), label(id)));
+      // canaleta de cables de los sensores del tanque (nivel, temperatura, presión) a lo largo de un costado, con sus
+      // cajas de conexión: rompe la cápsula lisa y da la escala (cada caja mide como una valija)
+      { const ra = a + 62 * DEG, rd = pol(ra, 1, 0), rz0 = MZ0 + TR + 0.6, rz1 = MZ1 - TR - 0.6;
+        box(P(cx, cy, (rz0 + rz1) / 2).addScaledVector(rd, TR + 0.09), 0.2, 0.2, rz1 - rz0, M.dark, 0.04);
+        for (let z = rz0 + 1.6; z < rz1 - 1; z += 5.3) { const jb = box(P(cx, cy, z).addScaledVector(rd, TR + 0.17), 0.42, 0.42, 0.62, (z | 0) % 2 ? M.node : M.gold, 0.05); jb.quaternion.setFromUnitVectors(P(1, 0, 0), rd); }
+        for (const z of [rz0 - 0.3, rz1 + 0.3]) { const pb = box(P(cx, cy, z).addScaledVector(rd, TR - 0.05), 0.5, 0.5, 0.5, M.dark, 0.05); pb.quaternion.setFromUnitVectors(P(1, 0, 0), rd); } }
       // acople de rotura seca a popa y su línea al colector
       const cpl = cylZ(MZ0 - 0.35, MZ0 + 0.1, 0.17, 0.17, M.alu, 16, false, cx, cy); void cpl;
       add(strut(P(cx, cy, MZ0 - 0.3), pol(a, 2.62, 0.4), 0.09, M.gold, 10));
@@ -423,7 +564,22 @@ export function buildDepotModel(): StationModel {
   const armG = new THREE.Group(); armG.name = 'depot-arm'; group.add(armG);
   const turret = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.6, 0.9, 24), M.alu); turret.position.copy(S).add(P(-0.25, 0, 0)); turret.rotation.z = Math.PI / 2; armG.add(turret);
   const jointGeo = new THREE.CylinderGeometry(0.52, 0.52, 1.15, 28), capGeo = new THREE.CylinderGeometry(0.36, 0.36, 1.3, 20);
-  const joint = () => { const j = new THREE.Group(); j.add(new THREE.Mesh(jointGeo, M.alu)); j.add(new THREE.Mesh(capGeo, M.dark)); armG.add(j); return j; };
+  // articulación: tambor de aluminio con la tapa del reductor, dos paquetes de motor con su electrónica a los lados,
+  // anillos de pernos en las caras, franja de advertencia (punto de atrapamiento) y el número de la articulación
+  const stripeBand = new THREE.MeshStandardMaterial({ map: (() => { const t = stripeTex.clone(); t.repeat.set(10, 1); return t; })(), roughness: 0.6 });
+  const joint = (id: number) => {
+    const j = new THREE.Group();
+    j.add(new THREE.Mesh(jointGeo, M.alu)); j.add(new THREE.Mesh(capGeo, M.dark));
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.535, 0.535, 0.16, 28, 1, true), stripeBand); j.add(band);
+    for (const s of [1, -1]) {
+      const bolts = new THREE.Mesh(new THREE.TorusGeometry(0.44, 0.03, 6, 28), M.dark); bolts.rotation.x = Math.PI / 2; bolts.position.y = s * 0.585; j.add(bolts);
+      const mot = new THREE.Mesh(new RoundedBoxGeometry(0.42, 0.62, 0.38, 2, 0.05), M.node); mot.position.set(s * 0.66, s * 0.18, 0); j.add(mot);
+      const fin = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.5, 0.3), M.rad); fin.position.set(s * 0.89, s * 0.18, 0); j.add(fin);
+    }
+    const plate = new THREE.Mesh(new THREE.CircleGeometry(0.2, 18), label(decalTexture([{ text: `J${id}`, size: 150, color: '#1d2836', weight: 800 }], 256, 256))); plate.rotation.x = -Math.PI / 2; plate.position.y = 0.652; j.add(plate);
+    mergeStatic(j, new Set());
+    armG.add(j); return j;
+  };
   const boom = (L: number, r: number) => {
     const b = new THREE.Group();
     const tube = new THREE.Mesh(new THREE.CylinderGeometry(r, r, L - 1.4, 24), M.arm); b.add(tube);
@@ -434,16 +590,21 @@ export function buildDepotModel(): StationModel {
     // caja de electrónica y mazo de cables a lo largo de la pluma
     const eb = new THREE.Mesh(new RoundedBoxGeometry(0.5, 1.4, 0.36, 2, 0.05), M.dark); eb.position.set(r + 0.16, L * 0.18, 0); b.add(eb);
     const harn = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, L - 2.4, 6), M.dark); harn.position.set(0, 0, r + 0.04); b.add(harn);
+    const harn2 = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, L - 2.4, 6), M.gold); harn2.position.set(-0.07, 0, r + 0.03); b.add(harn2);
+    // anillos de rigidez y abrazaderas del mazo cada ≈ 3 m, y una cámara de inspección con su foco a un cuarto de la pluma
+    for (let i = -2; i <= 2; i++) { const st = new THREE.Mesh(new THREE.TorusGeometry(r + 0.012, 0.022, 6, 24), M.alu); st.rotation.x = Math.PI / 2; st.position.y = i * (L - 2.4) / 5; b.add(st); }
+    const camB = new THREE.Mesh(new RoundedBoxGeometry(0.26, 0.34, 0.26, 2, 0.03), M.dark); camB.position.set(-r - 0.14, -L * 0.25, 0); b.add(camB);
+    mergeStatic(b, new Set());
     armG.add(b); return b;
   };
-  const jS = joint(), jE = joint(), jW = joint(), b1 = boom(L1, 0.34), b2 = boom(L2, 0.31);
+  const jS = joint(1), jE = joint(2), jW = joint(3), b1 = boom(L1, 0.34), b2 = boom(L2, 0.31);
   const eff = new THREE.Group(); armG.add(eff);
   { const body = new THREE.Mesh(new THREE.CylinderGeometry(0.44, 0.44, LW - 0.6, 24), M.alu); body.position.y = (LW - 0.6) / 2 + 0.2; eff.add(body);
     const snare = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.46, 0.35, 24, 1, true), M.dark); snare.position.y = LW - 0.25; eff.add(snare);
     const cam = new THREE.Mesh(new RoundedBoxGeometry(0.3, 0.45, 0.3, 2, 0.04), M.dark); cam.position.set(0.58, LW * 0.55, 0); eff.add(cam);
     const lens = new THREE.Mesh(new THREE.CircleGeometry(0.1, 14), M.lamp); lens.rotation.x = -Math.PI / 2; lens.position.set(0.58, LW * 0.55 + 0.23, 0); eff.add(lens); }
-  const armSpot = new THREE.SpotLight(0xfff4e0, 260, 30, 0.42, 0.5, 1.6); armSpot.visible = false; group.add(armSpot, armSpot.target);
-  const armLamp = new THREE.Sprite(new THREE.SpriteMaterial({ map: (() => { const { c, x } = canvas(64, 64), gr = x.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,250,235,1)'); gr.addColorStop(0.3, 'rgba(255,240,210,0.45)'); gr.addColorStop(1, 'rgba(255,240,210,0)'); x.fillStyle = gr; x.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })(), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
+  const armSpot = new THREE.SpotLight(0xfff4e0, 16, 30, 0.42, 0.7, 1.0); armSpot.visible = false; group.add(armSpot, armSpot.target);
+  const armLamp = new THREE.Sprite(new THREE.SpriteMaterial({ color: new THREE.Color(4, 3.8, 3.4), map: (() => { const { c, x } = canvas(64, 64), gr = x.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,250,235,1)'); gr.addColorStop(0.3, 'rgba(255,240,210,0.45)'); gr.addColorStop(1, 'rgba(255,240,210,0)'); x.fillStyle = gr; x.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })(), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
   armLamp.scale.setScalar(1.1); armG.add(armLamp);
   const tmp = { e: P(0, 0, 0), w: P(0, 0, 0), t: P(0, 0, 0), n: P(0, 0, 0), a: P(0, 0, 0), q: new THREE.Quaternion() };
   const Y = P(0, 1, 0);
@@ -488,7 +649,9 @@ export function buildDepotModel(): StationModel {
   for (const o of [lights.points]) { o.castShadow = false; o.receiveShadow = false; }
   mergeStatic(fineG, new Set());
   mergeStatic(group, new Set<THREE.Object3D>([fineG, armG, beacon, lights.points, ...wings]));
-  applyExteriorFill(group);
+  // oclusión del haz: los tanques de granel y los del cargador alrededor de la celosía
+  const aoF = aoFrame(P(0, 0, 1), -32.2, MZ1_AO, 1.4, 10.2);
+  applyExteriorFill(group, new Set(), aoF);
 
   const ENV_K = new Map<THREE.Material, number>([
     [M.alu, 1.0], [M.truss, 0.9], [M.node, 0.9], [M.dark, 0.8], [M.mli, 0.85], [M.gold, 1.1], [M.hull, 0.35], [M.tank, 0.25], [M.arm, 0.25],
@@ -500,6 +663,7 @@ export function buildDepotModel(): StationModel {
     group,
     update(_t: number, now: number, sunLocal: THREE.Vector3 | null) {
       const dt = lastNow < 0 ? 0 : Math.min(0.2, Math.max(0, now - lastNow)); lastNow = now;
+      group.updateMatrixWorld(); aoF.inv.value.copy(group.matrixWorld).invert();
       beacon.visible = (now % 1.5) < 0.18;
       lights.setTime(now);
       // alas solares: el cardán beta las gira alrededor de X hasta enfrentar al Sol (con suavidad, unos grados por segundo)

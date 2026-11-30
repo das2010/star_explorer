@@ -58,6 +58,12 @@ export class Painter {
     this.rect(x - 3, y - 3, hw + 6, hh + 6, '#2c2e31', 92, 200);
     this.rect(x, y, hw, hh, '#5f646b', 230, 70, 3);
     this.a.fillStyle = 'rgba(255,255,255,0.25)'; this.a.fillRect(x + 2, y + 2, vertical ? 3 : hw - 4, vertical ? hh - 4 : 3);
+    // donde se apoyan los dedos: pintura lustrada (rugosidad baja) y apenas más oscura
+    const cx = x + hw / 2, cy = y + hh / 2, rad = Math.max(hw, hh) * 0.75;
+    for (const [c, col, col0] of [[this.r, 'rgba(70,70,70,0.45)', 'rgba(70,70,70,0)'], [this.a, 'rgba(60,54,44,0.07)', 'rgba(60,54,44,0)']] as [Ctx, string, string][]) {
+      const g = c.createRadialGradient(cx, cy, 0, cx, cy, rad); g.addColorStop(0, col); g.addColorStop(1, col0);
+      c.fillStyle = g; c.fillRect(cx - rad, cy - rad, 2 * rad, 2 * rad);
+    }
   }
   text(s: string, x: number, y: number, size: number, col = '#1d2733', weight = 600, align: CanvasTextAlign = 'left', font = 'Arial, sans-serif') {
     this.a.fillStyle = col; this.a.font = `${weight} ${size}px ${font}`; this.a.textAlign = align; this.a.textBaseline = 'alphabetic'; this.a.fillText(s, x, y); this.a.textAlign = 'left';
@@ -69,6 +75,49 @@ export class Painter {
     const fs = Math.max(8, Math.min(13, (h - 4) / Math.max(1, lines.length) - 1));
     lines.forEach((l, i) => this.text(l, x + 4, y + 3 + fs * (i + 1), fs, fg, 600, 'left', '"Arial Narrow", Arial, sans-serif'));
     if (w > 90 && R() < 0.55) { this.a.fillStyle = fg; let bx = x + w - 46; for (let i = 0; i < 22 && bx < x + w - 4; i++) { const bw = R() < 0.5 ? 1 : 2; this.a.fillRect(bx, y + 3, bw, h - 6); bx += bw + 1 + (R() < 0.4 ? 1 : 0); } }
+    // etiqueta vieja: amarillenta y sucia hacia un costado, con el borde gastado
+    const ag = this.a.createLinearGradient(x, y, x + w, y + h); ag.addColorStop(0, `rgba(150,120,60,${0.04 + R() * 0.08})`); ag.addColorStop(1, `rgba(90,80,60,${0.02 + R() * 0.1})`);
+    this.a.fillStyle = ag; this.a.fillRect(x, y, w, h);
+    this.a.strokeStyle = 'rgba(80,70,50,0.18)'; this.a.lineWidth = 2; this.a.strokeRect(x + 1, y + 1, w - 2, h - 2);
+  }
+  /** Franja de seguridad amarilla y negra (diagonales a 45°). */
+  hazard(x: number, y: number, w: number, h: number, step = 18) {
+    this.rect(x, y, w, h, '#d9b02b', 150, 150);
+    const a = this.a; a.save(); a.beginPath(); a.rect(x, y, w, h); a.clip(); a.fillStyle = '#1b1b1b';
+    for (let k = -h; k < w; k += step * 2) { a.beginPath(); a.moveTo(x + k, y + h); a.lineTo(x + k + h, y); a.lineTo(x + k + h + step, y); a.lineTo(x + k + step, y + h); a.closePath(); a.fill(); }
+    a.restore();
+  }
+  /** Saltaduras de pintura en los cantos de un panel (imprimación gris y aluminio desnudo), más en las esquinas. */
+  edgeWear(R: () => number, x: number, y: number, w: number, h: number, k = 1) {
+    const n = Math.round((w + h) * 0.09 * k);
+    for (let i = 0; i < n; i++) {
+      const side = Math.floor(R() * 4), t = R() < 0.5 ? R() ** 3 : 1 - R() ** 3, ins = R() ** 2 * 7;
+      const px = side < 2 ? x + t * w : side === 2 ? x + ins : x + w - ins, py = side < 2 ? (side === 0 ? y + ins : y + h - ins) : y + t * h;
+      const metal = R() < 0.45, s = 0.8 + R() * 2.6 * k;
+      for (let j = 0; j < 3; j++) {
+        const ox = (R() - 0.5) * s * 2, oy = (R() - 0.5) * s * 2, rr = s * (0.5 + R() * 0.6);
+        this.circle(px + ox, py + oy, rr, metal ? '#a7aaab' : '#6f726f', 140, metal ? 70 : 205);
+      }
+    }
+  }
+  /** Mugre: se junta abajo y en nubes tenues; regueros que bajan de tornillos y juntas. */
+  grime(R: () => number, x: number, y: number, w: number, h: number, k = 1) {
+    const a = this.a, g = a.createLinearGradient(0, y, 0, y + h);
+    g.addColorStop(0, 'rgba(60,52,40,0)'); g.addColorStop(0.65, 'rgba(60,52,40,0.035)'); g.addColorStop(1, `rgba(48,42,32,${0.12 * k})`);
+    a.fillStyle = g; a.fillRect(x, y, w, h);
+    const area = (w * h) / (512 * 1024);
+    for (let i = 0; i < 26 * k * area; i++) {
+      const px = x + R() * w, py = y + R() * h, s = 30 + R() * 110, al = 0.02 + R() * 0.05;
+      for (const [c, rgb, al2] of [[a, '55,48,38', al], [this.r, '235,235,235', al * 2.5]] as [Ctx, string, number][]) {
+        const rg = c.createRadialGradient(px, py, 0, px, py, s); rg.addColorStop(0, `rgba(${rgb},${al2})`); rg.addColorStop(1, `rgba(${rgb},0)`);
+        c.fillStyle = rg; c.fillRect(px - s, py - s, 2 * s, 2 * s);
+      }
+    }
+    for (let i = 0; i < 16 * k * area; i++) {
+      const px = x + R() * w, py = y + R() * h * 0.9, L = 30 + R() * 160, sw = 1.5 + R() * 4;
+      const sg = a.createLinearGradient(0, py, 0, py + L); sg.addColorStop(0, `rgba(50,44,36,${0.05 + R() * 0.07})`); sg.addColorStop(1, 'rgba(50,44,36,0)');
+      a.fillStyle = sg; a.fillRect(px, py, sw, L);
+    }
   }
   led(x: number, y: number, col: string, on = true, rad = 3) {
     this.circle(x, y, rad + 2, '#202225', 140, 120);
@@ -163,6 +212,7 @@ function panel(P: Painter, x: number, y: number, w: number, h: number, R: () => 
   P.rect(x, y, w, h, col ?? WHITE[Math.floor(R() * WHITE.length)], 152, 165, 3);
   P.stroke(x + 0.5, y + 0.5, w - 1, h - 1, 'rgba(40,42,46,0.6)', 110, 1.5);
   if (fasteners) { const n = Math.max(2, Math.round(w / 110)); for (let i = 0; i < n; i++) { const xx = x + 12 + (i * (w - 24)) / (n - 1); P.screw(xx, y + 11, 3.6, true); P.screw(xx, y + h - 11, 3.6, true); } }
+  P.edgeWear(R, x, y, w, h);
 }
 
 const LABELS = ['ECLSS', 'AGUA POTABLE', 'O₂ · N₂', 'CO₂ REMOV.', 'BOTIQUÍN', 'AVIÓNICA', 'DATOS', 'ESTIBA', 'POTENCIA', 'MUESTRAS', 'FILTRO HEPA', 'EXTINTOR', 'REPUESTOS', 'CÁMARAS', 'HERRAMIENTAS'];
@@ -222,11 +272,25 @@ function cellEclss(P: Painter, x0: number, y0: number, R: () => number) {
 }
 
 function cellCloseout(P: Painter, x0: number, y0: number, R: () => number) {
-  const cw = ATLAS.cw;
-  panel(P, x0 + 22, y0 + 36, cw - 44, ATLAS.ch - 72, R);
+  const cw = ATLAS.cw, ch = ATLAS.ch;
+  // dos paneles con una junta horizontal y sujetadores de cuarto de vuelta en hilera por los bordes
+  panel(P, x0 + 22, y0 + 36, cw - 44, 470, R, false);
+  panel(P, x0 + 22, y0 + 514, cw - 44, ch - 550, R, false);
+  for (const [ya, yb] of [[36, 506], [514, ch - 36]]) for (let yy = ya + 30; yy < yb - 10; yy += 140) for (const xx of [38, cw - 38]) P.screw(x0 + xx, y0 + yy, 3.6, true);
+  // costillas de rigidez estampadas
+  for (const yy of [250, 760]) { P.rect(x0 + 60, y0 + yy, cw - 120, 14, 'rgba(0,0,0,0.05)', 166, null, 3); P.rect(x0 + 60, y0 + yy + 14, cw - 120, 2, 'rgba(0,0,0,0.12)', 140, null); }
   P.label(x0 + 60, y0 + 90, 220, 34, ['TAPA DE CIERRE', `${CODE()} · NO RETIRAR`, 'SALVO PROCED. 2.114'], R);
-  for (let i = 0; i < 4; i++) P.velcro(x0 + 60 + (i % 2) * 280, y0 + 300 + Math.floor(i / 2) * 320, 60 + R() * 40, 20 + R() * 20);
-  P.handle(x0 + cw / 2 - 40, y0 + 520, 80);
+  // código de ubicación en esténcil grande, gastado
+  P.text(`${['U', 'S', 'N'][Math.floor(R() * 3)]}${Math.floor(1 + R() * 4)}-${String(Math.floor(1 + R() * 40)).padStart(2, '0')}`, x0 + 64, y0 + 200, 34, 'rgba(38,46,58,0.32)', 800, 'left', 'Impact, "Arial Black", sans-serif');
+  P.wear(R, x0 + 60, y0 + 166, 160, 44, 2);
+  // puerto de extintor: tapa a presión con anillo rojo y su rótulo
+  const fx = x0 + cw - 96, fy = y0 + 866;
+  P.circle(fx, fy, 38, '#b5b6b2', 176, 120); P.circle(fx, fy, 30, '#cf3e2e', 168, 110); P.circle(fx, fy, 22, '#2a2b2d', 96, 230); P.circle(fx, fy, 7, '#8d9095', 150, 80);
+  P.label(fx - 186, fy - 12, 128, 24, ['PUERTO EXTINTOR', 'PFE · EMPUJAR'], R, '#e9c43a');
+  for (let i = 0; i < 2; i++) P.velcro(x0 + 60 + (i % 2) * 280, y0 + 330 + Math.floor(i / 2) * 330, 60 + R() * 40, 20 + R() * 20);
+  P.handle(x0 + cw / 2 - 40, y0 + 560, 80);
+  P.perforated(x0 + 70, y0 + 650, cw - 140, 90, 10, 2.8);
+  P.hazard(x0 + 40, y0 + ch - 96, cw - 200, 18);
 }
 
 function cellGlovebox(P: Painter, x0: number, y0: number, R: () => number) {
@@ -257,13 +321,18 @@ function cellGrille(P: Painter, x0: number, y0: number, R: () => number) {
 function cellPower(P: Painter, x0: number, y0: number, R: () => number) {
   const cw = ATLAS.cw;
   P.rect(x0 + 22, y0 + 40, cw - 44, 600, '#3b3f46', 150, 140, 3);
-  P.label(x0 + 40, y0 + 54, 260, 26, [`DISTRIBUCIÓN DE POTENCIA · RPCM ${Math.floor(R() * 4 + 1)}`, '120 VCC · 24 CANALES'], R, '#e9e6d8');
-  for (let j = 0; j < 6; j++) for (let i = 0; i < 4; i++) {
-    const x = x0 + 50 + i * 108, y = y0 + 110 + j * 84;
+  P.label(x0 + 40, y0 + 54, 260, 26, [`DISTRIBUCIÓN DE POTENCIA · RPCM ${Math.floor(R() * 4 + 1)}`, '120 VCC · 18 CANALES'], R, '#e9e6d8');
+  // tres columnas de interruptores remotos (entran enteras en los 0,77 m de los bastidores angostos de Umbral: el
+  // montante corta en el hueco entre la tercera columna y la barra de distribución) y la barra vertical a la derecha
+  for (let j = 0; j < 6; j++) for (let i = 0; i < 3; i++) {
+    const x = x0 + 50 + i * 112, y = y0 + 110 + j * 84;
+    P.rect(x - 4, y - 4, 72, 52, 'rgba(0,0,0,0.25)', 120, 160);
     P.rect(x, y, 64, 44, '#1b1d20', 185, 90, 3); P.rect(x + 24, y + 8, 16, 28, R() < 0.9 ? '#e8e6de' : '#cf3e2e', 225, 70, 1);
-    P.text(`${String.fromCharCode(65 + j)}${i + 1}`, x + 66, y + 30, 12, '#d6d3c8', 700);
+    P.text(`${String.fromCharCode(65 + j)}${i + 1}`, x + 68, y + 30, 13, '#d6d3c8', 700);
     P.led(x + 86, y + 12, R() < 0.92 ? '#38d26b' : '#f2b233', true, 2.4);
   }
+  P.rect(x0 + 438, y0 + 100, 50, 520, '#2a2d31', 160, 110, 2);
+  for (let j = 0; j < 6; j++) { const y = y0 + 128 + j * 84; P.circle(x0 + 463, y, 13, '#8d9298', 185, 70); P.circle(x0 + 463, y, 8, '#1d1f22', 175, 150); P.led(x0 + 463, y + 28, '#38d26b', R() < 0.9, 2.2); }
   panel(P, x0 + 22, y0 + 650, cw - 44, 350, R);
   for (let i = 0; i < 3; i++) P.connector(x0 + 110 + i * 150, y0 + 760, 18, ['#1d1f22', '#cf3e2e', '#1d1f22'][i], R);
   P.label(x0 + 40, y0 + 920, 200, 26, ['¡PELIGRO! 120 VCC', 'DESCONECTAR ANTES DE ABRIR'], R, '#e9c43a');
@@ -280,6 +349,7 @@ export function rackAtlas() {
     const x0 = (i % ATLAS.cols) * ATLAS.cw, y0 = Math.floor(i / ATLAS.cols) * ATLAS.ch;
     rackFrame(P, x0, y0, R); draw(P, x0, y0, R);
     P.wear(R, x0 + 14, y0 + 14, ATLAS.cw - 28, ATLAS.ch - 28);
+    P.grime(R, x0 + 14, y0 + 14, ATLAS.cw - 28, ATLAS.ch - 28);
   });
   atlasCache = P.textures(2.4);
   return atlasCache;
@@ -297,8 +367,8 @@ export function atlasRect(i: number, w: number, h: number, ox = 0, oy = 0): [num
 
 // ── otras superficies ────────────────────────────────────────────────────────────
 /** Pintura de la consola y los mamparos: gris azulado con piel de naranja muy suave y uso en los bordes. */
-export function paintSet(col: string, seed: number) {
-  const P = new Painter(512, 512, col, 128, 150), R = rng(seed);
+export function paintSet(col: string, seed: number, baseR = 150) {
+  const P = new Painter(512, 512, col, 128, baseR), R = rng(seed);
   for (let i = 0; i < 9000; i++) { const x = R() * 512, y = R() * 512; P.h.fillStyle = gray(118 + R() * 20); P.h.fillRect(x, y, 2, 2); }
   P.wear(R, 0, 0, 512, 512, 2);
   return P.textures(0.8, true);
@@ -328,4 +398,19 @@ export function deckSet() {
   }
   P.wear(R, 0, 0, 1024, 1024, 4);
   return P.textures(1.8, true);
+}
+
+/** Vidrio de las ventanas: rugosidad casi nula con huellas, rayas finas y polvo (sólo se notan en el reflejo). */
+export function paneSet() {
+  const c = canvas(512, 512), x = c.x, R = rng(404);
+  x.fillStyle = gray(8); x.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 14; i++) {
+    const px = R() * 512, py = R() * 512, s = 20 + R() * 60, g = x.createRadialGradient(px, py, 0, px, py, s);
+    g.addColorStop(0, `rgba(48,48,48,${0.12 + R() * 0.2})`); g.addColorStop(1, 'rgba(48,48,48,0)'); x.fillStyle = g; x.fillRect(px - s, py - s, 2 * s, 2 * s);
+  }
+  x.strokeStyle = 'rgba(90,90,90,0.5)'; x.lineWidth = 0.7;
+  for (let i = 0; i < 40; i++) { const px = R() * 512, py = R() * 512, a = R() * Math.PI, l = 10 + R() * 70; x.beginPath(); x.moveTo(px, py); x.lineTo(px + Math.cos(a) * l, py + Math.sin(a) * l); x.stroke(); }
+  for (let i = 0; i < 900; i++) { x.fillStyle = gray(40 + R() * 80); x.fillRect(R() * 512, R() * 512, 1, 1); }
+  const t = new THREE.CanvasTexture(c.c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 4;
+  return { roughnessMap: t, roughness: 1 };
 }

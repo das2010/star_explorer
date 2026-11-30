@@ -18,8 +18,18 @@ export const PERF = {
    */
   viewportScale: true,
   /**
-   * Posproceso (effects.ts → PostFX): resplandor, destello del sol, gradación, viñeteo, tramado y FXAA sin MSAA. Una
-   * copia del lienzo y unas pasadas a media resolución o menos; con la resolución dinámica también hace el estirado.
+   * Posproceso (effects.ts → PostFX): resplandor sobre la luz de escena estimada (inversa de la curva fílmica), destello
+   * del sol (y su velo cuando queda apenas fuera de cuadro), pie de la curva, gradación, viñeteo, tramado, FXAA sin MSAA
+   * y enfoque adaptativo con resolución reducida.
+   * Una copia del lienzo y unas pasadas a media resolución o menos; con la resolución dinámica también hace el estirado.
    */
   postFx: true,
+  /**
+   * Oclusión ambiental en pantalla (con el posproceso): una pasada de normales y profundidad de la nave, la estación
+   * cercana o la cabina a media resolución, 8–16 muestras por píxel y un suavizado que respeta los bordes. La misma
+   * máscara alimenta el fotómetro de la vista externa (exposición medida sobre el sujeto, lectura asíncrona).
+   */
+  ssao: true,
+  /** Sombras de la estación cercana en la vista externa (Alta y Ultra): el encuadre de la sombra la abarca. */
+  stationShadows: true,
 };

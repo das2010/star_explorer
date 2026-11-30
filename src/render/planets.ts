@@ -61,8 +61,8 @@ function lookFor(b: BodyDef): Look {
   switch (b.id) {
     case 'ascua':   // basalto muy oscuro con mares de lava antigua y cráteres de rayos claros
       return { ...base, c: [hex(0x2a2725), hex(0x403a35), hex(0x1a1817), hex(0x7a7068)], craters: 1.1, bump: 1.2 };
-    case 'ceniza':  // regolito gris ceniza, casquetes de CO₂ y bruma tenue en el limbo
-      return { ...base, c: [hex(0x7d7266), hex(0x9c9083), hex(0x5a5148), hex(0xc9bdaf)], craters: 0.8, caps: 0.9, bump: 1.0, atmo: hex(0xd6b48a), atmoK: 0.55 };
+    case 'ceniza':  // regolito gris ceniza con llanuras de basalto más oscuras, casquetes de CO₂ y bruma tenue en el limbo
+      return { ...base, c: [hex(0x80766a), hex(0x9e9386), hex(0x4c443c), hex(0xcdc2b4)], craters: 0.9, caps: 0.9, bump: 1.1, atmo: hex(0xd6b48a), atmoK: 0.55 };
     case 'tizon':   // silicatos y hierro: roca oxidada, rojiza
       return { ...base, c: [hex(0x5e3a2a), hex(0x7d4e36), hex(0x3a2419), hex(0xa8735a)], craters: 0.9, bump: 1.1 };
     case 'ambar':   // hielo de agua muy brillante con fracturas rojizas y rayas de tigre azuladas en el polo sur
@@ -214,8 +214,10 @@ vec3 hash3(vec3 p){ p = vec3(dot(p, vec3(127.1, 311.7, 74.7)), dot(p, vec3(269.5
 // cráteres (celdas de Worley) con la forma de los reales: piso plano, pared empinada, borde agudo levantado, pico
 // central en los grandes, manto de eyecta claro y, en los más jóvenes, rayos que salen del borde.
 // Devuelve (altura en unidades de celda, brillo de eyecta, rayos); la altura se divide por freq al usarla (pendientes
-// iguales en todas las escalas: profundidad ≈ 1/5 del diámetro, como en la Luna)
-vec3 craters(vec3 p, float freq, float density, float rayK){
+// iguales en todas las escalas: profundidad ≈ 1/5 del diámetro, como en la Luna). grad acumula la pendiente analítica
+// de esa altura ya dividida (d(h/freq)/dp): el relieve sale suave en cada píxel, sin los escalones de 2 × 2 de las
+// derivadas de pantalla junto al terminador
+vec3 craters(vec3 p, float freq, float density, float rayK, inout vec3 grad){
   vec3 q = p * freq, i = floor(q), f = fract(q);
   float h = 0.0, ej = 0.0, ray = 0.0;
   for (int z = -1; z <= 1; z++) for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
@@ -228,10 +230,12 @@ vec3 craters(vec3 p, float freq, float density, float rayK){
     vec3 d3 = f - o - r;
     float dl = length(d3);
     if (dl > rad * 2.7 && (rayK == 0.0 || r.z <= 0.9)) continue;   // fuera de su eyecta: no aporta nada
-    float t = dl / rad;
-    if (t < 1.0) h += mix(-0.42, 0.0, smoothstep(0.45, 1.0, t)) * rad * age;
-    h += rad * 0.16 * age * exp(-pow((t - 1.0) * 6.0, 2.0));
-    if (rad > 0.3) h += rad * 0.14 * age * exp(-t * t * 70.0);
+    float t = dl / rad, dh = 0.0;
+    if (t < 1.0) { float uu = clamp((t - 0.45) / 0.55, 0.0, 1.0); h += mix(-0.42, 0.0, uu * uu * (3.0 - 2.0 * uu)) * rad * age; dh += 0.42 * 6.0 * uu * (1.0 - uu) / 0.55 * rad * age; }
+    float rim = rad * 0.16 * age * exp(-pow((t - 1.0) * 6.0, 2.0));
+    h += rim; dh -= rim * 72.0 * (t - 1.0);
+    if (rad > 0.3) { float pk = rad * 0.14 * age * exp(-t * t * 70.0); h += pk; dh -= pk * 140.0 * t; }
+    grad += dh * d3 / (max(dl, 1e-5) * rad);
     ej += (1.0 - smoothstep(1.05, 2.6, t)) * step(1.0, t) * rad * age * age;
     if (rayK > 0.0 && r.z > 0.9) {
       float s = snoise(normalize(d3) * 7.0 + r * 31.0);
@@ -242,12 +246,20 @@ vec3 craters(vec3 p, float freq, float density, float rayK){
 }
 `;
 
+// exposición propia de los cuerpos (uExpo): con el sol a pleno, las nubes de la Tierra y las de los gigantes quedaban en
+// el hombro del mapeo de tonos (blancos planos, sin modelado); así conservan la gradación y el mar no se lava. La roca
+// oscura (albedo 0,1–0,2) queda como estaba
+const EXPO_GLSL = `uniform float uExpo;
+#define PLANET_EXPO uExpo`;
+
 const RING_GLSL = /* glsl */`
 uniform float uRingIn, uRingOut, uRingK, uRingStyle;
 // estructura fina filtrada: cada término se apaga cuando su período es más chico que el píxel (fw: ancho del píxel en
 // radios del planeta), así no hay muaré a ninguna distancia
 float rfade(float f, float fw){ return 1.0 - smoothstep(0.12, 0.45, fw * f * 0.159155); }
 float rnz(float r, float f, float s, float fw){ return snoise(vec3(r * f, s, 0.5)) * rfade(f, fw); }
+// escalones: rizos de bordes netos (la transición es ≈ 3 veces más fina que el período: se apaga antes)
+float rstep(float r, float f, float s, float fw){ return (smoothstep(-0.22, 0.22, snoise(vec3(r * f, s, 0.5))) - 0.5) * 2.0 * rfade(f * 1.8, fw); }
 // borde filtrado: 0 antes de e, 1 después
 float redge(float r, float e, float w, float fw){ float k = max(w, fw); return smoothstep(e - k, e + k, r); }
 // opacidad del anillo (0–1, vista de frente) a la distancia r (radios del planeta) del centro
@@ -348,6 +360,7 @@ void main(){
 
 const FRAG = /* glsl */`
 #include <common>
+${EXPO_GLSL}
 uniform int uKind; uniform vec3 uC0, uC1, uC2, uC3;
 uniform float uCraters, uCaps, uBands, uContrast, uStorms, uLineae, uSouth, uBump, uSeed, uTime, uGrs;
 uniform vec3 uSun; uniform vec3 uSunCol; uniform vec3 uFillDir; uniform vec3 uFillCol;
@@ -412,6 +425,7 @@ void main(){
   vec3 mapPert = vec3(0.0); float hHor = 0.0;   // relieve de un mapa de elevación: inclinación de la normal y altura
   vec3 cloudPert = vec3(0.0); float cloudA = 0.0, cloudThick = 0.0;   // nubes de la Tierra: relieve de los topes, opacidad y espesor
   float cloudH = 0.0, cloudDet = 0.0;                                   // altura de los topes con el detalle procedural y el detalle
+  float hN = 0.0; vec3 gCr = vec3(0.0);   // la altura sin los cráteres (va por derivadas de pantalla) y la pendiente analítica de los cráteres
 #ifdef GAS
   {
     // gaseoso: bandas zonales deformadas por turbulencia; los vientos arrastran cada latitud a distinta velocidad
@@ -456,6 +470,7 @@ void main(){
       // finas estiradas por los vientos zonales y ondas en los bordes de las bandas, que aparecen sólo al resolverse
       float pxG = pxW;
       col = mapTexHQ(uDay, mapUV(p), 1.0 - smoothstep(0.0008, 0.0025, pxG)).rgb * uMapK;
+      col = max(vec3(0.0), mix(vec3(dot(col, vec3(0.2126, 0.7152, 0.0722))), col, 1.2));   // las fotos de Cassini y Hubble, algo lavadas
       float wG = 1.0 - smoothstep(0.0015, 0.006, pxG);
       if (wG > 0.01) {
         float s1 = snoise(q * vec3(22.0, 240.0, 22.0) + vec3(w * 3.0, 0.0, w * 3.0));
@@ -470,24 +485,41 @@ void main(){
 #ifndef EARTH
     float big = fbm(sp * 1.6, 4);
     float rel = fbm(sp * 4.0, 6) * 0.5 + ridged(sp * 2.5, 5) * 0.25;
-    vec3 c1 = craters(sp, 4.0, 0.3 * uCraters, 1.0), c2 = craters(sp + 3.0, 11.0, 0.32 * uCraters, 0.6), c3 = craters(sp + 7.0, 30.0, 0.4 * uCraters, 0.0);
-    h = rel * 0.006 + (c1.x / 4.0 + c2.x / 11.0 + c3.x / 30.0) * uCraters;
+    vec3 g1 = vec3(0.0), g4 = vec3(0.0);
+    vec3 c1 = craters(sp, 4.0, 0.3 * uCraters, 1.0, g1), c2 = craters(sp + 3.0, 11.0, 0.38 * uCraters, 0.6, g1), c3 = craters(sp + 7.0, 30.0, 0.52 * uCraters, 0.0, g1);
+    // llanuras de lava antigua (como los mares lunares) en las regiones bajas de los mundos rocosos sin aire espeso:
+    // más oscuras y lisas (rellenaron y borraron buena parte de los cráteres), con borde irregular
+    float mare = uKind == 0 && uOcean <= 0.0 && uGlow <= 0.0 ? smoothstep(0.12, 0.3, fbm(sp * 1.15 + 3.7, 5) - big * 0.35) * min(1.0, uCraters) : 0.0;
+    float kMare = 1.0 - 0.6 * mare;
+    h = rel * 0.006 + (c1.x / 4.0 + c2.x / 11.0 + c3.x / 30.0) * uCraters * kMare;
+    hN = rel * 0.006 * kMare; gCr = g1 * uCraters * kMare;
     float ej = (c1.y * 0.5 + c2.y * 0.35) * uCraters;
     float rays = (c1.z + c2.z * 0.6) * uCraters;
-    // detalle fino que aparece sólo cuando la pantalla lo resuelve (cerca o con el telescopio): cráteres chicos y rugosidad
+    // detalle fino que aparece sólo cuando la pantalla lo resuelve (cerca o con el telescopio): cráteres chicos y rugosidad.
+    // Dos escalas más, cada una cuando un píxel es más chico que sus cráteres (sin ruido de muestreo)
     float px = length(fwidth(p));
-    float wD = 1.0 - smoothstep(0.0006, 0.0025, px);   // sólo cuando un píxel es más chico que los detalles (sin ruido de muestreo)
-    float fineCol = 0.0, hFine = 0.0;
+    float wD = 1.0 - smoothstep(0.0006, 0.0025, px);
+    float wD2 = uDetail >= 4.0 ? 1.0 - smoothstep(0.003, 0.009, px) : 0.0;
+    float fineCol = 0.0, hFine = 0.0, hFineN = 0.0;
+    if (wD2 > 0.001) {
+      vec3 g5 = vec3(0.0);
+      vec3 c5 = craters(sp + 5.0, 55.0, 0.32 * uCraters, 0.0, g5);
+      float k5 = wD2 * 0.8 * uCraters;
+      h += c5.x / 55.0 * k5; gCr += g5 * k5; g4 += g5 * k5;
+      fineCol += wD2 * c5.y * 0.3 * uCraters;
+    }
     if (wD > 0.001) {
-      vec3 c4 = craters(sp + 11.0, 90.0, 0.2 * uCraters, 0.0);
+      vec3 g6 = vec3(0.0);
+      vec3 c4 = craters(sp + 11.0, 90.0, 0.2 * uCraters, 0.0, g6);
       float fine = fbm(sp * 120.0, 2);
       hFine = wD * (fine * 0.0006 + c4.x / 90.0 * 0.6 * uCraters);
-      h += hFine;
-      fineCol = wD * (fine * 0.05 + c4.y * 0.25 * uCraters);
+      h += hFine; hFineN = wD * fine * 0.0006; hN += hFineN; gCr += g6 * wD * 0.6 * uCraters; g4 += g6 * wD * 0.6 * uCraters;
+      fineCol += wD * (fine * 0.05 + c4.y * 0.25 * uCraters);
     }
     col = mix(uC2, uC0, smoothstep(-0.35, 0.25, big));
     col = mix(col, uC1, smoothstep(0.0, 0.6, rel + big * 0.3) * 0.6);
-    col = mix(col, uC3, clamp(ej * 0.7, 0.0, 0.45));
+    col = mix(col, uC2 * mix(0.78, 0.95, smoothstep(-0.3, 0.3, fbm(sp * 9.0, 3))), mare * 0.85);
+    col = mix(col, uC3, clamp(ej * 0.7 * kMare, 0.0, 0.45));
     col *= 0.94 + 0.12 * smoothstep(-0.004, 0.004, h);   // el color apenas cambia con la altura: los cráteres se leen por el relieve
     if (uKind == 1) {
       // hielo: casi todo claro; las manchas oscuras grandes se reducen a terreno caótico pequeño
@@ -510,11 +542,11 @@ void main(){
       }
       col = mix(col, uC2, (lines * 0.78 + halo * 0.12) * uLineae);
       col = mix(col, uC0 * 1.04, ridges * 0.35 * uLineae);
-      h += (ridges * 0.0012 - lines * 0.0006) * uLineae;
+      h += (ridges * 0.0012 - lines * 0.0006) * uLineae; hN += (ridges * 0.0012 - lines * 0.0006) * uLineae;
       float southK = smoothstep(-0.82, -0.95, p.y) * uSouth;
       float stripes = smoothstep(0.75, 0.95, sin(atan(p.z, p.x) * 2.0 + p.y * 40.0 + fbm(sp * 6.0, 3) * 2.0)) * southK;
       col = mix(col, uC3, stripes * 0.9 + southK * 0.25);
-      h -= stripes * 0.0015;
+      h -= stripes * 0.0015; hN -= stripes * 0.0015;
     }
     // meteorización espacial: el terreno maduro se oscurece y enrojece, el fresco queda más claro y azulado; manchas
     // finas de albedo, rayos claros de los cráteres jóvenes y el detalle fino cuando se resuelve
@@ -567,6 +599,8 @@ void main(){
       hHor = topoKm / uRkm;
       // sólo el detalle procedural va por derivadas de pantalla (de cerca); donde falta el mapa, el relieve procedural
       h = mix(hProc, uTopoOn > 0.5 ? hProc * 0.35 * wM : hFine, cov);
+      if (uTopoOn > 0.5) { float kk = mix(1.0, 0.35 * wM, cov); hN *= kk; gCr *= kk; }
+      else { hN = mix(hN, hFineN, cov); gCr = mix(gCr, g4, cov); }
     }
 #else
     {
@@ -595,9 +629,11 @@ void main(){
       float li = mapTex(uLights, uv).r;
       // de cerca el mapa (≈ 10 km por píxel) se vería en manchas: se desgrana en núcleos y puntos sueltos
       float pxL = length(fwidth(p));
-      float wL = 1.0 - smoothstep(0.0004, 0.002, pxL);
+      // (cada octava sólo cuando su período pasa de ≈ 3 px: si no, el grano sale como sal y pimienta)
+      float wL = 1.0 - smoothstep(0.1, 0.3, pxL * 1400.0);
       if (wL > 0.001 && li > 0.004) {
-        float g1 = snoise(p * 1400.0) * 0.5 + 0.5, g2 = snoise(p * 4200.0 + 7.0) * 0.5 + 0.5;
+        float w2 = 1.0 - smoothstep(0.1, 0.3, pxL * 4200.0);
+        float g1 = snoise(p * 1400.0) * 0.5 + 0.5, g2 = mix(0.5, snoise(p * 4200.0 + 7.0) * 0.5 + 0.5, w2);
         li *= mix(1.0, 1.7 * smoothstep(0.42, 0.8, g1 * 0.6 + g2 * 0.4) + 0.12, wL);
       }
       emit = vec3(1.0, 0.72, 0.42) * li * li * 0.9 + vec3(1.0, 0.86, 0.66) * li * 0.25;
@@ -622,7 +658,7 @@ void main(){
       // plataforma continental más clara, fondo más oscuro
       vec3 sea = uOceanCol * (0.7 + 0.7 * smoothstep(lvl - 0.1, lvl, elev));
       col = mix(land, sea, water);
-      h *= 1.0 - water;
+      h *= 1.0 - water; hN *= 1.0 - water; gCr *= 1.0 - water;
     }
     if (uGlow > 0.0) {
       // lava: una red de grietas incandescentes y lagos en las regiones bajas (emiten también de noche)
@@ -649,16 +685,25 @@ void main(){
       vec3 Vo = normalize(uCamObj - p);
       vec3 pc = normalize(p + Vo * (9.0 / uRkm) / max(0.08, dot(p, Vo)));
       vec2 uvc = mapUV(pc) + vec2(uTime * 0.05, 0.0);
-      float raw = mapTexHQ(uClouds2, uvc, 1.0 - smoothstep(0.0008, 0.0025, length(fwidth(p)))).r;
+      float aD = uTime * 0.05 * 6.2831853, ca = cos(aD), sa = sin(aD);
+      vec3 pr = vec3(pc.x * ca + pc.z * sa, pc.y, pc.z * ca - pc.x * sa);   // el marco de la capa de nubes (deriva)
+      // de cerca el mapa (≈ 10 km por píxel) se agranda: la lectura se tuerce con un flujo de ruido de pocos píxeles
+      // del mapa (remolinos y jirones que siguen el viento), así los bordes salen deshilachados y no borrosos
+      float wW = (1.0 - smoothstep(0.0006, 0.003, pxW)) * step(0.5, uDetail);
+      vec2 uvr = uvc;
+      if (wW > 0.01) {
+        vec3 q1 = pr * vec3(150.0, 260.0, 150.0) + uSeed;
+        vec2 fl = vec2(snoise(q1), snoise(q1 + 31.7)) + 0.45 * vec2(snoise(pr * 470.0 + 5.1), snoise(pr * 470.0 + 12.3));
+        uvr += fl * wW * vec2(1.6 / max(0.2, cos(lat)), 1.0) / 4096.0;
+      }
+      float raw = mapTexHQ(uClouds2, uvr, 1.0 - smoothstep(0.0008, 0.0025, length(fwidth(p)))).r;
       cloud = smoothstep(0.04, 0.85, raw);
       // detalle: el mapa sólo da las masas (de cerca, manchas blandas). Se les suma estructura procedural que viaja con
       // ellas: bordes erosionados en jirones estirados por el viento, topes ondulados en las masas espesas y, de más
       // cerca, campos de cúmulos (ruido «abultado»). Cada octava se apaga cuando su período baja de ≈ 2 px (sin ruido de
       // muestreo): a cualquier distancia se ve sólo el detalle que la pantalla resuelve
-      float cDet = 0.0, hC = 0.0, pxC = pxW;
+      float cDet = 0.0, cEr = 0.0, hC = 0.0, pxC = pxW;
       if (raw > 0.012 && uDetail > 0.0) {
-        float aD = uTime * 0.05 * 6.2831853, ca = cos(aD), sa = sin(aD);
-        vec3 pr = vec3(pc.x * ca + pc.z * sa, pc.y, pc.z * ca - pc.x * sa);   // el marco de la capa de nubes (deriva)
         float wq = snoise(pr * 22.0 + uSeed);
         vec3 qq = pr + vec3(wq, wq * 0.4, -wq) * 0.01;
         float amp = 0.5, fo = 55.0;
@@ -668,14 +713,16 @@ void main(){
           if (fw < 0.01) break;
           float nz = snoise(qq * fo * vec3(1.0, 1.7, 1.0) + float(i) * 7.3);
           cDet += amp * fw * (i < 2 ? nz : 0.6 - 1.4 * abs(nz));   // las altas, abultadas (coliflor de los cúmulos)
+          if (i < 3) cEr += amp * fw * nz;                           // la erosión, sólo con las bajas (jirones, no celdas)
           amp *= 0.5; fo *= 2.13;
         }
-        // erosión fuerte en los bordes y los velos, leve en el corazón de las masas (ahí el detalle es relieve)
-        float edgeK = 1.0 - smoothstep(0.55, 0.95, raw);
-        float dens = raw + cDet * (0.09 + 0.38 * edgeK) * min(1.0, raw * 6.0);
+        // erosión en los bordes y los velos (jirones), nada en el corazón de las masas: ahí el detalle es relieve y
+        // brillo. (Con la erosión adentro salían agujeros redondos que dejaban ver la sombra de la masa: manchas azules)
+        float edgeK = 1.0 - smoothstep(0.12, 0.42, raw);
+        float dens = raw + cEr * 0.5 * edgeK * min(1.0, raw * 6.0) + cDet * 0.04;
         cloud = smoothstep(0.07, 0.72, dens);
         // abolladura de los topes (km → radios); la forma grande ya la da la pendiente del mapa (cloudPert)
-        hC = cDet * (1.2 + 2.4 * smoothstep(0.2, 0.6, raw)) / uRkm;
+        hC = cDet * (0.5 + 0.9 * smoothstep(0.2, 0.6, raw)) / uRkm;   // (más alto, con el sol bajo los corazones quedaban en facetas oscuras)
       }
       // volumen: la altura de los topes crece con el espesor (cúmulos y yunques más altos que los velos); su pendiente
       // inclina la normal de la nube, y con el sol bajo cada masa tiene su lado iluminado y su lado en sombra
@@ -683,7 +730,7 @@ void main(){
         float EC = 2.5 / 4096.0;
         float cE = mapTex(uClouds2, uvc + vec2(EC, 0.0)).r, cN = mapTex(uClouds2, uvc + vec2(0.0, EC * 2.0)).r;
         float gE = (cE - raw) * 7.0 / uRkm / (6.2831853 * EC * max(0.05, cos(lat))), gN = (cN - raw) * 7.0 / uRkm / (3.14159265 * EC * 2.0);
-        cloudPert = -(gE * normalize(vEastW) + gN * normalize(vNorthW)) * 2.5;
+        cloudPert = -(gE * normalize(vEastW) + gN * normalize(vNorthW)) * 1.3;
       }
       cloudA = cloud * 0.97;
       cloudThick = raw; cloudH = hC; cloudDet = cDet;
@@ -702,14 +749,24 @@ void main(){
       // con mapas reales (la Tierra) bordes más suaves y más velos: las masas blancas recortadas parecían algodón
       cloud = smoothstep(0.36 - uClouds * 0.5, 0.75 - uClouds * 0.5, cn + wisp * 0.25) * (0.55 + 0.45 * smoothstep(-0.2, 0.4, wisp));
       col = mix(col, uCloudCol, cloud * 0.9);
-      h *= 1.0 - cloud;
+      h *= 1.0 - cloud; hN *= 1.0 - cloud; gCr *= 1.0 - cloud;
       emit *= 1.0 - 0.75 * cloud;   // las nubes tapan las luces (las difunden: queda un resplandor)
     }
 #endif
   }
 #endif
+#ifdef EARTH
+  hN = h;
+#else
+  {
+    // pendiente de los cráteres (analítica, en el marco del cuerpo) llevada a la base este-norte del mundo
+    float lo = atan(-p.z, p.x);
+    vec3 eO = vec3(-sin(lo), 0.0, -cos(lo)), nO = vec3(-sin(lat) * cos(lo), cos(lat), sin(lat) * sin(lo));
+    mapPert -= (dot(gCr, eO) * normalize(vEastW) + dot(gCr, nO) * normalize(vNorthW)) * uBump;
+  }
+#endif
   vec3 ng = normalize(vNw), n = normalize(ng + mapPert);
-  if (uBump > 0.0) n = bumpNormal(n, h * vScale, uBump);   // pendientes reales: altura en unidades de la escena
+  if (uBump > 0.0) n = bumpNormal(n, hN * vScale, uBump);   // el resto del relieve, por derivadas: altura en unidades de la escena
   vec3 L = normalize(uSun), V = normalize(cameraPosition - vPw);
   float ndl = dot(n, L), ndv = max(0.0, dot(ng, V));
   float diff; vec3 extra = vec3(0.0);
@@ -744,10 +801,7 @@ void main(){
       // α: rugosidad del oleaje (Cox y Munk dan pendientes de 0,1–0,25 con 1–10 m/s de viento); calmas y vientos en manchas
       // grandes: el reflejo es un núcleo plateado intenso con un halo que se deshace en las zonas ventosas
       float rough = 0.11 + 0.08 * smoothstep(-0.5, 0.7, snoise(p * 7.0 + uSeed)) + 0.025 * snoise(p * 31.0);
-      // de cerca, franjas de calma y de viento (manchas de aceite natural, frentes) que rayan el reflejo
-      float wSl = 1.0 - smoothstep(0.002, 0.008, pxW);
-      if (wSl > 0.01) rough += 0.045 * wSl * snoise(p * vec3(140.0, 260.0, 140.0) + uSeed * 3.0);
-      rough = max(0.05, rough);
+
       float a2 = rough * rough, dd = nh * nh * (a2 - 1.0) + 1.0;
       float D = a2 / (3.14159265 * dd * dd);
       float F = 0.02 + 0.98 * pow(1.0 - vh, 5.0), Fv = 0.02 + 0.98 * pow(1.0 - nv, 5.0);
@@ -767,15 +821,18 @@ void main(){
     // (desplazado hacia el sol, más cuanto más rasante es la luz); bajo una nube espesa la sombra es más honda
     vec3 ps = normalize(p + Lo * (0.0014 / max(0.08, dot(p, Lo))));
     float cs = smoothstep(0.04, 0.85, mapTex(uClouds2, mapUV(ps) + vec2(uTime * 0.05, 0.0)).r);
+    // por los claros que abre el detalle entre las masas pasa el sol (la sombra viene del mapa, sin ese detalle)
+    cs *= 1.0 - clamp(smoothstep(0.04, 0.85, cloudThick) - cloud, 0.0, 1.0);
     float sh = 1.0 - 0.7 * cs;
     light *= sh; extra *= sh * sh;
     // las nubes: difusión con la normal de sus topes, envuelta (la luz se difunde dentro de la nube: el lado en sombra
     // no queda negro) y un poco de brillo hacia adelante a contraluz; se iluminan un poco más allá del terminador
     // del suelo (están más altas) y las finas dejan pasar parte de la luz
     vec3 nC = normalize(ng + cloudPert);
-    nC = bumpNormal(nC, cloudH * vScale, 1.0);   // topes abollados por el detalle procedural
+    nC = normalize(mix(nC, bumpNormal(nC, cloudH * vScale, 1.0), 0.6));   // topes abollados por el detalle procedural
     float sC = dot(nC, L);
-    float dC = max(0.0, sC + 0.3) / 1.3 * 0.8 + 0.12 * pow(max(0.0, dot(-V, L)), 4.0);
+    // envuelta y suave: la luz se difunde dentro de la nube, ninguna cara de un tope queda negra a pleno día
+    float dC = (max(0.0, sC + 0.45) / 1.45 * 0.65 + 0.15 * smoothstep(-0.1, 0.3, dot(ng, L))) + 0.12 * pow(max(0.0, dot(-V, L)), 4.0);
     // las finas dejan ver el gris del fondo y las grietas entre cúmulos quedan en penumbra (luz que se pierde adentro)
     dC *= mix(0.8, 1.0, smoothstep(0.1, 0.7, cloudThick)) * (0.84 + 0.16 * smoothstep(-0.35, 0.3, cloudDet));
     vec3 xc = p * (1.0 + 8.0 / uRkm);
@@ -813,13 +870,18 @@ void main(){
     // las luces se ven de noche (de día, el sol las tapa), con un halo tenue (el mismo mapa más borroso: el aire y la
     // bruma difunden la luz de las ciudades grandes)
     emit *= smoothstep(0.1, -0.14, dot(ng, L));
-    lightC += amb + uSunCol * uSkyCol * 0.6 * smoothstep(-0.2, 0.04, dot(ng, L));
+    // la luz del cielo sobre los topes: azul de día; en el crepúsculo el cielo que los alumbra ya está rojizo y tenue
+    // (con el azul de día los velos cerca del terminador salían magenta: rojo del sol rasante + azul del cielo)
+    float sC2 = dot(ng, L);
+    lightC += amb + uSunCol * mix(vec3(0.05, 0.025, 0.015), uSkyCol * 0.6, smoothstep(-0.02, 0.2, sC2)) * smoothstep(-0.2, 0.0, sC2);
     vec3 ground = col * light + extra + emit;
-    gl_FragColor = vec4(mix(ground, uCloudCol * lightC + emit * 0.35, cloudA), 1.0);
+    // albedo de la nube según su espesor: los velos, grises; los yunques y frentes espesos, casi blancos
+    vec3 cloudRad = uCloudCol * lightC * mix(0.58, 0.8, smoothstep(0.2, 0.8, cloudThick));
+    gl_FragColor = vec4(mix(ground, cloudRad + emit * 0.35, cloudA) * PLANET_EXPO, 1.0);
   }
 #else
   {
-    gl_FragColor = vec4(col * light + extra + emit, 1.0);
+    gl_FragColor = vec4((col * light + extra) * PLANET_EXPO + emit, 1.0);
   }
 #endif
   #include <tonemapping_fragment>
@@ -831,6 +893,7 @@ void main(){
 // brillo a contraluz. Todo en el marco del cuerpo (radio 1); coeficientes y alturas de escala de cada cuerpo, por km.
 const ATMO_SCAT_FRAG = /* glsl */`
 #include <common>
+${EXPO_GLSL}
 #include <logdepthbuf_pars_fragment>
 uniform vec3 uCamObj, uSunObj, uSunI; uniform float uRkm, uTop; uniform int uSteps; uniform float uMS, uAirglow;
 varying vec3 vObj; varying vec3 vNw; varying vec3 vPw; varying float vScale;
@@ -839,6 +902,91 @@ ${ATMO_GLSL}
 uniform float uSeed;
 ${NOISE}
 ${RING_GLSL}
+#elif defined(AURORA)
+${NOISE}
+#endif
+#ifdef AURORA
+uniform vec3 uMagPole; uniform float uAurT, uAurK;
+// auroras: cortinas en el óvalo auroral (≈ 67° de latitud geomagnética), del lado de noche, entre ≈ 100 y 350 km: el
+// oxígeno da el verde (557,7 nm) abajo y el rojo (630 nm) arriba, con un borde inferior rosado (N₂). Cada cortina es
+// una hoja vertical delgada (≈ 10 km) que sigue el óvalo con pliegues a varias escalas; se encuentra donde el rayo la
+// cruza (cambio de signo entre muestras) y brilla según el camino dentro de la hoja: de canto (en el limbo) es una
+// cinta intensa, de frente un velo tenue. A lo largo de la hoja, rayos verticales finos de altura variable (el brillo
+// cambia en la horizontal y casi nada en la vertical); alrededor, el resplandor difuso del óvalo
+float aurBase(float mlon, float hemi){
+  return 1.17 + 0.035 * snoise(vec3(mlon * 1.6, hemi * 3.0, uAurT * 0.05)) + 0.014 * snoise(vec3(mlon * 6.0, hemi * 7.0, uAurT * 0.09));
+}
+// emisión por km dentro de una hoja (k: cuál de las cortinas paralelas) a la altura hk
+vec3 aurEmit(float mlon, float hk, float hemi, float k){
+  float ph = hemi * 3.1 + k * 5.7;
+  // rayos: estructura fina a lo largo del óvalo (≈ 5–40 km), que se desliza despacio
+  float r1 = 0.5 + 0.5 * snoise(vec3(mlon * 210.0, ph, uAurT * 0.35));
+  float r2 = 0.5 + 0.5 * snoise(vec3(mlon * 640.0, ph + 2.0, uAurT * 0.8));
+  float rays = 0.25 + 1.5 * r1 * r1 * (0.55 + 0.45 * r2);
+  // borde inferior neto (≈ 100 km, ondulado) y techo de cada rayo variable: rayos más altos y más bajos
+  float base = 98.0 + 10.0 * snoise(vec3(mlon * 40.0, ph, 1.0)) + 4.0 * r2;
+  float top = base + 60.0 + 150.0 * r1 * (0.6 + 0.4 * snoise(vec3(mlon * 90.0, ph + 4.0, uAurT * 0.15)));
+  float x = (hk - base) / max(20.0, top - base);
+  float green = smoothstep(-0.04, 0.04, x) * (1.0 - smoothstep(0.0, 1.0, x)) * exp(-max(0.0, x) * 1.4);
+  float red = smoothstep(150.0, 230.0, hk) * exp(-max(0.0, hk - 230.0) / 120.0) * (0.4 + 0.6 * r1);
+  float pink = exp(-(hk - base + 2.0) * (hk - base + 2.0) / 30.0);
+  return vec3(0.10, 1.0, 0.36) * green * rays + vec3(0.75, 0.08, 0.32) * red * 0.4 + vec3(0.85, 0.22, 0.6) * pink * 0.35 * rays;
+}
+vec3 aurora(vec3 o, vec3 d, vec3 L, float tGround){
+  float r1 = 1.0 + 92.0 / uRkm, r2 = 1.0 + 380.0 / uRkm;
+  vec2 to = sph(o, d, r2);
+  if (to.x > to.y || to.y < 0.0) return vec3(0.0);
+  vec2 ti = sph(o, d, r1);
+  float a = max(to.x, 0.0), b = to.y;
+  if (ti.x < ti.y && ti.x > a) b = ti.x;          // hasta la capa de abajo (del lado de la cámara)
+  b = min(b, tGround);
+  if (b <= a) return vec3(0.0);
+  // rechazo barato: el tramo tiene que pasar cerca del óvalo (latitud geomagnética 55–80°)
+  float m0 = abs(dot(normalize(o + d * a), uMagPole)), m1 = abs(dot(normalize(o + d * b), uMagPole)), mm = abs(dot(normalize(o + d * (a + b) * 0.5), uMagPole));
+  if (max(max(m0, m1), mm) < 0.8) return vec3(0.0);
+  vec3 e1 = normalize(cross(uMagPole, vec3(0.31, 0.12, 0.94))), e2 = cross(uMagPole, e1);
+  vec3 acc = vec3(0.0);
+  const int NA = 26;
+  float dt = (b - a) / float(NA), jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  float W = 9.0 / uRkm;                            // espesor de una hoja (radios del cuerpo)
+  vec3 fPrev = vec3(0.0); float hPrev = 0.0, lonPrev = 0.0; bool have = false;
+  for (int i = 0; i <= NA; i++) {
+    float t = a + dt * (float(i) + (i == 0 ? 0.0 : jit - 0.5));
+    t = clamp(t, a, b);
+    vec3 x = o + d * t;
+    float rx = length(x), hk = (rx - 1.0) * uRkm;
+    vec3 nx = x / rx;
+    float sm = dot(nx, uMagPole), hemi = sign(sm), mlat = asin(clamp(abs(sm), 0.0, 1.0));
+    float mlon = atan(dot(nx, e2), dot(nx, e1));
+    float night = smoothstep(0.12, -0.18, dot(nx, L));
+    float c0 = aurBase(mlon, hemi);
+    float dl = mlat - c0;
+    if (night <= 0.0 || abs(dl) > 0.09) { have = false; continue; }
+    // actividad: el óvalo no brilla parejo, se enciende en arcos de cientos a miles de km
+    float act = night * (0.2 + 0.8 * smoothstep(-0.3, 0.6, snoise(vec3(mlon * 2.4, hemi * 5.0, uAurT * 0.02)) + 0.4 * snoise(vec3(mlon * 7.0, hemi, 3.0))));
+    // tres cortinas paralelas (hacia el polo, más tenues), con pliegues propios de ≈ 20–200 km
+    float fo = 0.005 * snoise(vec3(mlon * 22.0, hemi * 2.0, uAurT * 0.2)) + 0.0022 * snoise(vec3(mlon * 75.0, hemi * 4.0, uAurT * 0.45));
+    vec3 f = vec3(dl - fo, dl - 0.02 - fo * 1.4 + 0.004 * snoise(vec3(mlon * 30.0, 9.0, uAurT * 0.3)), dl - 0.046 - fo * 0.8);
+    // resplandor difuso alrededor de las hojas (aurora difusa y la luz que esparcen)
+    float gl = exp(-dl * dl / 0.0009) * smoothstep(95.0, 115.0, hk) * exp(-max(0.0, hk - 120.0) / 60.0);
+    acc += vec3(0.1, 1.0, 0.4) * gl * act * dt * uRkm * 0.05;
+    if (have) {
+      for (int k = 0; k < 3; k++) {
+        float f0 = fPrev[k], f1 = f[k];
+        if (f0 * f1 > 0.0) continue;
+        float s = f0 / (f0 - f1);
+        float hc = mix(hPrev, hk, s), lc = abs(lonPrev - mlon) > 1.0 ? mlon : mix(lonPrev, mlon, s);
+        // camino dentro de la hoja: espesor / coseno entre el rayo y su normal (≈ la derivada de la latitud a lo largo
+        // del rayo por el radio), con tope de canto
+        float cs = abs(f1 - f0) / dt * rx;
+        float path = W / max(cs, 0.07) * uRkm;
+        acc += aurEmit(lc, hc, hemi, float(k)) * path * act * (k == 0 ? 1.0 : k == 1 ? 0.6 : 0.35);
+      }
+    }
+    fPrev = f; hPrev = hk; lonPrev = mlon; have = true;
+  }
+  return acc * uAurK;
+}
 #endif
 void main(){
   #include <logdepthbuf_fragment>
@@ -895,11 +1043,14 @@ void main(){
     float ch = (sqrt(max(0.0, r2 * r2 - b2)) - sqrt(max(0.0, r1 * r1 - b2))) * (ground ? 1.0 : 2.0) * uRkm;
     vec3 xt = o + d * (ground ? tp.x : tm);
     float night = smoothstep(0.05, -0.25, dot(normalize(xt), L));
-    col += vec3(0.32, 1.0, 0.45) * ch * 6e-5 * night * uAirglow;
+    col += vec3(0.32, 1.0, 0.45) * ch * 3.2e-5 * night * uAirglow;
   }
+  #ifdef AURORA
+  if (uAurK > 0.0) col += aurora(o, d, L, ground ? tp.x : 1e9);
+  #endif
   vec3 T = exp(-extinct2(od));
   float alpha = clamp(1.0 - dot(T, vec3(0.3333)), 0.0, 1.0);
-  gl_FragColor = vec4(col, alpha);   // mezcla: color propio + lo de atrás × (1 − a), la extinción del aire
+  gl_FragColor = vec4(col * PLANET_EXPO, alpha);   // mezcla: color propio + lo de atrás × (1 − a), la extinción del aire
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`;
@@ -915,6 +1066,7 @@ void main(){
 }`;
 const RING_FRAG = /* glsl */`
 #include <common>
+${EXPO_GLSL}
 #include <logdepthbuf_pars_fragment>
 uniform vec3 uSunObj, uCamObj, uSunCol, uColA, uColB; uniform float uSeed; uniform vec3 uShine;
 varying vec3 vPos;
@@ -958,12 +1110,16 @@ void main(){
   float I;
   if (lit) I = mu0 / (mu0 + mu) * (1.0 - exp(-tau * (1.0 / mu0 + 1.0 / mu)));
   else I = abs(mu - mu0) < 1e-3 ? tau / mu * exp(-tau / mu) : mu0 / (mu - mu0) * (exp(-tau / mu) - exp(-tau / mu0));
-  vec3 col = ringCol(r, dens) * (0.93 + 0.14 * rnz(r, 600.0, uSeed + 11.0, fw));
+  // albedo de los rizos: el B, opaco, no muestra la densidad (está saturado) pero sí cambios de brillo entre anillitos
+  // vecinos, de bordes netos; en varias escalas, cada una sólo cuando la pantalla la resuelve
+  float alb = 0.11 * rstep(r, 34.0, uSeed + 13.0, fw) + 0.09 * rstep(r, 125.0, uSeed + 17.0, fw)
+            + 0.08 * rstep(r, 460.0, uSeed + 11.0, fw) + 0.07 * rstep(r, 1700.0, uSeed + 19.0, fw) + 0.05 * rnz(r, 6000.0, uSeed + 23.0, fw);
+  vec3 col = ringCol(r, dens) * (1.0 + alb * (uRingStyle < 1.5 ? 1.0 : 0.6));
   float alpha = 1.0 - exp(-tau / mu);
   vec3 rad = col * uSunCol * sh * (I * pB * 1.35 + alpha * dust * hg * 0.05);
   // luz del planeta (su lado de día) sobre el anillo: lo que se ve en la cara nocturna cerca del planeta
   rad += col * uShine * alpha * 0.25 / max(1.0, r * r);
-  gl_FragColor = vec4(rad, alpha);   // mezcla premultiplicada: rad + lo de atrás × (1 − alpha)
+  gl_FragColor = vec4(rad * PLANET_EXPO, alpha);   // mezcla premultiplicada: rad + lo de atrás × (1 − alpha)
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`;
@@ -1013,12 +1169,18 @@ export interface PlanetVisual {
  * las que la pantalla resuelve, pero en una GPU integrada con la Tierra llenando la pantalla conviene bajarlo.
  */
 const DETAIL_U = { value: 6 };
+/** Tiempo (s, real) de las auroras: las cortinas ondulan aunque el reloj de la simulación esté acelerado o quieto. */
+const AUR_T = { value: 0 };
+/** Brillo de las auroras de la Tierra (emisión por km de camino en la capa); 0 en la calidad baja. */
+const AURORA_K = 0.0011, AUR_K = { value: AURORA_K };
 export function setPlanetDetail(level: 'baja' | 'media' | 'alta' | 'ultra' | number) {
   DETAIL_U.value = typeof level === 'number' ? Math.max(0, Math.min(6, level)) : { baja: 2, media: 4, alta: 6, ultra: 6 }[level];
+  AUR_K.value = DETAIL_U.value >= 4 ? AURORA_K : 0;   // las auroras (14 muestras con ruido por píxel), desde la calidad media
 }
 
+
 /** Intensidad del sol para la dispersión de la atmósfera (ajustada a ojo contra el brillo de la superficie). */
-const SCAT_GAIN = 1.5;
+const SCAT_GAIN = 1.9;
 
 /**
  * Parámetros visuales de la atmósfera de cada cuerpo (no los de la física del aerofrenado, en universe/atmosphere.ts):
@@ -1059,7 +1221,9 @@ function atmoParams(b: BodyDef, L: Look): AtmoP | null {
   // aire tenue y polvoriento (Marte, desiertos): polvo que dispersa el rojo y absorbe el azul; con el sol bajo el
   // polvo hacia el sol se ve azulado (las partículas desvían el azul hacia adelante), acá queda en el tono del polvo
   const H = Math.min(20, Math.max(6, (b.surface.atmosphere?.scaleHeight ?? 11e3) / 1e3));
-  const tauM = Math.min(0.7, 0.28 + 0.35 * k), e = tauM / H;
+  // profundidad óptica del polvo: tenue (Marte despejado ≈ 0,05 visto desde la órbita; la bruma de Ceniza ≈ 0,13): más
+  // espesa velaba todo el disco de naranja y borraba los cráteres
+  const tauM = Math.min(0.35, 0.04 + 0.3 * k * k), e = tauM / H;
   const bM: RGB = [e * Math.pow(tint[0], 1.4) * 0.95, e * Math.pow(tint[1], 1.4) * 0.95, e * Math.pow(tint[2], 1.4) * 0.95];
   return { bR: scaleR(0.03), bRe: scaleR(0.03), bM, bMe: [e, e, e], hR: H, hM: H, g: 0.68, top: H * 9, ms: 0.4 };
 }
@@ -1126,9 +1290,13 @@ let ultraOn = false;
 // diámetro aparente no sirve: se satura cuando el cuerpo llena la pantalla). Se carga si un texel pasa de 1,2 px y se
 // suelta por debajo de 0,7 (histéresis)
 const ULTRA_MAX = 2, ULTRA_IN = 1.2, ULTRA_OUT = 0.7;
+const ULTRA_W_DAY = 12288, ULTRA_W_AUX = 8192;   // ancho máximo en la GPU de los mapas máximos (color / el resto)
 /** Un cuerpo con sus mapas máximos: varias texturas (color y, donde hay, elevación, pendientes, agua, luces, nubes). */
-interface UltraSlot { tex: THREE.Texture[]; used: number; revert: () => void }
+interface UltraSlot { tex: THREE.Texture[]; used: number; revert: () => void; pending: number }
 const ultraSlots = new Map<string, UltraSlot>();
+/** Mapas máximos pedidos que todavía no llegaron (las capturas de desarrollo esperan a que sea 0). */
+export function ultraPending(): number { let n = 0; for (const s of ultraSlots.values()) n += s.pending; return n; }
+if (import.meta.env?.DEV) (globalThis as unknown as { __ultraPending?: () => number }).__ultraPending = ultraPending;
 const bitmapLoader = new THREE.ImageBitmapLoader().setOptions({ imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
 function releaseUltra(id: string) {
   const sl = ultraSlots.get(id);
@@ -1152,18 +1320,28 @@ function requestUltra(id: string, files: Record<string, string>, apply: (u: stri
     for (const [f, x] of ultraSlots) if (x.used < ot) { ot = x.used; old = f; }
     releaseUltra(old);
   }
-  const slot: UltraSlot = { tex: [], used: now, revert };
+  const slot: UltraSlot = { tex: [], used: now, revert, pending: Object.keys(files).length };
   ultraSlots.set(id, slot);
   for (const [u, file] of Object.entries(files)) {
-    bitmapLoader.load(`${import.meta.env?.BASE_URL ?? '/'}textures/${file}`, bmp => {
-      if (ultraSlots.get(id) !== slot) { bmp.close(); return; }   // ya no hace falta
+    bitmapLoader.load(`${import.meta.env?.BASE_URL ?? '/'}textures/${file}`, async bmp0 => {
+      if (ultraSlots.get(id) !== slot) { slot.pending--; bmp0.close(); return; }   // ya no hace falta
+      // memoria de video: un mapa de 16384 × 8192 con sus mipmaps ocupa ≈ 0,7 GB; la Tierra pedía cuatro (≈ 2,7 GB) y en
+      // una GPU integrada (memoria compartida) se perdía el contexto. El color hasta 12288 px y el resto hasta 8192
+      const cap = u === 'uDay' ? ULTRA_W_DAY : ULTRA_W_AUX;
+      let bmp = bmp0;
+      if (bmp0.width > cap) {
+        try { bmp = await createImageBitmap(bmp0, { resizeWidth: cap, resizeHeight: Math.round(cap * bmp0.height / bmp0.width), resizeQuality: 'high' }); bmp0.close(); }
+        catch { bmp = bmp0; }
+      }
+      slot.pending--;
+      if (ultraSlots.get(id) !== slot) { bmp.close(); return; }
       const t = new THREE.Texture(bmp);
       t.flipY = false; t.colorSpace = u === 'uDay' ? THREE.SRGBColorSpace : THREE.NoColorSpace;
       t.wrapS = THREE.RepeatWrapping; t.anisotropy = 16;
       t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.needsUpdate = true;
       slot.tex.push(t);
       apply(u, t);
-    });
+    }, undefined, () => { slot.pending--; });
   }
 }
 
@@ -1193,7 +1371,7 @@ export function buildPlanet(b: BodyDef): PlanetVisual {
     uScat: { value: AP ? 1 : 0 }, uBR: { value: v3(AP?.bR ?? [0, 0, 0]) }, uBRe: { value: v3(AP?.bRe ?? [0, 0, 0]) }, uBM: { value: v3(AP?.bM ?? [0, 0, 0]) }, uBMe: { value: v3(AP?.bMe ?? [0, 0, 0]) },
     uHR: { value: AP?.hR ?? 8 }, uHM: { value: AP?.hM ?? 1.2 }, uMieG: { value: AP?.g ?? 0.76 },
     uSkyCol: { value: v3(AP ? [0, 1, 2].map(i => 0.16 * (1 - Math.exp(-(AP.bR[i] * AP.hR + AP.bM[i] * AP.hM)))) as RGB : [0, 0, 0]) },
-    uCamObj: { value: new THREE.Vector3(0, 0, 5) }, uDetail: DETAIL_U,
+    uCamObj: { value: new THREE.Vector3(0, 0, 5) }, uDetail: DETAIL_U, uExpo: { value: earth ? 0.74 : L.kind === 2 ? 0.82 : L.kind === 1 ? 0.9 : 1 },
     uSlope: { value: topo ? slopeTexture(topo.file, b.radius / 1e3, topo.span, topo.w, topo.h) : BLANK }, uSlopeOn: { value: topo ? 1 : 0 },
     uRingIn: { value: L.rings?.inner ?? 0 }, uRingOut: { value: L.rings?.outer ?? 0 }, uRingK: { value: L.rings?.k ?? 0 }, uRingStyle: { value: L.rings?.style ?? 0 },
   };
@@ -1203,6 +1381,7 @@ export function buildPlanet(b: BodyDef): PlanetVisual {
   if (earth) defines.EARTH = 1;
   if (L.rings) defines.RINGS = 1;
   const mat = new THREE.ShaderMaterial({ uniforms, defines, vertexShader: VERT, fragmentShader: FRAG });
+  mat.name = `planeta ${b.id}`;   // en los registros de errores del sombreador
   const mesh = new THREE.Mesh(sphereLod(1, 4000, 160), mat);
   const lods: [THREE.Mesh, number, number][] = [[mesh, 1, 160]];   // malla, radio, subdivisión máxima
   // la cámara en el marco del cuerpo (paralaje de las nubes de la Tierra)
@@ -1215,12 +1394,16 @@ export function buildPlanet(b: BodyDef): PlanetVisual {
     const top = uniforms.uTop.value;
     const su = { uCamObj: uniforms.uCamObj, uSunObj: uniforms.uSunObj, uSunI: { value: new THREE.Color(1, 1, 1) }, uRkm: uniforms.uRkm, uTop: uniforms.uTop,
       uBR: uniforms.uBR, uBRe: uniforms.uBRe, uBM: uniforms.uBM, uBMe: uniforms.uBMe, uHR: uniforms.uHR, uHM: uniforms.uHM, uMieG: uniforms.uMieG,
-      uSteps: { value: earth ? 16 : 12 }, uMS: { value: AP.ms }, uAirglow: { value: earth ? 1 : 0 } };
+      uSteps: { value: earth ? 16 : 12 }, uMS: { value: AP.ms }, uAirglow: { value: earth ? 1 : 0 }, uExpo: uniforms.uExpo,
+      // auroras (Tierra): el polo geomagnético norte (80,7° N, 72,7° O, IGRF 2020) en el marco del cuerpo
+      uMagPole: { value: new THREE.Vector3(Math.cos(1.4085) * Math.cos(-1.2689), Math.sin(1.4085), -Math.cos(1.4085) * Math.sin(-1.2689)) },
+      uAurT: AUR_T, uAurK: earth ? AUR_K : { value: 0 } };
     scatU = su;
     if (L.rings) Object.assign(su, { uSeed: uniforms.uSeed, uRingIn: uniforms.uRingIn, uRingOut: uniforms.uRingOut, uRingK: uniforms.uRingK, uRingStyle: uniforms.uRingStyle });
     const am = new THREE.ShaderMaterial({ uniforms: su, vertexShader: VERT, fragmentShader: ATMO_SCAT_FRAG, transparent: true, depthWrite: false, side: THREE.DoubleSide,
-      defines: L.rings ? { RINGS: 1 } : {},
+      defines: L.rings ? { RINGS: 1 } : earth ? { AURORA: 1 } : {},
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor });
+    am.name = `atmósfera ${b.id}`;
     const atmo = new THREE.Mesh(sphereLod(top, 4000, 112), am); lods.push([atmo, top, 112]);
     atmoMesh = atmo;
     // en el marco del planeta (la capa puede estar escalada: ver setLod)
@@ -1234,12 +1417,13 @@ export function buildPlanet(b: BodyDef): PlanetVisual {
       uSunObj: uniforms.uSunObj, uCamObj: { value: new THREE.Vector3(0, 5, 0) }, uSunCol: uniforms.uSunCol, uSeed: uniforms.uSeed,
       uColA: { value: new THREE.Vector3(...R.a) }, uColB: { value: new THREE.Vector3(...R.b) },
       uRingIn: uniforms.uRingIn, uRingOut: uniforms.uRingOut, uRingK: uniforms.uRingK, uRingStyle: uniforms.uRingStyle,
-      uShine: { value: new THREE.Color(0, 0, 0) },
+      uShine: { value: new THREE.Color(0, 0, 0) }, uExpo: uniforms.uExpo,
     };
     const g = new THREE.RingGeometry(R.inner, R.outer, 256, 4);
     g.rotateX(-Math.PI / 2);   // en el plano ecuatorial (y = 0 del cuerpo)
     const rm = new THREE.Mesh(g, new THREE.ShaderMaterial({ uniforms: ringU, vertexShader: RING_VERT, fragmentShader: RING_FRAG, transparent: true, depthWrite: false, side: THREE.DoubleSide,
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor }));
+    (rm.material as THREE.ShaderMaterial).name = `anillos ${b.id}`;
     rm.renderOrder = 2;
     const cam = ringU.uCamObj.value as THREE.Vector3;
     rm.onBeforeRender = (_r, _s, camera) => { cam.copy(camera.position); rm.worldToLocal(cam); };
@@ -1302,6 +1486,7 @@ export function buildPlanet(b: BodyDef): PlanetVisual {
       uniforms.uTime.value = (L.kind === 2 || L.clouds > 0) && rotP ? ((t / rotP) % 1000) * 0.02 : 0;
       if (fillDir && fillCol) { uniforms.uFillDir.value.copy(fillDir); uniforms.uFillCol.value.copy(fillCol); }
       if (scatU) scatU.uSunI.value.copy(sunCol).multiplyScalar(SCAT_GAIN);
+      if (earth) AUR_T.value = (performance.now() / 1000) % 3600;
       if (ringU) {
         // luz del planeta sobre los anillos: su color y albedo, como si se viera medio disco iluminado
         const sc = shineColor(b), sh = ringU.uShine.value as THREE.Color;

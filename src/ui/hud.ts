@@ -9,19 +9,22 @@ import { INSTRUMENTS } from '../sensors/instruments.ts';
 import { stationDef } from '../universe/stations.ts';
 import { aiTripLines } from '../sim/aipilot.ts';
 
+/** Tipografía de instrumento (la misma de las pantallas de la cabina y las consolas). */
+const HUDF = 'Bahnschrift, "DIN Alternate", "Segoe UI", system-ui, sans-serif';
+
 export function drawHud(ctx: CanvasRenderingContext2D, sim: Simulation, sc: CockpitScene, w: number, h: number) {
   ctx.clearRect(0, 0, w, h);
   const s = sim.ship;
-  ctx.font = '12px ui-monospace, Consolas, monospace';
+  ctx.font = `13px ${HUDF}`;
   ctx.lineWidth = 1.5;
   if (s.systemId === 'transito') {
     const tr = sim.warp.transit;
     ctx.fillStyle = 'rgba(182,155,255,.9)';
     ctx.textAlign = 'center';
-    ctx.font = '600 16px Segoe UI, sans-serif';
+    ctx.font = `600 17px ${HUDF}`;
     ctx.fillText('EN TRÁNSITO — sensores convencionales ciegos', w / 2, h * 0.42);
     if (tr) {
-      ctx.font = '13px ui-monospace, monospace';
+      ctx.font = `14px ${HUDF}`;
       ctx.fillText(`${sim.u.sys(tr.plan.destSystem).def.name} · ${tr.plan.vEffC.toFixed(0)} c${tr.aborted ? ' · ABORTANDO' : ''}`, w / 2, h * 0.42 + 24);
     }
     ctx.textAlign = 'left';
@@ -95,11 +98,21 @@ export function drawHud(ctx: CanvasRenderingContext2D, sim: Simulation, sc: Cock
   lines.push(`ROT ${(len(s.w) * 57.2958).toFixed(2)} °/s · ruedas ${(s.tel.wheelSat * 100).toFixed(0)} % · acel. ${(s.tel.accel).toFixed(3)} m/s²`);
   lines.push(`POS ±${fmtKm(sim.kb.ship.sigR)} (estimada) · τ ${sim.u.tau(s.systemId, s.r, sim.t).toExponential(1)} s⁻²`);
   lines.push(...aiTripLines(sim));
-  const wPanel = Math.max(300, ...lines.map(l => ctx.measureText(l).width + 16));
-  ctx.fillStyle = 'rgba(4,8,12,.6)'; ctx.fillRect(22, 22, wPanel, 108 + Math.max(0, lines.length + (s.docked ? 1 : 0) - 5) * 17);
-  ctx.fillStyle = '#c9d6e6';
-  lines.forEach((l, i) => ctx.fillText(l, 30, 40 + i * 17));
-  if (s.docked) { ctx.fillStyle = '#59d8ff'; ctx.fillText(`ACOPLADA — umbilical de ${stationDef(s.docked)?.short ?? 'la estación'} conectado`, 30, 40 + lines.length * 17); }
+  // panel de telemetría: vidrio oscuro con encabezado y acento cian (mismo lenguaje que las consolas)
+  ctx.font = `13px ${HUDF}`;
+  const nL = lines.length + (s.docked ? 1 : 0);
+  const wPanel = Math.max(300, ...lines.map(l => ctx.measureText(l).width + 28));
+  const hPanel = 34 + nL * 17 + 8;
+  ctx.fillStyle = 'rgba(4,9,14,.72)'; ctx.beginPath(); ctx.roundRect(22, 22, wPanel, hPanel, 3); ctx.fill();
+  ctx.strokeStyle = 'rgba(89,216,255,.22)'; ctx.lineWidth = 1; ctx.stroke();
+  ctx.fillStyle = 'rgba(89,216,255,.85)'; ctx.fillRect(22, 28, 3, hPanel - 12);
+  ctx.fillStyle = 'rgba(89,216,255,.08)'; ctx.fillRect(25, 23, wPanel - 4, 20);
+  ctx.font = `700 11px ${HUDF}`; ctx.fillStyle = '#59d8ff';
+  ctx.letterSpacing = '2px'; ctx.fillText('TELEMETRÍA · MODO TÉCNICO', 34, 37); ctx.letterSpacing = '0px';
+  ctx.font = `13px ${HUDF}`;
+  ctx.fillStyle = '#d4e0ec';
+  lines.forEach((l, i) => ctx.fillText(l, 34, 58 + i * 17));
+  if (s.docked) { ctx.fillStyle = '#59d8ff'; ctx.fillText(`ACOPLADA — umbilical de ${stationDef(s.docked)?.short ?? 'la estación'} conectado`, 34, 58 + lines.length * 17); }
 }
 
 function marker(ctx: CanvasRenderingContext2D, sc: CockpitScene, dir: ReturnType<typeof v3>, w: number, h: number, kind: string, col: string) {

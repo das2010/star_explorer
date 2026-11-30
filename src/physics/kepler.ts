@@ -119,6 +119,46 @@ function stumpS(z: number) {
   return 1 / 6 - z / 120 + (z * z) / 5040;
 }
 
+/**
+ * Anomalía universal x de la ecuación de Kepler universal F(x) = 0 tras dt segundos. F crece monótonamente con x
+ * (dF/dx = r > 0) y F(0) = −√μ·dt: la raíz tiene el signo de dt y se puede encerrar. Newton con salvaguarda de
+ * bisección: el Newton puro divergía en hipérbolas de más de un día (sobrevuelos, escapes) y devolvía NaN o 10¹⁰⁰ m.
+ */
+function universalAnomaly(r0: number, vr0: number, alpha: number, mu: number, dt: number): number {
+  const sqmu = Math.sqrt(mu), k0 = (r0 * vr0) / sqmu, k1 = 1 - alpha * r0;
+  const F = (x: number) => {
+    const z = alpha * x * x, f = k0 * x * x * stumpC(z) + k1 * x * x * x * stumpS(z) + r0 * x - sqmu * dt;
+    // el desborde (cosh de más de 710) sólo ocurre muy pasada la raíz: del lado de x, F es positiva si x > 0
+    return Number.isFinite(f) ? f : (x > 0 ? Infinity : -Infinity);
+  };
+  const dF = (x: number) => { const z = alpha * x * x; return k0 * x * (1 - z * stumpS(z)) + k1 * x * x * stumpC(z) + r0; };
+  const sg = Math.sign(dt);
+  // primera estimación (Vallado): elíptica, hiperbólica o, cerca de la parábola, la de tiempo corto
+  let x = sqmu * dt / r0;
+  if (alpha * r0 > 1e-9) x = sqmu * dt * alpha;
+  else if (alpha * r0 < -1e-9) {
+    const a = 1 / alpha;
+    const xh = sg * Math.sqrt(-a) * Math.log((-2 * mu * alpha * dt) / (r0 * vr0 + sg * Math.sqrt(-mu * a) * (1 - r0 * alpha)));
+    if (Number.isFinite(xh) && xh * sg > 0) x = xh;
+  }
+  // intervalo [lo, hi] que encierra la raíz
+  let lo = sg > 0 ? 0 : x, hi = sg > 0 ? x : 0;
+  if (sg > 0) { for (let k = 0; k < 400 && F(hi) < 0; k++) { lo = hi; hi *= 2; } }
+  else { for (let k = 0; k < 400 && F(lo) > 0; k++) { hi = lo; lo *= 2; } }
+  if (!(x > lo && x < hi)) x = 0.5 * (lo + hi);
+  for (let k = 0; k < 200; k++) {
+    const f = F(x);
+    if (f === 0) return x;
+    if (f < 0) lo = x; else hi = x;
+    let xn = x - f / dF(x);
+    if (!(xn > lo && xn < hi)) xn = 0.5 * (lo + hi);
+    const dx = xn - x;
+    x = xn;
+    if (Math.abs(dx) <= 1e-13 * Math.max(1, Math.abs(x)) || hi - lo <= 1e-13 * Math.max(1, Math.abs(x))) break;
+  }
+  return x;
+}
+
 /** Propaga un estado kepleriano dt segundos (cualquier cónica). */
 export function propagate(s: State, mu: number, dt: number): State {
   if (dt === 0) return { r: { ...s.r }, v: { ...s.v } };
@@ -126,17 +166,7 @@ export function propagate(s: State, mu: number, dt: number): State {
   const vr0 = dot(s.r, s.v) / r0;
   const alpha = 2 / r0 - (v0 * v0) / mu;
   const sqmu = Math.sqrt(mu);
-  let x = alpha > 1e-12 ? sqmu * dt * alpha : Math.sign(dt) * Math.sqrt(Math.abs(alpha) > 1e-12 ? -1 / alpha : r0) * 0.5;
-  if (!Number.isFinite(x)) x = sqmu * Math.abs(alpha) * dt;
-  for (let k = 0; k < 100; k++) {
-    const z = alpha * x * x;
-    const C = stumpC(z), S = stumpS(z);
-    const F = (r0 * vr0 / sqmu) * x * x * C + (1 - alpha * r0) * x * x * x * S + r0 * x - sqmu * dt;
-    const dF = (r0 * vr0 / sqmu) * x * (1 - alpha * x * x * S) + (1 - alpha * r0) * x * x * C + r0;
-    const dx = F / dF;
-    x -= dx;
-    if (Math.abs(dx) < 1e-9 * Math.max(1, Math.abs(x))) break;
-  }
+  const x = universalAnomaly(r0, vr0, alpha, mu, dt);
   const z = alpha * x * x;
   const C = stumpC(z), S = stumpS(z);
   const f = 1 - (x * x / r0) * C;

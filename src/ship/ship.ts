@@ -1,6 +1,6 @@
 // VERDAD de la nave: estado físico y sistemas interconectados (energía, calor, soporte vital, averías).
 import type { Vec3 } from '../core/vec3.ts';
-import { v3, add, scale, cross, len, dot, norm, sub } from '../core/vec3.ts';
+import { v3, add, sub, scale, len, dot, norm } from '../core/vec3.ts';
 import type { Quat } from '../core/quat.ts';
 import { qIdentity, qRotate, qRotateInv, qIntegrateBody } from '../core/quat.ts';
 import { SHIP, MAIN_VE, RCS_VE } from './config.ts';
@@ -241,7 +241,15 @@ const health = (s: ShipState, id: string) => (ok(s, id) ? s.components[id].healt
 /** Fuerzas y torques que efectivamente producen los actuadores para unos controles dados. */
 export interface Actuation { forceBody: Vec3; torqueRcs: Vec3; torqueWheel: Vec3; mdotMain: number; mdotRcs: number; thrustMain: number }
 
-export function actuate(s: ShipState, c: Controls): Actuation {
+/** Torque con el que el RCS desatura las ruedas (N·m): 150 en la Golondrina, a escala del momento máximo en la Albatros. */
+export const desatTorque = () => 0.006 * SHIP.wheels.hMax;
+
+/**
+ * Las ruedas (4 en pirámide, redundantes) se modelan con envolvente esférica: |h| ≤ hMax y |τ| ≤ torque, en la dirección
+ * pedida. Antes eran tres ruedas independientes con tope por eje (un cubo: hasta √3 veces más momento en diagonal).
+ * `desat = false`: sin la desaturación automática (sobre rieles se dosifica aparte, `desatOnRails`).
+ */
+export function actuate(s: ShipState, c: Controls, desat = true): Actuation {
   const R = SHIP.rcs;
   const rcsOk = ok(s, 'rcs') && s.n2h4 > 0;
   const rcsH = health(s, 'rcs');
@@ -254,21 +262,23 @@ export function actuate(s: ShipState, c: Controls): Actuation {
   const wOk = ok(s, 'wheels');
   const tauMaxRcs = v3(2 * R.thrust * R.armRoll, 2 * R.thrust * R.armPitchYaw, 2 * R.thrust * R.armPitchYaw);
   const want = v3(clamp(c.rot.x, -1, 1), clamp(c.rot.y, -1, 1), clamp(c.rot.z, -1, 1));
-  const tw = v3(), tr = v3();
+  const demand = v3(want.x * (tauMaxRcs.x + W.torque), want.y * (tauMaxRcs.y + W.torque), want.z * (tauMaxRcs.z + W.torque));
+  let tw = wOk ? v3(clamp(demand.x, -W.torque, W.torque), clamp(demand.y, -W.torque, W.torque), clamp(demand.z, -W.torque, W.torque)) : v3();
+  const twl = len(tw);
+  if (twl > W.torque) tw = scale(tw, W.torque / twl);
+  // saturación: con |h| en el tope, la componente del torque que lo haría crecer (ḣ = −τ) no se puede dar
+  const hl = len(s.hw), u = hl > 0 ? scale(s.hw, 1 / hl) : v3();
+  if (wOk && hl >= W.hMax * (1 - 1e-9)) { const k = dot(tw, u); if (k < 0) tw = add(tw, scale(u, -k)); }
+  const tr = v3();
   for (const ax of ['x', 'y', 'z'] as const) {
-    const demand = want[ax] * (tauMaxRcs[ax] + W.torque);
-    let wheel = wOk ? clamp(demand, -W.torque, W.torque) : 0;
-    // saturación: la rueda no puede absorber más momento
-    if (wOk && ((s.hw[ax] >= W.hMax && wheel < 0) || (s.hw[ax] <= -W.hMax && wheel > 0))) wheel = 0;
-    let rest = demand - wheel;
+    let rest = demand[ax] - tw[ax];
     if (Math.abs(rest) < 5) rest = 0;
-    tw[ax] = wheel;
     tr[ax] = rcsOk ? clamp(rest, -tauMaxRcs[ax], tauMaxRcs[ax]) * rcsH : 0;
-    // desaturación automática: la rueda devuelve momento mientras el RCS compensa (torque neto nulo)
-    if (wOk && rcsOk && Math.abs(s.hw[ax]) > 0.8 * W.hMax) {
-      const d = Math.sign(s.hw[ax]) * Math.min(150, W.torque - Math.abs(tw[ax]));
-      if (Math.abs(tw[ax] + d) <= W.torque) { tw[ax] += d; tr[ax] -= d; }
-    }
+  }
+  // desaturación automática: la rueda devuelve momento mientras el RCS compensa (torque neto nulo sobre el casco)
+  if (desat && wOk && rcsOk && hl > 0.8 * W.hMax) {
+    const d = Math.min(desatTorque(), W.torque - len(tw));
+    if (d > 0) { tw = add(tw, scale(u, d)); tr.x -= u.x * d; tr.y -= u.y * d; tr.z -= u.z * d; }
   }
   // consumo de hidracina: cada N de empuje cuesta 1/ve kg/s (torque/brazo = empuje de un par)
   const rcsThrust = Math.abs(fx) + Math.abs(fy) + Math.abs(fz)
@@ -284,26 +294,118 @@ export function actuate(s: ShipState, c: Controls): Actuation {
   };
 }
 
-/** Avanza la actitud dt segundos (Euler con ruedas). Paso explícito con subdivisión. */
-export function stepAttitude(s: ShipState, act: Actuation, dt: number) {
-  const I = inertia(s);
-  let w = s.w, hw = s.hw;
-  const n = Math.max(1, Math.ceil(dt / 0.05));
-  const h = dt / n;
-  let q = s.q;
-  for (let k = 0; k < n; k++) {
-    const Iw = v3(I.x * w.x, I.y * w.y, I.z * w.z);
-    const H = add(Iw, hw);
-    const gyro = cross(w, H);
-    const tau = add(act.torqueRcs, act.torqueWheel);
-    const wdot = v3((tau.x - gyro.x) / I.x, (tau.y - gyro.y) / I.y, (tau.z - gyro.z) / I.z);
-    w = add(w, scale(wdot, h));
-    hw = sub(hw, scale(act.torqueWheel, h));
-    q = qIntegrateBody(q, w, h);
+/** Cuerpo que ejerce marea sobre la nave: su μ y la posición de la nave respecto de él (marco inercial) al principio y
+ *  al final del paso (en el medio se interpola). */
+export interface TidalSource { mu: number; r0: Vec3; r1: Vec3 }
+
+/**
+ * Torque de gradiente gravitatorio en el marco nave: τ = Σ 3μ/|r|⁵ · (r_b × I·r_b), con r_b la posición de la nave
+ * respecto de cada cuerpo, en ejes nave (Hughes, *Spacecraft Attitude Dynamics*; Orbiter lo modela igual). Lleva el eje
+ * de menor inercia hacia la vertical local. En órbita baja de la Tierra, fuera del equilibrio, es ≈ 1,5·n²·ΔI: ≈ 6 N·m
+ * en la Golondrina, ≈ 150 N·m en la Albatros cargada; sin él las ruedas no se cargaban nunca y las estaciones radiales
+ * no tenían por qué estar así. `f` es la fracción del paso (0…1).
+ */
+export function gravityGradientTorque(q: Quat, I: Vec3, src: readonly TidalSource[] | undefined, f = 0): Vec3 {
+  let tx = 0, ty = 0, tz = 0;
+  if (!src) return v3();
+  for (const c of src) {
+    // dirección interpolada sobre la cuerda y distancia interpolada aparte (con la cuerda sola, en 300 s de órbita baja
+    // la distancia a mitad del paso salía un 1,4 % corta y el torque un 4 % largo)
+    const l0 = len(c.r0), l1 = len(c.r1);
+    let p = v3(c.r0.x + (c.r1.x - c.r0.x) * f, c.r0.y + (c.r1.y - c.r0.y) * f, c.r0.z + (c.r1.z - c.r0.z) * f);
+    const lp = len(p);
+    if (lp > 0) p = scale(p, (l0 + (l1 - l0) * f) / lp);
+    const r = qRotateInv(q, p);
+    const r2 = r.x * r.x + r.y * r.y + r.z * r.z, k = (3 * c.mu) / (r2 * r2 * Math.sqrt(r2));
+    const ix = I.x * r.x, iy = I.y * r.y, iz = I.z * r.z;
+    tx += k * (r.y * iz - r.z * iy); ty += k * (r.z * ix - r.x * iz); tz += k * (r.x * iy - r.y * ix);
   }
-  const W = SHIP.wheels;
-  s.hw = v3(clamp(hw.x, -W.hMax, W.hMax), clamp(hw.y, -W.hMax, W.hMax), clamp(hw.z, -W.hMax, W.hMax));
-  s.w = w; s.q = q;
+  return v3(tx, ty, tz);
+}
+
+export interface AttitudeOpts {
+  /** Cuerpos cuyo gradiente gravitatorio se aplica (torque externo, como el del RCS). */
+  tidal?: readonly TidalSource[];
+  /** Giro libre (sin actuadores, a gran aceleración temporal): subpasos según la escala de tiempo más corta del
+   *  movimiento (la rotación o la libración por marea), de 0,05 a 10 s, en vez de 0,05 s fijos. */
+  free?: boolean;
+}
+
+/**
+ * Avanza la actitud dt segundos: ecuaciones de Euler con ruedas, I·ω̇ = τ_RCS + τ_marea + τ_ruedas − ω × (I·ω + h_ruedas).
+ * Se integra el momento angular total (casco + ruedas) en el marco inercial, que sólo cambia por los torques externos (el
+ * RCS y el gradiente gravitatorio; el de las ruedas es interno: pasa momento del rotor al casco), con un paso partido
+ * (medio impulso, giro con la ω del punto medio, medio impulso). Así una nave que tumba libre conserva |L| exactamente y su
+ * energía de rotación no deriva; el Euler explícito de antes le inventaba un 12 % de energía y un 6 % de momento angular
+ * en 4 h de tumbo. La rueda no pasa de su momento máximo (|h| ≤ hMax): el torque que no puede dar no llega al casco.
+ */
+export function stepAttitude(s: ShipState, act: Actuation, dt: number, opts: AttitudeOpts = {}) {
+  const I = inertia(s);
+  const hMax = SHIP.wheels.hMax;
+  const tidal = opts.tidal && opts.tidal.length ? opts.tidal : undefined;
+  let hs = 0.05;
+  if (opts.free) {
+    let tid = 0;
+    for (const c of tidal ?? []) { const r = len(c.r0); tid += c.mu / (r * r * r); }
+    const rate = len(s.w) + Math.sqrt(3 * tid);
+    hs = clamp(0.05 / Math.max(rate, 1e-12), 0.05, 10);
+  }
+  const n = Math.min(20_000, Math.max(1, Math.ceil(dt / hs)));
+  const h = dt / n;
+  let q = s.q, hw = s.hw;
+  let L = qRotate(q, add(v3(I.x * s.w.x, I.y * s.w.y, I.z * s.w.z), hw));
+  const omega = (qq: Quat, hh: Vec3): Vec3 => {
+    const Lb = qRotateInv(qq, L);
+    return v3((Lb.x - hh.x) / I.x, (Lb.y - hh.y) / I.y, (Lb.z - hh.z) / I.z);
+  };
+  // medio paso de actuadores: torques externos (RCS, marea) al total; el de las ruedas mueve h_ruedas (con su tope)
+  const kick = (qq: Quat, hk: number, f: number) => {
+    const ext = tidal ? add(act.torqueRcs, gravityGradientTorque(qq, I, tidal, f)) : act.torqueRcs;
+    L = add(L, scale(qRotate(qq, ext), hk));
+    const hn = v3(hw.x - act.torqueWheel.x * hk, hw.y - act.torqueWheel.y * hk, hw.z - act.torqueWheel.z * hk);
+    const m = Math.max(hMax, len(hw)), l = len(hn);
+    hw = l > m ? scale(hn, m / l) : hn;
+  };
+  for (let k = 0; k < n; k++) {
+    kick(q, h / 2, k / n);
+    const qm = qIntegrateBody(q, omega(q, hw), h / 2);
+    q = qIntegrateBody(q, omega(qm, hw), h);
+    kick(q, h / 2, (k + 1) / n);
+  }
+  s.hw = hw; s.q = q; s.w = omega(q, hw);
+}
+
+/**
+ * Desaturación sobre rieles (aceleración temporal > ×100): el RCS devuelve el momento de las ruedas que pasa del 80 % del
+ * máximo, a lo sumo `desatTorque()`·dt y sin pasarse (con pasos de 300 s, el torque constante del actuador lo llevaba al
+ * otro lado del tope). Antes, a gran aceleración temporal se cobraba la hidracina de la desaturación pero las ruedas no se
+ * descargaban: ≈ 500 kg por día, el tanque entero de la Golondrina en poco más de un día. Torque neto nulo sobre el casco.
+ * Devuelve el torque medio del RCS (marco nave) y su consumo.
+ */
+export function desatOnRails(s: ShipState, dt: number): { torqueRcs: Vec3; torqueWheel: Vec3; mdotRcs: number } {
+  const W = SHIP.wheels, R = SHIP.rcs, hl = len(s.hw), lim = 0.8 * W.hMax;
+  if (!(dt > 0) || hl <= lim || !ok(s, 'wheels') || !ok(s, 'rcs') || s.n2h4 <= 0) return { torqueRcs: v3(), torqueWheel: v3(), mdotRcs: 0 };
+  const d = Math.min(hl - lim, desatTorque() * dt), u = scale(s.hw, 1 / hl);
+  s.hw = scale(s.hw, (hl - d) / hl);
+  const tr = scale(u, -d / dt);
+  const thrust = Math.abs(tr.x) / R.armRoll + Math.abs(tr.y) / R.armPitchYaw + Math.abs(tr.z) / R.armPitchYaw;
+  return { torqueRcs: tr, torqueWheel: scale(tr, -1), mdotRcs: thrust / RCS_VE };
+}
+
+/**
+ * Actitud sostenida sobre rieles (aceleración temporal > ×100 con un asistente de apuntado: aproximación declarada): la
+ * orientación la fija el asistente y las ruedas absorben el torque externo medio del paso (el gradiente gravitatorio,
+ * marco nave) para sostenerla; lo que pase del 80 % lo desatura el RCS. Si las ruedas se saturan, se recortan en el tope.
+ */
+export function holdOnRails(s: ShipState, tauExtBody: Vec3, dt: number): { torqueRcs: Vec3; torqueWheel: Vec3; mdotRcs: number } {
+  if (!ok(s, 'wheels')) return { torqueRcs: v3(), torqueWheel: v3(), mdotRcs: 0 };
+  const hMax = SHIP.wheels.hMax;
+  let hw = add(s.hw, scale(tauExtBody, dt));
+  const l = len(hw);
+  if (l > hMax) hw = scale(hw, hMax / l);
+  s.hw = hw;
+  const ds = desatOnRails(s, dt);
+  return { torqueRcs: ds.torqueRcs, torqueWheel: sub(ds.torqueWheel, tauExtBody), mdotRcs: ds.mdotRcs };
 }
 
 /** Aceleración propia en el marco inercial producida por la actuación (sin gravedad). */
@@ -527,7 +629,7 @@ export function stepSystems(s: ShipState, env: Environment, inp: SystemsInput, d
     heatCabinIn: heatCabin + qCabSun, heatCabinOut: qCabOut * bypass,
     radArea: area, irradiance: env.irradiance, illuminated: env.illuminated,
     accel: len(inp.act.forceBody) / m,
-    wheelSat: Math.max(Math.abs(s.hw.x), Math.abs(s.hw.y), Math.abs(s.hw.z)) / SHIP.wheels.hMax,
+    wheelSat: len(s.hw) / SHIP.wheels.hMax,
     rcsUse: inp.act.mdotRcs, mainUse: inp.act.mdotMain, tankHeat, tankExposure, aeroQ: 0, dustFlux: flux,
     particleRate: env.particleBase + flux * 0.5 * (s.instruments.particles ? 1 : 0), bField: env.bField,
   };

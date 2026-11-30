@@ -11,10 +11,17 @@ import { drawTarget, drawTactical, drawStatus, drawStrip, drawMission, drawChron
 import type { TacticalView } from './instruments.ts';
 import { SHIP, WARP } from '../../ship/config.ts';
 import { STEPS } from '../../mission/mission.ts';
-import { len } from '../../core/vec3.ts';
+import { len, sub } from '../../core/vec3.ts';
+import { shineColor } from '../planets.ts';
+import { atmosphereOf } from '../../universe/atmosphere.ts';
 
 export const COCKPIT_LAYER = 1;
-const NIGHT_RED = new THREE.Color(0xff3020), FLOOD_DAY = new THREE.Color(0xdfe7f2), DOME_DAY = new THREE.Color(0xd8e4ff);
+const NIGHT_RED = new THREE.Color(0xff3020), FLOOD_DAY = new THREE.Color(0xdfe7f2), DOME_DAY = new THREE.Color(0xd8e4ff), PANEL_DAY = new THREE.Color(0xffd7b0);
+const ENV_NIGHT = new THREE.Color(1, 0.32, 0.26), ENV_DAY = new THREE.Color(1, 1, 1), MAP_DAY = new THREE.Color(0xffe2c4);
+/** Escalas de las luces interiores: pantallas (por unidad de luminancia media del contenido), parabrisas (por unidad de radiancia del cuerpo que lo llena) y luz de lectura del techo. */
+const MFD_K = 1.6, WIN_K = 1.5, MAP_K = 1.3;
+/** Marco de la nave (x proa, y babor, z arriba) → marco del mapa de entorno (Y arriba, Z estribor). */
+const ENV_BASIS = new THREE.Matrix4().set(1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1);
 import { CabinDust } from './glass.ts';
 import { releaseBlocker, TANK_RESIDUAL, tankSlotsOf, pairIdx } from '../../sim/tankRelease.ts';
 
@@ -49,11 +56,23 @@ export class Cockpit {
   /** Fracción de la luz del sol que el parasol quita en la línea ojo → sol (0 … 0,85). */
   visorSunBlock = 0;
   private filmT = 0;
+  private tmpQ = new THREE.Quaternion();
+  /** Cuerpo que llena los vidrios (se refleja en los metales): dirección en el marco del mundo, radio angular y radiancia. */
+  private winBody = { t: -1, dir: new THREE.Vector3(1, 0, 0), ang: 0.1, col: new THREE.Color(0, 0, 0) };
+  private tmpM = new THREE.Matrix4();
   private filmRay = new THREE.Raycaster();
   private occluders: THREE.Object3D[] | null = null;
   /** Polvo en suspensión en el aire de la cabina. */
   dust = new CabinDust();
   private alarmCount = 0;
+  /** Color medio y luminancia (lineal) de lo que muestra cada pantalla principal: tiñe su luz de área. Se mide de a una
+   *  pantalla por vez, reduciendo su lienzo a 8×4 píxeles (barato). */
+  private scrCol = [0, 1, 2].map(() => ({ c: new THREE.Color(0.66, 0.74, 0.8), lum: 0.06 }));
+  private sampleT = 0; private sampleI = 0;
+  private sampleCtx: CanvasRenderingContext2D | null = null;
+  private tmpC = new THREE.Color();
+  /** Dirección del cuerpo de los vidrios en el marco de la cabina. */
+  private winLocal = new THREE.Vector3(1, 0, 0);
   private lastMsg: { text: string; level: string; at: number } | null = null;
   private msgCount = 0;
   private hover: string | null = null;
@@ -361,13 +380,35 @@ export class Cockpit {
     // luz de cabina: neutra y fría de día; de noche, roja y tenue (no deslumbra y deja ver estrellas débiles)
     const nightK = this.night ? 0.3 : 1;
     for (const f of L.flood) {
-      f.intensity += ((powered ? (f === L.flood[2] ? 0.14 : 0.1) * nightK : 0.02) - f.intensity) * Math.min(1, dt * 3);
+      f.intensity += ((powered ? (f === L.flood[2] ? 0.95 : 0.2) * nightK : 0.02) - f.intensity) * Math.min(1, dt * 3);
       f.color.lerp(this.night ? NIGHT_RED : (f === L.flood[2] ? DOME_DAY : FLOOD_DAY), Math.min(1, dt * 4));
     }
     // luminarias del techo y franjas del piso: siguen a la luz de cabina; de noche, rojas y tenues
     { const fx = M.cabinFx, k = L.flood[2]?.intensity ?? 0;
-      fx.domeMat.emissiveIntensity = Math.min(1.2, k * 7); fx.domeMat.emissive.lerp(this.night ? NIGHT_RED : DOME_DAY, Math.min(1, dt * 4));
+      fx.domeMat.emissiveIntensity = Math.min(1.2, k * 1.5); fx.domeMat.emissive.lerp(this.night ? NIGHT_RED : DOME_DAY, Math.min(1, dt * 4));
       fx.floorGlow.opacity = powered ? (this.night ? 0.6 : 0.35) : 0.75; }   // fotoluminiscentes: se notan más a oscuras
+    // luz de tablero (proyector cálido sobre la fascia y las pantallas): sigue al brillo elegido; de noche, roja y tenue
+    L.panel.intensity += ((powered ? (this.night ? 0.08 : 0.34) * (0.55 + 0.45 * this.screenBright) : 0) - L.panel.intensity) * Math.min(1, dt * 3);
+    L.panel.color.lerp(this.night ? NIGHT_RED : PANEL_DAY, Math.min(1, dt * 4));
+    L.panel.visible = L.panel.intensity > 0.003;
+    // entorno reflejado por los metales: gira con la nave; su brillo sigue a la luz de la cabina y al sol que entra
+    {
+      const env = M.mats.env;
+      this.tmpQ.copy(this.rig.getWorldQuaternion(this.tmpQ)).invert();
+      env.rot.value.setFromMatrix4(this.tmpM.makeRotationFromQuaternion(this.tmpQ).premultiply(ENV_BASIS));
+      const sl = this.sunDirLocal;
+      const sunIn = sl ? Math.max(0, Math.min(1, (sl.z + 0.25) * 1.3)) * Math.max(0, Math.min(1, sl.x + 0.7)) * (1 - 0.6 * this.visorSunBlock) : 0;
+      const cab = Math.min(1, (L.flood[2]?.intensity ?? 0) / 0.95);
+      const want = 0.22 + 0.78 * cab + 0.5 * sunIn;
+      env.k.value += (want - env.k.value) * Math.min(1, dt * 3);
+      env.tint.value.lerp(this.night ? ENV_NIGHT : ENV_DAY, Math.min(1, dt * 4));
+      // planeta o luna en los vidrios: su disco iluminado se refleja en la visera, el tablero y el aluminio
+      if (now - this.winBody.t > 0.5) { this.winBody.t = now; this.findWindowBody(sim); }
+      this.winLocal.copy(this.winBody.dir).applyQuaternion(this.tmpQ);
+      env.winDir.value.copy(this.winBody.dir).applyMatrix3(env.rot.value).normalize();
+      env.winAng.value = this.winBody.ang;
+      env.winCol.value.lerp(this.winBody.col, Math.min(1, dt * 2));
+    }
     L.warn.intensity = this.masterActive && powered ? (blinkOn ? 0.4 : 0.05) : 0;
     L.warn.visible = L.warn.intensity > 0;   // apagada no se evalúa (cambia el número de luces sólo al empezar/terminar la alarma)
     const forming = sim.warp.phase === 'forming', transit = sim.warp.phase === 'transit';
@@ -377,15 +418,40 @@ export class Cockpit {
     if (forming) L.warp.color.setHex(0xa58aff); else if (transit) L.warp.color.setRGB(1.0, 0.62 + 0.25 * Math.min(1, this.warpFlash), 0.35 + 0.65 * Math.min(1, this.warpFlash));
     L.warp.visible = L.warp.intensity > 0;
     const scrArr = ['target', 'tactical', 'status'].map(id => M.screens.get(id)!);
-    L.screenGlow[0].intensity = 0.065 * (scrArr[0].power + scrArr[1].power + scrArr[2].power) * this.screenBright;   // un resplandor por las tres pantallas
+    // resplandor de las pantallas: del color medio de lo que muestran (medido de a una por vez, lienzo reducido a 8×4)
+    const fx = this.glassFx;
+    if (now - this.sampleT > 0.2) { this.sampleT = now; this.sampleScreen(scrArr, this.sampleI++ % 3); }
+    {
+      let r = 0, gg = 0, b = 0, lum = 0;
+      this.scrCol.forEach((c, i) => { const w = c.lum * scrArr[i].power; r += c.c.r * w; gg += c.c.g * w; b += c.c.b * w; lum += w; });
+      if (lum > 1e-5) { const m = Math.max(r, gg, b); L.screenGlow[0].color.setRGB(r / m, gg / m, b / m); }
+      const want = MFD_K * lum * this.screenBright;
+      L.screenGlow[0].intensity += (want - L.screenGlow[0].intensity) * Math.min(1, dt * 6);
+    }
+    {
+      // fracción del parabrisas que ocupa el disco iluminado (ángulo sólido del disco / del parabrisas ≈ 1,4 sr) y si
+      // está delante (eje del parabrisas visto desde los ojos ≈ proa, 2° abajo)
+      const wl = this.winLocal, wb = this.winBody;
+      const omega = 2 * Math.PI * (1 - Math.cos(Math.min(1.2, wb.ang)));
+      const front = THREE.MathUtils.smoothstep(wl.x * 0.9994 - wl.z * 0.035, 0.26, 0.8);
+      const frac = Math.min(1, omega / 1.4) * front;
+      const lum = 0.2126 * wb.col.r + 0.7152 * wb.col.g + 0.0722 * wb.col.b;
+      const want = fx ? WIN_K * lum * frac : 0;
+      L.window.visible = fx;
+      L.window.intensity += (want - L.window.intensity) * Math.min(1, dt * 2);
+      if (lum > 1e-4) L.window.color.copy(wb.col).multiplyScalar(1 / Math.max(wb.col.r, wb.col.g, wb.col.b));
+    }
+    // luz de lectura del techo: sigue a la luz de cabina (de noche, roja y tenue)
+    L.map.intensity += ((powered ? (this.night ? 0.18 : MAP_K) : 0) - L.map.intensity) * Math.min(1, dt * 3);
+    L.map.color.lerp(this.night ? NIGHT_RED : MAP_DAY, Math.min(1, dt * 4));
 
     // ── cristal: el polvo se enciende a contraluz; el reflejo de las pantallas sigue a su brillo ──
     const look = this.view.lookDir();
     const glare = (this.sunDirLocal ? Math.pow(Math.max(0, look.dot(this.sunDirLocal)), 5) * Math.max(0, this.sunDirLocal.x + 0.3) : 0) * (1 - this.visorSunBlock);
     M.glassFx.dust.opacity = this.glassFx ? 0.012 + 0.26 * glare : 0;
     // manchas: apenas visibles con la luz de la cabina, marcadas a contraluz
-    const cabinLight = 0.5 * scrArr[1].power + 0.5 * Math.min(1, (L.flood[0]?.intensity ?? 0) * 9);
-    M.glassFx.smudge.opacity = this.glassFx ? 0.025 + 0.04 * cabinLight + 0.32 * glare : 0;
+    const cabinLight = 0.5 * scrArr[1].power + 0.5 * Math.min(1, (L.flood[0]?.intensity ?? 0) * 5);
+    M.glassFx.smudge.opacity = this.glassFx ? 0.035 + 0.045 * cabinLight + 0.32 * glare : 0;
     // reflejos: espejos reales del tablero, o el reflejo difuso fijo si están apagados
     const mirrors = M.glassFx.mirrors;
     for (const m of mirrors) { m.visible = !external && this.reflections >= 2; (m.material as THREE.ShaderMaterial).uniforms.uStrength.value = 2.4; }
@@ -428,6 +494,56 @@ export class Cockpit {
     const camQ = this.rig.getWorldQuaternion(new THREE.Quaternion()).multiply(this.view.localQuat());
     this.hud.update(sim, eye, technical, this.view.fovDeg, this.started && !external, camQ);
     void SHIP; void len;
+  }
+
+  /** El planeta o la luna que más luz refleja hacia la nave (albedo × ángulo sólido × fase): su dirección, su radio
+   *  angular y la radiancia media de su disco (color de la superficie × luz de la estrella × fase). */
+  private findWindowBody(sim: Simulation) {
+    const s = sim.ship, wb = this.winBody;
+    wb.col.setRGB(0, 0, 0);
+    if (s.systemId === 'transito' || sim.illumination < 0.02) return;
+    const sys = sim.u.sys(s.systemId), t = sim.t;
+    const starPos = sys.posOf(sys.star.id, t), dStar = len(sub(starPos, s.r));
+    const lumFactor = Math.min(3, Math.max(0.15, ((sys.star.lum ?? 3.8e26) / (4 * Math.PI * dStar * dStar)) / 400));
+    let best = 0;
+    for (const b of sys.order) {
+      if (b.kind === 'star' || b.kind === 'station' || b.kind === 'probe') continue;
+      const p = sys.posOf(b.id, t), rel = sub(p, s.r), d = len(rel);
+      if (d <= b.radius) continue;
+      const toB = { x: rel.x / d, y: rel.y / d, z: rel.z / d }, sb = sub(starPos, p), ls = len(sb);
+      const phase = Math.max(0, (1 - (toB.x * sb.x + toB.y * sb.y + toB.z * sb.z) / ls) / 2);
+      const k = (b.surface.albedo ?? 0.3) * (b.radius / d) ** 2 * phase;
+      if (k <= best) continue;
+      best = k;
+      wb.dir.set(toB.x, toB.y, toB.z);
+      wb.ang = Math.asin(Math.min(1, b.radius / d));
+      const c = shineColor(b), L = (b.surface.albedo ?? 0.3) * phase * (1.2 + lumFactor) * Math.min(1, sim.illumination + 0.02) * 0.9;
+      // la paleta del suelo no es el color con que el disco ilumina: con aire y océanos manda el azul de Rayleigh y el blanco
+      // de las nubes (la Tierra vista de lejos es azul blanquecina, no beige); sin ella, el suelo se ve algo desaturado
+      const grey = 0.3 * c[0] + 0.55 * c[1] + 0.15 * c[2];
+      const atm = atmosphereOf(b);
+      if (atm && atm.h0 > 0 && (b.id === 'sol-d' || b.surface.composition.some(c => c.includes('H₂O')))) wb.col.setRGB(0.72, 0.84, 1).lerp(this.tmpC.setRGB(c[0], c[1], c[2]), 0.35);
+      else wb.col.setRGB(c[0], c[1], c[2]).lerp(this.tmpC.setRGB(grey, grey, grey), 0.3);
+      wb.col.multiplyScalar(L);
+    }
+    // un cuerpo diminuto no aporta (el lóbulo lo atenúa igual, pero así no se evalúa una dirección errática)
+    if (wb.ang < 0.004) wb.col.setRGB(0, 0, 0);
+  }
+
+  /** Mide el color medio de una pantalla principal (lienzo reducido a 8×4). */
+  private sampleScreen(scrs: Screen[], i: number) {
+    const scr = scrs[i];
+    if (!scr || scr.power < 0.05) return;
+    if (!this.sampleCtx) { const c = document.createElement('canvas'); c.width = 8; c.height = 4; this.sampleCtx = c.getContext('2d', { willReadFrequently: true }); }
+    const x = this.sampleCtx; if (!x) return;
+    x.drawImage(scr.canvas, 0, 0, 8, 4);
+    const d = x.getImageData(0, 0, 8, 4).data;
+    let r = 0, g = 0, b = 0;
+    for (let k = 0; k < d.length; k += 4) { this.tmpC.setRGB(d[k] / 255, d[k + 1] / 255, d[k + 2] / 255, THREE.SRGBColorSpace); r += this.tmpC.r; g += this.tmpC.g; b += this.tmpC.b; }
+    const n = d.length / 4; r /= n; g /= n; b /= n;
+    const m = Math.max(r, g, b, 1e-4), out = this.scrCol[i];
+    out.lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    out.c.setRGB(r / m, g / m, b / m);
   }
 
   /** Firma barata de lo que mostraría un panel táctil o un anunciador (null para las pantallas de datos, que cambian

@@ -14,7 +14,9 @@ const GOLONDRINA = {
   length: 31,                 // m
   main: { thrust: 60_000, isp: 900, gimbal: 0 },                     // NTR bimodal
   rcs: { thrust: 2250, isp: 220, armPitchYaw: 12, armRoll: 2.6, perAxis: 2, perAxisFwd: 4 },
-  wheels: { torque: 800, hMax: 25_000, powerBase: 120, powerPerNm: 1.5 },   // 4 giróscopos de control de momento (CMG)
+  // 4 ruedas de reacción en pirámide (una redundante): envolvente de momento esférica |h| ≤ hMax y torque ≤ `torque` en
+  // cualquier dirección (ship.ts). No son CMG: no hay singularidades de cardán
+  wheels: { torque: 800, hMax: 25_000, powerBase: 120, powerPerNm: 1.5 },
   // tensor de inercia (diagonal) kg·m²: [rollo X, cabeceo Y, guiñada Z]
   inertiaDry: [1.4e5, 3.2e6, 3.3e6] as [number, number, number],
   inertiaPropFull: [0.9e5, 1.6e6, 1.6e6] as [number, number, number],
@@ -91,10 +93,15 @@ const ALBATROS: ShipSpec = {
   rcs: { thrust: 9_000, isp: 220, armPitchYaw: 17, armRoll: 12.6, perAxis: 2, perAxisFwd: 4 },
   wheels: { torque: 25_000, hMax: 900_000, powerBase: 400, powerPerNm: 0.3 },
   // inercias de la geometría del modelo exterior (render/albatros.ts): seca, LH₂ del tanque central (r 4,75 × 34 m) y cada
-  // desmontable lleno (51,5 t a 10,5 m del eje). Los doce desmontables dominan el rolido: cargada, 7,8·10⁷ kg·m²
-  inertiaDry: [4.0e6, 7.1e7, 7.1e7],    // con el anillo de pliegue (15 t a 12 m del eje y 16 m detrás del centro)
+  // desmontable lleno. Los doce desmontables dominan el rolido: cargada, 7,7·10⁷ kg·m²
+  // seca: el núcleo (1,9·10⁶ de rolido, 6,5·10⁷ transversal) más el anillo de pliegue, un aro de 15 t de 12 m de radio a
+  // 16 m detrás del centro de masa: m·r² de rolido, m·(r²/2 + d²) transversal (Steiner)
+  inertiaDry: [1.9e6 + 15_000 * 12 ** 2, 6.5e7 + 15_000 * (12 ** 2 / 2 + 16 ** 2), 6.5e7 + 15_000 * (12 ** 2 / 2 + 16 ** 2)],
   inertiaPropFull: [1.8e6, 1.3e7, 1.3e7],
-  inertiaTank: [5.9e6, 8.0e6, 8.0e6],   // 51,5 t a 10,5 m del eje
+  // un desmontable lleno (46 t de LH₂ + 5,52 t), cilindro macizo de 2,57 m de radio y 32 m con el centro a 10,5 m del eje y
+  // 1 m delante del centro de masa: m·(R² + a²/2) de rolido y, promediado sobre la cuna (se sueltan de a pares opuestos),
+  // m·(L²/12 + a²/4 + R²/2 + x²) transversal. Antes 8,0·10⁶ transversal: un 8 % de más
+  inertiaTank: [51_520 * (10.5 ** 2 + 2.57 ** 2 / 2), 51_520 * (32 ** 2 / 12 + 2.57 ** 2 / 4 + 10.5 ** 2 / 2 + 1), 51_520 * (32 ** 2 / 12 + 2.57 ** 2 / 4 + 10.5 ** 2 / 2 + 1)],
   reactor: { maxElectric: 1_200_000, efficiency: 0.25, thrustModeElectric: 300_000, thrustThermal: 1.1e10, decayFrac: 0.002, decayTau: 300 },
   battery: { capacity: 4e9, maxRate: 600_000 },
   // acumulador: dos formaciones de 48 GJ (salto y aborto, R9) más la nivelación de 807 t (≈ 16 GJ con ΔΦ = 2·10⁴ J/kg);

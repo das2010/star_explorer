@@ -20,10 +20,10 @@ import * as THREE from 'three';
 import { ConvexGeometry } from 'three/addons/geometries/ConvexGeometry.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeStatic } from './merge.ts';
-import { markerLights, applyExteriorFill, setExteriorFill, type Marker } from './depot.ts';
-import { microDetail, mliColor, radiatorTextures2, shieldTextures, carbonTextures, dishTexture } from './exteriorFx.ts';
+import { markerLights, applyExteriorFill, setExteriorFill, memoTex, tankSkin, aoFrame, type Marker } from './depot.ts';
+import { microDetail, shieldTextures, carbonTextures, dishTexture, radiatorPBR, foilPBR, nozzleOuterPBR, nozzleHeatProfile, heatGlow, ringPBR } from './exteriorFx.ts';
 import {
-  canvas, rng, hullTextures, mliTextures, betaClothTextures, decalTexture, strut, loft, nozzleTextures, nozzleInnerTextures, decalStrip,
+  canvas, rng, hullTextures, mliTextures, betaClothTextures, decalTexture, strut, loft, nozzleInnerTextures, decalStrip,
   GLASS_LAYER, type ShipExterior, type Station,
 } from './exterior.ts';
 import type { Simulation } from '../sim/simulation.ts';
@@ -66,11 +66,6 @@ export function buildAlbatrosExterior(): ShipExterior {
 
   // ── materiales ──
   const hullT = hullTextures();
-  const mli = (seed: number, color: number, rep: [number, number], quilt = 128, metal = 0.45) => {
-    const t = mliTextures(seed, quilt), c = mliColor(seed, quilt);
-    for (const tx of [t.bump, t.rough, c]) tx.repeat.set(rep[0], rep[1]);
-    return new THREE.MeshStandardMaterial({ color, map: c, bumpMap: t.bump, bumpScale: 2.6, roughnessMap: t.rough, roughness: 0.5, metalness: metal });
-  };
   const M = {
     hull: new THREE.MeshStandardMaterial({ map: hullT.map, bumpMap: hullT.bump, bumpScale: 1.2, roughnessMap: hullT.rough, roughness: 1, metalness: 0.08 }),
     beta: (() => { const t = betaClothTextures(); t.map.repeat.set(10, 3); t.bump.repeat.set(10, 3); return new THREE.MeshStandardMaterial({ map: t.map, bumpMap: t.bump, bumpScale: 1.5, roughness: 0.9, metalness: 0 }); })(),
@@ -92,32 +87,32 @@ export function buildAlbatrosExterior(): ShipExterior {
       const t = mliTextures(41); t.bump.repeat.set(16, 8); t.rough.repeat.set(16, 8);
       return new THREE.MeshStandardMaterial({ map, bumpMap: t.bump, bumpScale: 2.2, roughnessMap: t.rough, roughness: 0.6, metalness: 0.22 });
     })(),
-    gold: mli(23, 0xdcaa48, [2, 2], 96, 0.55),
+    // kapton aluminizado arrugado (facetas que destellan con el sol)
+    gold: (() => { const t = memoTex('foil23', () => foilPBR(23, true)); for (const x of [t.map, t.normal, t.orm]) x.repeat.set(2, 2);
+      return new THREE.MeshStandardMaterial({ map: t.map, normalMap: t.normal, normalScale: new THREE.Vector2(0.6, 0.6), roughnessMap: t.orm, metalnessMap: t.orm, roughness: 1, metalness: 1 }); })(),
     alu: new THREE.MeshStandardMaterial({ color: 0xb9bec5, roughness: 0.38, metalness: 0.85 }),
     darkAlu: new THREE.MeshStandardMaterial({ color: 0x4a4f57, roughness: 0.5, metalness: 0.7 }),
     graphite: (() => { const t = carbonTextures(); return new THREE.MeshStandardMaterial({ color: 0x2a2d31, bumpMap: t.bump, bumpScale: 0.6, roughnessMap: t.rough, roughness: 0.9, metalness: 0.3 }); })(),
     black: new THREE.MeshStandardMaterial({ color: 0x111215, roughness: 0.8, metalness: 0.1 }),
     shield: (() => { const t = shieldTextures(); return new THREE.MeshStandardMaterial({ color: 0x6b6d70, bumpMap: t.bump, bumpScale: 0.8, roughnessMap: t.rough, roughness: 0.95, metalness: 0.88 }); })(),
     glass: new THREE.MeshPhysicalMaterial({ color: 0x0c1218, roughness: 0.04, metalness: 0.1, clearcoat: 1, clearcoatRoughness: 0.02, emissive: 0x081420, emissiveIntensity: 0.35, transparent: true, opacity: 0.6, depthWrite: false, side: THREE.DoubleSide }),
-    rad: (() => { const t = radiatorTextures2(); return new THREE.MeshStandardMaterial({ map: t.map, bumpMap: t.bump, bumpScale: 1.0, roughnessMap: t.rough, roughness: 0.9, metalness: 0.05, side: THREE.DoubleSide }); })(),
+    // radiadores: chapa con pintura blanca de alta emisividad y los tubos del fluido en relieve
+    // (capa vítrea del recubrimiento: un brillo especular aparte que barre los paneles con el sol y refleja el entorno)
+    rad: (() => { const t = memoTex('radPBR', radiatorPBR); return new THREE.MeshPhysicalMaterial({ map: t.map, normalMap: t.normal, normalScale: new THREE.Vector2(1.5, 1.5), roughnessMap: t.orm, roughness: 1, metalness: 0, clearcoat: 0.55, clearcoatRoughness: 0.22, side: THREE.DoubleSide }); })(),
     // tanques desmontables: espuma aislante blanca pintada (se cargan y se sueltan: sin mantas cosidas a mano)
     // tanques desmontables: aislamiento multicapa con la capa exterior de tela beta blanca (diez años con LH₂: la espuma
     // pintada de las etapas de lanzamiento no alcanza en el vacío)
     tank: (() => { const t = betaClothTextures(); t.map.repeat.set(14, 4); t.bump.repeat.set(14, 4); return new THREE.MeshStandardMaterial({ color: 0xf2f0ea, map: t.map, bumpMap: t.bump, bumpScale: 1.8, roughness: 0.92, metalness: 0 }); })(),
     stripe: (() => { const { c, x } = canvas(256, 32); for (let i = -2; i < 20; i++) { x.fillStyle = i % 2 ? '#1a1a1a' : '#e8b41c'; x.beginPath(); x.moveTo(i * 16, 32); x.lineTo(i * 16 + 16, 32); x.lineTo(i * 16 + 32, 0); x.lineTo(i * 16 + 16, 0); x.fill(); } const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = THREE.RepeatWrapping; t.repeat.set(8, 1); return new THREE.MeshStandardMaterial({ map: t, roughness: 0.6 }); })(),
+    // tobera: camisa de tubos regenerativos y extensión de niobio; el brillo es de cuerpo negro según el perfil de
+    // temperatura (heatGlow), no un color fijo
     nozzle: (() => {
-      const t = nozzleTextures(), { c, x } = canvas(16, 256), gr = x.createLinearGradient(0, 0, 0, 256);
-      gr.addColorStop(0, '#ffffff'); gr.addColorStop(0.25, '#d0d0d0'); gr.addColorStop(0.6, '#505050'); gr.addColorStop(1, '#0a0a0a');
-      x.fillStyle = gr; x.fillRect(0, 0, 16, 256);
-      const em = new THREE.CanvasTexture(c); em.flipY = false;
-      return new THREE.MeshStandardMaterial({ map: t.map, bumpMap: t.bump, bumpScale: 1.5, roughness: 0.42, metalness: 0.8, side: THREE.DoubleSide, emissive: 0x000000, emissiveMap: em });
+      const t = nozzleOuterPBR();
+      return new THREE.MeshStandardMaterial({ map: t.map, normalMap: t.normal, roughnessMap: t.orm, metalnessMap: t.orm, roughness: 1, metalness: 1, side: THREE.DoubleSide, emissive: 0xffffff, emissiveMap: nozzleHeatProfile(false) });
     })(),
     nozzleIn: (() => {
-      const t = nozzleInnerTextures(), { c, x } = canvas(16, 256), gr = x.createLinearGradient(0, 0, 0, 256);
-      gr.addColorStop(0, '#ffffff'); gr.addColorStop(0.3, '#b0b0b0'); gr.addColorStop(0.6, '#404040'); gr.addColorStop(1, '#080808');
-      x.fillStyle = gr; x.fillRect(0, 0, 16, 256);
-      const em = new THREE.CanvasTexture(c); em.flipY = false;
-      return new THREE.MeshStandardMaterial({ map: t.map, bumpMap: t.bump, bumpScale: 1.2, roughnessMap: t.rough, roughness: 1, metalness: 0.4, side: THREE.DoubleSide, emissive: 0x000000, emissiveMap: em });
+      const t = nozzleInnerTextures();
+      return new THREE.MeshStandardMaterial({ map: t.map, bumpMap: t.bump, bumpScale: 1.2, roughnessMap: t.rough, roughness: 1, metalness: 0.4, side: THREE.DoubleSide, emissive: 0xffffff, emissiveMap: nozzleHeatProfile(true) });
     })(),
     coreFace: new THREE.MeshStandardMaterial({ color: 0x3a3430, roughness: 0.85, metalness: 0.15, emissive: 0x000000, side: THREE.DoubleSide }),
   };
@@ -125,11 +120,43 @@ export function buildAlbatrosExterior(): ShipExterior {
   microDetail(M.alu, { mode: 1, freq: 260, amp: 0.05, near: 0.8, far: 5, rough: 0.6 });
   microDetail(M.darkAlu, { mode: 1, freq: 260, amp: 0.04, near: 0.8, far: 5, rough: 0.5 });
   microDetail(M.core, { mode: 2, freq: 6, amp: 0.09, near: 3, far: 22, rough: 0.5 });
-  microDetail(M.gold, { mode: 2, freq: 10, amp: 0.1, near: 2, far: 16, rough: 0.4 });
+  microDetail(M.gold, { mode: 2, freq: 12, amp: 0.05, near: 1.5, far: 10, rough: 0.3 });
+  const nozzleHeatU = heatGlow(M.nozzle, 1), nozzleInHeatU = heatGlow(M.nozzleIn, 0.8);
 
   // cada panel de radiador con su tono: el recubrimiento cerámico blanco se degrada con el ultravioleta y el tiempo
   const radRng = rng(905);
-  const radTone = () => { const m = M.rad.clone(); const k = 0.9 + radRng() * 0.12; m.color.setRGB(k, k * (0.99 + radRng() * 0.01), k * (0.96 + radRng() * 0.04)); return m; };
+  // cara de cada panel: chapas de 4,5 × 2,5 m, cada una de su lote de pintura (blanco apenas distinto, alguna más
+  // amarillenta por el ultravioleta), juntas con remaches, los tubos del fluido como filetes, la raíz (junto al
+  // colector, más caliente) algo tostada y chorreaduras tenues a lo largo de los tubos. Cuatro variantes.
+  const radFaces = Array.from({ length: 4 }, (_, vi) => {
+    const W = 512, H = 1024, r = rng(1201 + vi * 17), { c, x } = canvas(W, H);
+    const cols = 2, rows = 4, cw = W / cols, rh = H / rows;
+    for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+      const v = 206 + r() * 22, yel = r() < 0.25 ? 6 + r() * 8 : r() * 3;
+      x.fillStyle = `rgb(${v | 0},${(v - yel * 0.5) | 0},${(v - yel * 1.6) | 0})`; x.fillRect(i * cw, j * rh, cw, rh);
+    }
+    // tostado de la raíz (v = 0 junto al colector) y degradé suave hacia la punta
+    const gr = x.createLinearGradient(0, 0, 0, H); gr.addColorStop(0, 'rgba(120,96,60,0.22)'); gr.addColorStop(0.18, 'rgba(120,100,70,0.06)'); gr.addColorStop(1, 'rgba(90,90,96,0.05)');
+    x.fillStyle = gr; x.fillRect(0, 0, W, H);
+    // tubos: filete claro con su sombra
+    const pitch = W / 24;
+    for (let k = 0; k < 24; k++) { const cx = (k + 0.5) * pitch; x.fillStyle = 'rgba(255,255,255,0.10)'; x.fillRect(cx - 2, 0, 3, H); x.fillStyle = 'rgba(40,40,46,0.10)'; x.fillRect(cx + 1.5, 0, 2, H); }
+    // chorreaduras a lo largo de algunos tubos
+    for (let k = 0; k < 7; k++) { const cx = (Math.floor(r() * 24) + 0.5) * pitch + (r() - 0.5) * 6, y0 = r() * H * 0.7, L = 80 + r() * 300, g0 = x.createLinearGradient(0, y0, 0, y0 + L);
+      g0.addColorStop(0, 'rgba(90,80,64,0)'); g0.addColorStop(0.3, `rgba(90,80,64,${0.06 + r() * 0.08})`); g0.addColorStop(1, 'rgba(90,80,64,0)'); x.fillStyle = g0; x.fillRect(cx - 3 - r() * 4, y0, 6 + r() * 8, L); }
+    // juntas entre chapas con remaches
+    x.fillStyle = 'rgba(60,62,68,0.75)';
+    for (let i = 1; i < cols; i++) x.fillRect(i * cw - 2, 0, 4, H);
+    for (let j = 1; j < rows; j++) x.fillRect(0, j * rh - 2, W, 4);
+    x.fillStyle = 'rgba(70,72,78,0.8)';
+    for (let i = 1; i < cols; i++) for (let y = 6; y < H; y += 14) x.fillRect(i * cw - 5, y, 2, 2);
+    for (let j = 1; j < rows; j++) for (let xx = 6; xx < W; xx += 14) x.fillRect(xx, j * rh + 4, 2, 2);
+    // marco
+    x.strokeStyle = 'rgba(64,68,76,0.95)'; x.lineWidth = 10; x.strokeRect(5, 5, W - 10, H - 10);
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t;
+  });
+  const radTone = (face = false) => { const m = M.rad.clone(); const k = 0.9 + radRng() * 0.12; m.color.setRGB(k, k * (0.99 + radRng() * 0.01), k * (0.96 + radRng() * 0.04));
+    if (face) { m.map = radFaces[Math.floor(radRng() * 4)]; m.color.setRGB(1, 1, 1); } return m; };
   // detalle fino (cables, mangueras, pernos, pasamanos): se oculta de lejos (de más de un píxel no pasa y parpadearía)
   const fineG = new THREE.Group(); g.add(fineG);
   const fine: THREE.Object3D[] = [];
@@ -256,7 +283,7 @@ export function buildAlbatrosExterior(): ShipExterior {
   // paneles adosados al habitáculo suman ≈ 760 m² de planta. Cuatro paneles de 10 m por ala, con su colector en la raíz
   for (const s of [1, -1]) {
     const x0 = 18.6, x1 = 27.6, z0 = 3.5, span = 40;
-    for (let k = 0; k < 4; k++) { const pan = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0, 0.06, span / 4 - 0.12), radTone()); pan.position.set((x0 + x1) / 2, 0, s * (z0 + span / 8 + k * span / 4)); add(pan); }
+    for (let k = 0; k < 4; k++) { const pan = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0, 0.06, span / 4 - 0.12), radTone(true)); pan.position.set((x0 + x1) / 2, 0, s * (z0 + span / 8 + k * span / 4)); add(pan); }
     for (let k = 0; k <= 4; k++) add(strut(V3(x0, 0, s * (z0 + k * span / 4)), V3(x1, 0, s * (z0 + k * span / 4)), k === 0 ? 0.1 : 0.05, k === 0 ? M.gold : M.darkAlu));
     for (const x of [x0, x1]) add(strut(V3(x, 0, s * 3.0), V3(x, 0, s * (z0 + span)), 0.06, M.alu));
     // tornapuntas de raíz, del lado de la espina (en el plano de los paneles los atravesarían)
@@ -359,7 +386,10 @@ export function buildAlbatrosExterior(): ShipExterior {
     const ORIG = ['DEP. TIERRA–LUNA', 'DEP. TIERRA–LUNA', 'DEP. SOL–MARTE', 'DEP. JÚPITER–CALISTO', 'DEP. SATURNO–TITÁN', 'DEP. NEPTUNO–TRITÓN'];
     const tr = rng(311);
     const ids = Array.from({ length: 12 }, (_, i) => decalTexture([{ text: `T-${String(i + 1).padStart(2, '0')}`, size: 170, color: '#1f2a38', weight: 800 }, { text: `LH₂ · 46 t · ${ORIG[Math.floor(tr() * ORIG.length)]}`, size: 46, color: '#8a2a1a', weight: 700 }], 1024, 280));
-    const tankMats = Array.from({ length: 12 }, () => { const m = M.tank.clone(), age = tr(); m.color.setRGB(0.95 - 0.03 * age, 0.94 - 0.06 * age, 0.92 - 0.14 * age); return m; });
+    const tankMats = Array.from({ length: 12 }, (_, i) => {
+      const m = M.tank.clone(), age = tr(); m.color.setRGB(1.04 - 0.03 * age, 1.03 - 0.06 * age, 1.02 - 0.14 * age);
+      const sk = tankSkin().clone(); sk.offset.set((i * 5) % 12 / 12 + 0.04, 0); m.map = sk; m.bumpScale = 1.2; return m;
+    });
     const scuffTex = (() => {
       const { c, x } = canvas(256, 256), r = rng(19);
       for (let k = 0; k < 60; k++) { const px = 128 + (r() - 0.5) * 150, py = 128 + (r() - 0.5) * 150, rr = 4 + r() * 22, g0 = x.createRadialGradient(px, py, 0, px, py, rr); g0.addColorStop(0, `rgba(70,60,48,${0.15 + r() * 0.25})`); g0.addColorStop(1, 'rgba(70,60,48,0)'); x.fillStyle = g0; x.fillRect(0, 0, 256, 256); }
@@ -368,7 +398,7 @@ export function buildAlbatrosExterior(): ShipExterior {
     })();
     const domeCap = new THREE.SphereGeometry(TANK_R + 0.014, 32, 6, 0, Math.PI * 2, 0, 0.5);
     const domeLip = new THREE.TorusGeometry(TANK_R * Math.sin(0.5), 0.035, 6, 40);
-    const scuffMat = new THREE.MeshStandardMaterial({ map: scuffTex, transparent: true, depthWrite: false, roughness: 0.95, polygonOffset: true, polygonOffsetFactor: -3 });
+    const scuffMat = new THREE.MeshStandardMaterial({ map: scuffTex, transparent: true, opacity: 0.55, depthWrite: false, roughness: 0.95, polygonOffset: true, polygonOffsetFactor: -3 });
     for (let slot = 0; slot < 12; slot++) {
       const k = TANK_ORDER[slot], a = tankAng(k), d = radial(a);
       const t = new THREE.Group(); t.position.set((TANK_X0 + TANK_X1) / 2, 0, 0).addScaledVector(d, RING_R);
@@ -440,7 +470,10 @@ export function buildAlbatrosExterior(): ShipExterior {
   // anodizado; doce puntales desde las puntas de los rayos del cuadro de popa y cuatro a la celosía. Su radio deja libre
   // el chorro de los propulsores de popa del RCS. La junta entre carcasas brilla durante la formación y el tránsito.
   const RING_X = -15.9, RING_MR = 12.0, RING_TR = 0.6;
-  const ringCase = new THREE.MeshStandardMaterial({ color: 0x2c3038, roughness: 0.45, metalness: 0.8 });
+  // carcasa: 24 segmentos de titanio pintado en grafito, bridas de metal desnudo con pernos, número de segmento,
+  // franjas de advertencia junto a cada brida y desgaste (la misma piel que el anillo de la Golondrina, más grande)
+  const ringCase = (() => { const t = memoTex('ringPBR', ringPBR); for (const x of [t.map, t.normal, t.orm]) x.offset.x = 0.5 / 24;
+    return new THREE.MeshStandardMaterial({ color: 0x5a5e66, map: t.map, normalMap: t.normal, roughnessMap: t.orm, metalnessMap: t.orm, roughness: 1, metalness: 1 }); })();
   const ringSeamMat = new THREE.MeshBasicMaterial({ color: 0x9a7dff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
   {
     const tor = new THREE.Mesh(new THREE.TorusGeometry(RING_MR, RING_TR, 24, 160), ringCase); tor.rotation.y = Math.PI / 2; tor.position.x = RING_X; add(tor);
@@ -818,12 +851,12 @@ export function buildAlbatrosExterior(): ShipExterior {
   const floodGlowTex = (() => { const { c, x } = canvas(64, 64), gr = x.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,250,235,1)'); gr.addColorStop(0.3, 'rgba(255,240,210,0.5)'); gr.addColorStop(1, 'rgba(255,240,210,0)'); x.fillStyle = gr; x.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })();
   // (en las puntas de los rayos: en los ángulos de los tanques quedaban en su camino de salida)
   for (const deg of [0, 90, 180, 270]) {
-    const d = radial(deg * Math.PI / 180), p = V3(FRAMES[0] + 0.1, 0, 0).addScaledVector(d, OUT_R + 0.32);
+    const d = radial(deg * Math.PI / 180), p = V3(FRAMES[0] + 0.1, 0, 0).addScaledVector(d, OUT_R + 2.6);   // en un mástil corto: más lejos de los domos, la luz baja pareja a lo largo
     const box = new THREE.Mesh(new RoundedBoxGeometry(0.34, 0.36, 0.36, 2, 0.04), M.darkAlu); box.position.copy(p).add(V3(0.12, 0, 0)); add(box);
     { const lens = new THREE.Mesh(new THREE.CircleGeometry(0.13, 16), floodLens); lens.rotation.y = -Math.PI / 2; lens.position.copy(p).add(V3(-0.065, 0, 0)); add(lens); }
     add(strut(V3(FRAMES[0], 0, 0).addScaledVector(d, OUT_R), p, 0.05, M.darkAlu));
-    const sl = new THREE.SpotLight(0xfff1d6, 0, 60, 0.42, 0.6, 1.6); sl.position.copy(p); sl.target.position.copy(V3(-8, 0, 0).addScaledVector(d, RING_R + 1.5)); g.add(sl, sl.target); floods.push(sl);
-    const gw = new THREE.Sprite(new THREE.SpriteMaterial({ map: floodGlowTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0 })); gw.position.copy(p).add(V3(-0.08, 0, 0)); gw.scale.setScalar(0.9); g.add(gw); floodGlows.push(gw);
+    const sl = new THREE.SpotLight(0xfff1d6, 0, 70, 0.5, 0.95, 0.8); sl.position.copy(p); sl.target.position.copy(V3(-8, 0, 0).addScaledVector(d, RING_R + 1.5)); g.add(sl, sl.target); floods.push(sl);
+    const gw = new THREE.Sprite(new THREE.SpriteMaterial({ map: floodGlowTex, color: new THREE.Color(5, 4.6, 4), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, opacity: 0 })); gw.position.copy(p).add(V3(-0.08, 0, 0)); gw.scale.setScalar(1.3); g.add(gw); floodGlows.push(gw);
   }
 
   // luces de navegación: roja a babor, verde a estribor, estroboscópicas blancas en los extremos
@@ -831,8 +864,8 @@ export function buildAlbatrosExterior(): ShipExterior {
   const glow = (() => { const { c, x } = canvas(64, 64), gr = x.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.25, 'rgba(255,255,255,0.6)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = gr; x.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })();
   const light = (p: V, n: V, color: number, kind: 'steady' | 'strobe', size: number, phase = 0) => {
     const base = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 0.1, 12), M.darkAlu); base.position.copy(p).addScaledVector(n, -0.08); base.quaternion.setFromUnitVectors(V3(0, 1, 0), n); add(base);
-    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 6), new THREE.MeshBasicMaterial({ color, toneMapped: false })); bulb.position.copy(p); g.add(bulb);
-    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: glow, color, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 6), new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(6), toneMapped: false })); bulb.position.copy(p); g.add(bulb);
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: glow, color: new THREE.Color(color).multiplyScalar(3.5), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
     sp.position.copy(p); sp.scale.setScalar(size); g.add(sp);
     navLights.push({ m: sp, kind, phase, p: p.clone(), size });
   };
@@ -845,7 +878,7 @@ export function buildAlbatrosExterior(): ShipExterior {
   // blancos en las puntas de las alas fijas. Un punto por luz (una sola llamada de dibujo); a cualquier distancia
   // miden un par de píxeles, como una lámpara real vista de lejos. Marcan la escala de la nave en la sombra.
   const mk: Marker[] = [];
-  for (const x of [FRAMES[0], FRAMES[2]]) for (let k = 0; k < 12; k++) mk.push({ p: V3(x + (x > 0 ? 0.24 : -0.24), 0, 0).addScaledVector(radial(spokeAng(k)), OUT_R + 0.12), color: 0xffb04a, size: 0.045 });
+  for (const x of [FRAMES[0], FRAMES[2]]) for (let k = 0; k < 12; k++) mk.push({ p: V3(x + (x > 0 ? 0.24 : -0.24), 0, 0).addScaledVector(radial(spokeAng(k)), OUT_R + 0.12), color: x > 0 ? 0xffb04a : 0xff2a14, size: 0.05 });
   for (let b = 0; b <= bays; b += 2) for (const c of corners) if ((b / 2 + (c.y > 0 ? 1 : 0)) % 2 === 0) mk.push({ p: V3(BOOM_X0 - b * bayL, c.y * 1.09, c.z * 1.09), color: 0xffb04a, size: 0.04 });
   // a mitad de cada viga exterior de la cuna, una luz de gálibo (blanca cálida, fija) en el cordón de afuera
   for (let k = 0; k < 12; k++) for (let f = 0; f < 2; f++) mk.push({ p: V3((FRAMES[f] + FRAMES[f + 1]) / 2, 0, 0).addScaledVector(radial(spokeAng(k)), OUT_R + 0.9), color: (k + f) % 2 ? 0xffd9a0 : 0xffb04a, size: 0.035, kind: (k + f) % 4 === 0 ? 2 : 0, phase: k / 12 });
@@ -863,9 +896,14 @@ export function buildAlbatrosExterior(): ShipExterior {
   mergeStatic(fineG, new Set());
   const keep = new Set<THREE.Object3D>([fineG, hga, opt, markers.points, ...dropTanks, ...wings.map(w => w.root), ...plumes]);
   mergeStatic(g, keep);
-  applyExteriorFill(g, new Set([M.coreFace]));
+  // oclusión del haz de tanques: a lo largo de la cuna, entre el tanque central y la línea de los largueros exteriores
+  const aoF = aoFrame(V3(1, 0, 0), TANK_X1, TANK_X0, CORE_R - 0.5, OUT_R + 0.3);
+  applyExteriorFill(g, new Set([M.coreFace]), aoF);
 
-  let nozzleHeat = 0, radDeploy = 0, camPos = new THREE.Vector3();
+  // modo eléctrico (Brayton, hasta 1,2 MW): sin empuje, el núcleo sigue a ≈ 1.150 K; su cara, al fondo de la garganta,
+  // brilla naranja opaco y entibia el arranque de la campana (rojo apagado que se pierde hacia la boca)
+  const IDLE_HEAT = 0.46;
+  let nozzleHeat = IDLE_HEAT, radDeploy = 0, camPos = new THREE.Vector3();
   const ENV_K = new Map<THREE.Material, number>([
     [M.alu, 1.0], [M.darkAlu, 0.9], [M.shield, 1.0], [M.core, 0.8], [M.gold, 1.1], [M.nozzle, 0.6], [M.nozzleIn, 0.7], [M.coreFace, 0.15], [M.glass, 1.6],
     [ringCase, 1.0], [M.hull, 0.35], [M.beta, 0.12], [M.rad, 0.45], [M.graphite, 0.35], [M.black, 0.25], [M.stripe, 0.3], [M.tank, 0.25],
@@ -948,10 +986,11 @@ export function buildAlbatrosExterior(): ShipExterior {
       });
       // toberas y plumas
       const thr = act ? act.thrustMain / SHIP.main.thrust : 0;
-      nozzleHeat += ((thr > 0.001 ? 0.35 + 0.65 * thr : 0) - nozzleHeat) * Math.min(1, dt * (thr > 0.001 ? 0.25 : 0.02));
-      M.nozzle.emissive.setRGB(0.55 * nozzleHeat * nozzleHeat, 0.12 * Math.pow(nozzleHeat, 3), 0.015 * Math.pow(nozzleHeat, 4));
-      M.nozzleIn.emissive.setRGB(0.55 * Math.pow(nozzleHeat, 2.4), 0.14 * Math.pow(nozzleHeat, 3.2), 0.025 * Math.pow(nozzleHeat, 4));
-      { const on = thr > 0.001 ? 0.4 + 0.6 * thr : 0, cool = Math.max(0, nozzleHeat - on); M.coreFace.emissive.setRGB(3.2 * on + 0.9 * cool, 2.6 * on + 0.18 * cool * cool, 1.8 * on + 0.02 * cool); }
+      nozzleHeat += ((thr > 0.001 ? Math.max(IDLE_HEAT, 0.35 + 0.65 * thr) : IDLE_HEAT) - nozzleHeat) * Math.min(1, dt * (thr > 0.001 ? 0.25 : 0.02));
+      // (por fuera, la campana sólo se calienta con el chorro: en modo eléctrico el calor del núcleo no llega)
+      nozzleHeatU.value = Math.max(0, (nozzleHeat - IDLE_HEAT) / (1 - IDLE_HEAT)); nozzleInHeatU.value = nozzleHeat;
+      { const on = thr > 0.001 ? 0.4 + 0.6 * thr : 0, cool = Math.max(0, nozzleHeat - IDLE_HEAT), idle = (1 - on) * Math.min(1, nozzleHeat / IDLE_HEAT);
+        M.coreFace.emissive.setRGB(3.2 * on + 0.9 * cool + 2.6 * idle, 2.6 * on + 0.18 * cool * cool + 0.62 * idle, 1.8 * on + 0.02 * cool + 0.1 * idle); }
       const tv = thr > 0.001 ? 0.35 + 0.65 * thr : 0;
       plumeMat.uniforms.uT.value = tv; plumeMat.uniforms.uTime.value = now;
       for (const p of plumes) { p.visible = tv > 0; p.scale.set(1, 0.75 + 0.45 * thr, 1); p.position.x = THROAT_X - BELL_L - 12 * (0.75 + 0.45 * thr); }
@@ -969,7 +1008,7 @@ export function buildAlbatrosExterior(): ShipExterior {
         opt.quaternion.copy(hga.quaternion);
       }
       // luces (destellos de 80 ms cada 1,2 s, del mismo tamaño en pantalla a cualquier distancia)
-      g.updateMatrixWorld(); const camL = g.worldToLocal(camWorld.copy(camPos));
+      g.updateMatrixWorld(); aoF.inv.value.copy(g.matrixWorld).invert(); const camL = g.worldToLocal(camWorld.copy(camPos));
       for (const l of navLights) {
         const on = l.kind === 'steady' ? 1 : (((now + l.phase) % 1.2) < 0.08 ? 1 : 0);
         l.m.material.opacity = on;
@@ -982,11 +1021,11 @@ export function buildAlbatrosExterior(): ShipExterior {
       fineG.visible = !far; for (const o of fine) o.visible = !far;
       // reflectores: acoplada (cambio de tanques) o a la sombra; los ojos de buey brillan más de noche
       const dark = sim.illumination < 0.2, on = !!s.docked || dark;
-      for (const f of floods) f.intensity = on ? 900 : 0;
+      for (const f of floods) f.intensity = on ? 30 : 0;
       for (const gw of floodGlows) gw.material.opacity = on ? 1 : 0;
-      floodLens.color.setHex(on ? 0xfff4dc : 0x2a2a2a);
+      if (on) floodLens.color.setRGB(7, 6.6, 5.8); else floodLens.color.setHex(0x2a2a2a);
       markers.setTime(now);
-      portMat.emissiveIntensity = dark ? 0.9 : 0.25;
+      portMat.emissiveIntensity = dark ? 4.5 : 3.2;
     },
   };
 }

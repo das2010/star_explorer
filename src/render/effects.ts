@@ -103,21 +103,152 @@ export interface PostQuality {
   glareFine: boolean;
   /** FXAA en la composición (cuando no hay MSAA). */
   fxaa: boolean;
+  /** Enfoque adaptativo al contraste (0 = no): recupera la nitidez que se pierde al dibujar con menos resolución que
+   *  la pantalla (Media, Baja, resolución dinámica), sin halos (limitado al rango de los vecinos). */
+  sharpen?: number;
+  /** Oclusión ambiental en pantalla: muestras por píxel (0 = apagada). Media 8, Alta 12, Ultra 16. */
+  aoSamples?: number;
 }
+
+// ── Oclusión ambiental (SSAO) ────────────────────────────────────────────────────
+// Una pasada aparte (a media resolución) dibuja sólo la nave, la estación o la cabina con un material que guarda la
+// normal y la distancia en el espacio de la cámara. Con eso se estima, por píxel, cuánto del hemisferio de la normal
+// tapan las piezas vecinas (al estilo de SAO/«Alchemy» de McGuire, con muestras en espiral), se suaviza respetando los
+// bordes de profundidad y la composición lo aplica sobre la luz de escena estimada: los rincones entre módulos, la base
+// de los radios del anillo, los bordes del tablero y los marcos de la cabina se oscurecen como con luz indirecta real.
+
+/** Material de reemplazo de la pasada de normales y profundidad (respeta instancias y la profundidad logarítmica). */
+export function aoNormalMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    side: THREE.DoubleSide, toneMapped: false,
+    vertexShader: /* glsl */`
+#include <common>
+#include <batching_pars_vertex>
+#include <logdepthbuf_pars_vertex>
+varying vec3 vN; varying float vD;
+void main(){
+  #include <batching_vertex>
+  #include <beginnormal_vertex>
+  #include <defaultnormal_vertex>
+  #include <begin_vertex>
+  #include <project_vertex>
+  #include <logdepthbuf_vertex>
+  vN = transformedNormal; vD = -mvPosition.z;
+}`,
+    fragmentShader: /* glsl */`
+#include <logdepthbuf_pars_fragment>
+varying vec3 vN; varying float vD;
+void main(){
+  #include <logdepthbuf_fragment>
+  vec3 n = normalize(vN);
+  // piezas de una sola cara vistas de atrás: la normal mira a la cámara
+  if (!gl_FrontFacing) n = -n;
+  gl_FragColor = vec4(n, vD);
+}`,
+  });
+}
+
+const AO_F = /* glsl */`
+uniform sampler2D tND; uniform vec2 uTexel; uniform vec2 uTan; uniform float uRadius; uniform float uProj;
+uniform float uMaxPx; uniform float uK; varying vec2 vUv;
+vec3 VP(vec2 uv, float d){ return vec3((uv * 2.0 - 1.0) * uTan * d, -d); }
+void main(){
+  vec4 c = texture2D(tND, vUv);
+  if (c.a <= 0.0) { gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); return; }
+  vec3 P = VP(vUv, c.a), N = normalize(c.xyz);
+  float rPx = min(uRadius * uProj / c.a, uMaxPx);
+  if (rPx < 1.5) { gl_FragColor = vec4(1.0, c.a, 0.0, 1.0); return; }
+  // espiral rotada por píxel (ruido entrelazado 4x4: el suavizado posterior lo borra sin dejar grano)
+  vec2 fc = floor(mod(gl_FragCoord.xy, 4.0));
+  float rot = (fc.x * 4.0 + fc.y) * 0.3926991 + fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 0.39;
+  float R2 = uRadius * uRadius, sum = 0.0;
+  for (int i = 0; i < AO_N; i++) {
+    float t = (float(i) + 0.5) / float(AO_N);
+    float a = rot + t * float(AO_N) * 2.3999632;
+    vec2 suv = vUv + vec2(cos(a), sin(a)) * (t * rPx) * uTexel;
+    vec4 s = texture2D(tND, suv);
+    if (s.a <= 0.0) continue;
+    vec3 v = VP(suv, s.a) - P;
+    float vv = dot(v, v);
+    float f = max(R2 - vv, 0.0) / R2;
+    // coseno del ángulo sobre el plano tangente (menos un sesgo contra el autosombreado de las superficies curvas)
+    sum += f * f * max(dot(v, N) * inversesqrt(vv + 1e-6 * R2) - 0.12, 0.0);
+  }
+  float ao = clamp(1.0 - uK * sum / float(AO_N), 0.0, 1.0);
+  gl_FragColor = vec4(ao, c.a, 0.0, 1.0);
+}`;
+
+/**
+ * Medición de la exposición (1x1): promedio logarítmico de la luz de escena (inversa de la curva) sobre lo que ocupa la
+ * nave o la estación en la imagen (la máscara de la pasada de normales), con más peso en el centro, como un fotómetro
+ * puntual sobre el sujeto. g: fracción de toda la imagen cerca del techo de la curva (protege un planeta brillante
+ * detrás de la nave). Codificado en 8 bits: r = (log2 L + 12) / 16.
+ */
+const METER_F = /* glsl */`
+uniform sampler2D tSrc; uniform sampler2D tND; uniform float uInvK; varying vec2 vUv;
+void main(){
+  float sl = 0.0, sw = 0.0, clip = 0.0, sc = 0.0, sn = 0.0, bg = 0.0;
+  for (int j = 0; j < 27; j++) for (int i = 0; i < 48; i++) {
+    vec2 uv = (vec2(float(i), float(j)) + 0.5) / vec2(48.0, 27.0);
+    vec3 c = toLin(texture2D(tSrc, uv).rgb);
+    float L = luma(acesInv(c));
+    clip += step(5.0, L);
+    // sin ramas (todas las lecturas de textura con flujo uniforme): s = 1 sobre el sujeto, 0 en el fondo
+    float s = step(1e-6, texture2D(tND, uv).a);
+    // fondo claro (un planeta de día que llena el cuadro): luz de escena a exposición 1 muy por encima del cielo
+    bg += (1.0 - s) * step(0.08, L * uInvK);
+    vec2 q = (uv - 0.5) * vec2(1.6, 1.0);
+    float w = s / (1.0 + 6.0 * dot(q, q));
+    sl += log2(max(L, 1e-4)) * w; sw += w;
+    sc += step(4.0, L) * s; sn += s;
+  }
+  // b: cobertura del sujeto; a: fracción del sujeto casi saturada (blancos al sol que ya no deben subir)
+  // g: dos lecturas de 4 bits en un byte: raíz de la fracción de la imagen casi saturada (alta) y fracción de fondo claro (baja)
+  gl_FragColor = vec4(sw > 0.0 ? clamp((sl / sw + 12.0) / 16.0, 0.0, 1.0) : 0.0,
+    (floor(sqrt(min(clip / 1296.0, 1.0)) * 15.0 + 0.5) * 16.0 + floor(min(bg / 1296.0, 1.0) * 15.0 + 0.5)) / 255.0,
+    min(1.0, sn / 1296.0 * 4.0), sn > 0.0 ? sc / sn : 0.0);
+}`;
+
+/** Suavizado separable que respeta los bordes de profundidad (la oclusión de la nave no se corre sobre la estación). */
+const AO_BLUR_F = /* glsl */`
+uniform sampler2D tSrc; uniform vec2 uDir; varying vec2 vUv;
+void main(){
+  vec4 c = texture2D(tSrc, vUv);
+  if (c.g <= 0.0) { gl_FragColor = c; return; }
+  float sum = c.r, w = 1.0;
+  for (int i = -3; i <= 3; i++) {
+    if (i == 0) continue;
+    vec4 s = texture2D(tSrc, vUv + uDir * float(i));
+    float k = (s.g > 0.0 ? 1.0 : 0.0) * exp(-abs(s.g - c.g) / (0.015 * c.g + 0.02)) * (1.0 - abs(float(i)) / 4.5);
+    sum += s.r * k; w += k;
+  }
+  gl_FragColor = vec4(sum / w, c.g, 0.0, 1.0);
+}`;
 
 const QUAD_V = /* glsl */`varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
 
 // sRGB <-> lineal (exactas: la imagen del lienzo está codificada en sRGB)
+// Curva fílmica ACES (el ajuste que usa three por canal) y su inversa exacta: la imagen del lienzo ya pasó por el mapeo
+// tonal, así que la inversa recupera una estimación de la luz de escena (HDR) de cada píxel. Un blanco saturado vale
+// ~24 (el techo de la curva), un casco blanco al sol ~2,5, un gris medio ~0,4: el resplandor nace sólo de lo que de
+// verdad es brillante (el sol, lámparas, núcleos de los motores, brillos especulares) y no de todo lo claro.
 const SRGB = /* glsl */`
 vec3 toLin(vec3 c){ c = max(c, 0.0); return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
 vec3 toSrgb(vec3 c){ c = max(c, 0.0); return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
-float luma(vec3 c){ return dot(c, vec3(0.2126, 0.7152, 0.0722)); }`;
+float luma(vec3 c){ return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+vec3 acesC(vec3 x){ x = max(x, 0.0); return clamp((x * (x + 0.0245786) - 0.000090537) / (x * (0.983729 * x + 0.4329510) + 0.238081), 0.0, 1.0); }
+vec3 acesInv(vec3 y){
+  y = clamp(y, 0.0, 0.9985);
+  vec3 a = 0.983729 * y - 1.0, b = 0.4329510 * y - 0.0245786, c = 0.238081 * y + 0.000090537;
+  return (-b - sqrt(max(b * b - 4.0 * a * c, 0.0))) / (2.0 * a);
+}`;
 
-/** Primera reducción: de la imagen (sRGB) a lineal, umbral suave y promedio de Karis (sin «luciérnagas» de un píxel). */
+/** Primera reducción: de la imagen (sRGB) a luz de escena estimada, umbral suave y promedio de Karis (sin
+ *  «luciérnagas» de un píxel: un píxel saturado aislado no deja un halo cuadrado que parpadea). */
 const DOWN0_F = /* glsl */`
 uniform sampler2D tSrc; uniform vec2 uTexel; uniform vec2 uThresh; varying vec2 vUv;
 ${SRGB}
-vec3 S(vec2 o){ return toLin(texture2D(tSrc, vUv + o * uTexel).rgb); }
+vec3 S(vec2 o){ return acesInv(toLin(texture2D(tSrc, vUv + o * uTexel).rgb)); }
 vec3 karis(vec3 a, vec3 b, vec3 c, vec3 d){
   float wa = 1.0 / (1.0 + luma(a)), wb = 1.0 / (1.0 + luma(b)), wc = 1.0 / (1.0 + luma(c)), wd = 1.0 / (1.0 + luma(d));
   return (a * wa + b * wb + c * wc + d * wd) / (wa + wb + wc + wd);
@@ -180,7 +311,9 @@ const COMP_F = /* glsl */`
 uniform sampler2D tSrc; uniform sampler2D tBloom; uniform sampler2D tVis;
 uniform vec2 uTexel; uniform float uAspect; uniform float uBloomK; uniform float uTime;
 uniform vec4 uSun; uniform vec3 uSunCol; uniform float uSunDisc; uniform float uSpikeAng;
-uniform float uVig; uniform float uSat;
+uniform float uVig; uniform float uSat; uniform float uGlareK; uniform float uToe; uniform float uSharp;
+uniform sampler2D tAO; uniform float uAOK; uniform float uGrade;
+uniform vec3 uVeil; uniform vec3 uVeilCol;
 varying vec2 vUv;
 ${SRGB}
 vec3 T(vec2 o){ return texture2D(tSrc, vUv + o * uTexel).rgb; }
@@ -234,11 +367,34 @@ vec3 glare(){
   return col * uSunCol * k;
 }
 #endif
+#ifdef VEIL
+/** Velo del sol fuera de cuadro (vista externa): la luz que entra al objetivo desde una fuente brillante apenas afuera del
+ *  encuadre se dispersa en las lentes y baña de un tibio tenue el borde de ese lado (lo que el parasol no alcanza a
+ *  cortar). Centro virtual más allá del borde, caída suave; uVeil.z es la intensidad en luz de escena. */
+vec3 veil(){
+  vec2 d = (vUv - uVeil.xy) * vec2(uAspect, 1.0);
+  float r2 = dot(d, d);
+  return uVeilCol * uVeil.z * (0.055 / (1.0 + r2 * 3.2) + 0.03 * exp(-sqrt(r2) * 4.5));
+}
+#endif
 void main(){
+  #ifdef AO_DEBUG
+  gl_FragColor = vec4(vec3(texture2D(tAO, vUv).r), 1.0); return;
+  #endif
   #ifdef FXAA
   vec3 base = fxaa();
   #else
   vec3 base = T(vec2(0.0));
+  #endif
+  #ifdef SHARPEN
+  {
+    // enfoque adaptativo (al estilo de RCAS): la cruz de vecinos fija el máximo realce que no produce halo
+    vec3 n = T(vec2(0.0, -1.0)), s = T(vec2(0.0, 1.0)), w = T(vec2(-1.0, 0.0)), e = T(vec2(1.0, 0.0));
+    vec3 mn = min(base, min(min(n, s), min(w, e))), mx = max(base, max(max(n, s), max(w, e)));
+    vec3 amp = clamp(min(mn, 1.0 - mx) / max(mx, 1e-3), 0.0, 1.0);
+    vec3 wgt = -sqrt(amp) * uSharp * 0.2;
+    base = clamp((base + (n + s + w + e) * wgt) / (1.0 + 4.0 * wgt), mn, mx);
+  }
   #endif
   vec3 c = toLin(base);
   vec3 add = vec3(0.0);
@@ -246,16 +402,47 @@ void main(){
   add += texture2D(tBloom, vUv).rgb * uBloomK;
   #endif
   #ifdef GLARE
-  add += glare();
+  add += glare() * uGlareK;
   #endif
-  // la luz agregada llena el margen que queda hasta el blanco (sin recorte duro, sin tocar la imagen de base)
-  vec3 head = max(1.0 - c, 0.0);
-  c += head * (1.0 - exp(-add / max(head, 1e-3)));
-  // gradación sutil: sombras apenas frías, altas luces apenas cálidas, un toque de saturación
+  #ifdef VEIL
+  add += veil();
+  #endif
+  float ao = 1.0;
+  #ifdef AO
+  {
+    // oclusión: sobre la luz de escena, plena en lo que está en sombra o a media luz (luz indirecta) y a medias en lo
+    // que da el sol de lleno (allí la luz directa domina, sólo queda el contacto)
+    vec4 a = texture2D(tAO, vUv);
+    if (a.g > 0.0) ao = mix(1.0, a.r, uAOK);
+  }
+  #endif
+  // la luz agregada se suma en luz de escena y se vuelve a pasar por la curva fílmica: sin recorte duro, el resplandor
+  // satura hacia el blanco como en una película, y donde no se agrega nada la imagen queda idéntica
+  if (max(add.r, max(add.g, add.b)) > 1e-4 || ao < 0.999) {
+    vec3 sc = acesInv(c);
+    float ls = luma(sc);
+    sc *= mix(ao, sqrt(ao), smoothstep(0.4, 2.5, ls));
+    c = acesC(sc + add);
+  }
+  // pie de la curva: negros profundos (el cielo y las sombras no quedan lavados) sin aplastar el detalle de las sombras
+  c = c * c * (1.0 + uToe) / (c + uToe);
+  // gradación con intención (como una LUT fílmica, pero analítica): sombras hacia el azul petróleo del espacio, altas
+  // luces hacia el cálido del sol, medios intactos; una curva en S suave en el logaritmo de la luminancia (contraste de
+  // película sin aplastar los extremos) y saturación algo mayor en los medios (menos en las altas luces, que en una
+  // película se desaturan hacia el blanco). uGrade = 0 la desactiva.
   float y = luma(c);
-  c = max(mix(vec3(y), c, uSat), 0.0);
-  c *= mix(vec3(0.975, 0.99, 1.035), vec3(1.0), smoothstep(0.0, 0.18, y));
-  c *= mix(vec3(1.0), vec3(1.025, 1.0, 0.972), smoothstep(0.35, 1.0, y));
+  {
+    float ly = log2(max(y, 1e-5)) - log2(0.18);
+    // más hondo hacia las sombras; hacia las altas luces, apenas y sólo en los medios (los blancos no se queman)
+    float kc = ly < 0.0 ? 0.11 : 0.08 * (1.0 - smoothstep(0.3, 0.85, y));
+    float ys = 0.18 * exp2(ly + uGrade * kc * ly * exp(-ly * ly / 18.0));
+    c *= ys / max(y, 1e-5);
+    y = ys;
+  }
+  c = max(mix(vec3(y), c, mix(uSat, 1.0, smoothstep(0.5, 1.0, y))), 0.0);
+  float sh = 1.0 - smoothstep(0.0, 0.14, y), hi = smoothstep(0.25, 1.0, y);
+  c *= mix(vec3(1.0), vec3(0.91, 0.98, 1.10), sh * uGrade);
+  c *= mix(vec3(1.0), vec3(1.06, 1.0, 0.935), hi * uGrade);
   // viñeteo óptico suave
   vec2 q = (vUv - 0.5) * vec2(min(uAspect, 2.2) / 1.7778, 1.0);
   c *= 1.0 - uVig * pow(clamp(length(q) * 1.3, 0.0, 1.0), 2.4);
@@ -270,9 +457,49 @@ void main(){
 export class PostFX {
   /** Destello del sol: posición (uv de la imagen), radio del disco (alto de pantalla), intensidad y color. */
   sun = { on: false, x: 0.5, y: 0.5, disc: 0, k: 0, col: new THREE.Color(1, 1, 1) };
+  /** Velo del sol fuera de cuadro: centro virtual (uv, fuera de [0, 1]), intensidad en luz de escena y color. */
+  veil = { k: 0, x: 0.5, y: 0.5, col: new THREE.Color(1, 1, 1) };
   quality: PostQuality = { bloomLevels: 6, glare: true, glareFine: true, fxaa: false };
-  /** Intensidad del resplandor (multiplica al promedio de las octavas). */
-  bloomK = 0.9;
+  /** Intensidad del resplandor (fracción de la luz de escena sobre el umbral que se reparte en el halo). */
+  bloomK = 0.085;
+  /** Umbral del resplandor en luz de escena estimada (inicio, ancho de la rodilla): sólo lo que satura la película. */
+  bloomThresh = new THREE.Vector2(2.3, 1.6);
+  /** Destello del sol: escala en luz de escena. */
+  glareK = 3.0;
+  /** Pie de la curva (0 = sin cambio): cuánto se hunden los negros casi negros. */
+  toe = 0.004;
+  /** Fuerza de la gradación de color (0 = neutra). */
+  grade = 1;
+  /**
+   * Oclusión ambiental de este cuadro: la pide la escena (beginAO → dibuja → endAO) con el radio de muestreo en metros
+   * (exterior ~1,6 m: módulos y radios; cabina ~0,22 m: marcos y tablero) y la fuerza. Se apaga sola cada cuadro.
+   */
+  ao = { on: false, radius: 1.5, k: 0.8, intensity: 1.6, tanX: 1, tanY: 1 };
+  readonly aoMat = aoNormalMaterial();
+  private aoND: THREE.WebGLRenderTarget | null = null;
+  private aoA: THREE.WebGLRenderTarget | null = null;
+  private aoB: THREE.WebGLRenderTarget | null = null;
+  private aoMatAO: THREE.ShaderMaterial | null = null;
+  private aoBlur: THREE.ShaderMaterial | null = null;
+  private aoN = 0;
+  private clearTmp = new THREE.Color();
+  /** Muestra la oclusión sola (depuración). */
+  aoDebug = false;
+  /**
+   * Fotómetro del sujeto (vista externa): la escena lo pide con want y el factor de exposición vigente (kNow); la
+   * lectura llega unos cuadros después (lectura asíncrona, sin frenar la GPU) en logL (log2 de la luz de escena media de
+   * la nave tal como se ve), clip (fracción de la imagen casi saturada), bg (fracción de la imagen ocupada por un fondo
+   * claro: un planeta de día) y k (el factor con que se midió).
+   */
+  meter = { want: false, kNow: 1, logL: NaN, clip: 0, bg: 0, cov: 0, hot: 0, k: 1, n: 0 };
+  private meterRT = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false });
+  private meterMat: THREE.ShaderMaterial | null = null;
+  private meterBuf = new Uint8Array(4);
+  private meterBusy = false;
+  private meterTick = 0;
+  private meterWait = 0;
+  private meterGen = 0;
+  private meterSync = false;
   private src: THREE.FramebufferTexture | null = null;
   private mips: THREE.WebGLRenderTarget[] = [];
   private vis = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
@@ -297,11 +524,75 @@ export class PostFX {
     this.comp = mk(COMP_F, {
       tSrc: { value: null }, tBloom: { value: null }, tVis: { value: this.vis.texture }, uTexel: { value: new THREE.Vector2() },
       uAspect: { value: 1 }, uBloomK: { value: 1 }, uTime: { value: 0 }, uSun: { value: new THREE.Vector4() }, uSunCol: { value: new THREE.Color() },
-      uSunDisc: { value: 0 }, uSpikeAng: { value: 0.27 }, uVig: { value: 0.2 }, uSat: { value: 1.05 },
+      uSunDisc: { value: 0 }, uSpikeAng: { value: 0.27 }, uVig: { value: 0.2 }, uSat: { value: 1.06 },
+      uGlareK: { value: this.glareK }, uToe: { value: this.toe }, uSharp: { value: 0 },
+      tAO: { value: null }, uAOK: { value: 0 }, uGrade: { value: this.grade },
+      uVeil: { value: new THREE.Vector3() }, uVeilCol: { value: new THREE.Color() },
     });
     this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.comp);
     this.quad.frustumCulled = false;
     this.quadScene.add(this.quad);
+  }
+
+  /**
+   * Prepara la pasada de normales y profundidad de la oclusión (media resolución de la imagen). La escena dibuja después
+   * lo que ocluye con aoMat como material de reemplazo y llama a endAO. Devuelve false si la calidad no la pide.
+   */
+  beginAO(r: THREE.WebGLRenderer, vp: number): boolean {
+    const n = this.quality.aoSamples ?? 0;
+    if (n <= 0) { this.ao.on = false; return false; }
+    const buf = r.getDrawingBufferSize(this.tmp);
+    const w = Math.max(1, Math.round(buf.x * vp * 0.5)), h = Math.max(1, Math.round(buf.y * vp * 0.5));
+    if (!this.aoND || this.aoND.width !== w || this.aoND.height !== h) {
+      this.aoND?.dispose(); this.aoA?.dispose(); this.aoB?.dispose();
+      const o = { type: THREE.HalfFloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false } as const;
+      this.aoND = new THREE.WebGLRenderTarget(w, h, { ...o, depthBuffer: true });
+      this.aoA = new THREE.WebGLRenderTarget(w, h, { ...o, depthBuffer: false });
+      this.aoB = new THREE.WebGLRenderTarget(w, h, { ...o, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false });
+    }
+    r.getClearColor(this.clearTmp); this.clearA = r.getClearAlpha();
+    r.setRenderTarget(this.aoND);
+    r.setClearColor(0x000000, 0);
+    r.clear(true, true, false);
+    this.ao.on = true;
+    return true;
+  }
+  private clearA = 1;
+  /** Cierra la pasada de normales: vuelve al lienzo (con su color de fondo). */
+  endAO(r: THREE.WebGLRenderer) {
+    r.setRenderTarget(null);
+    r.setClearColor(this.clearTmp, this.clearA);
+  }
+
+  private runAO(r: THREE.WebGLRenderer) {
+    const n = Math.max(4, Math.min(24, this.quality.aoSamples ?? 12));
+    const nd = this.aoND!, A = this.aoA!, B = this.aoB!;
+    if (!this.aoMatAO || this.aoN !== n) {
+      this.aoMatAO?.dispose();
+      this.aoN = n;
+      this.aoMatAO = new THREE.ShaderMaterial({
+        defines: { AO_N: n }, vertexShader: QUAD_V, fragmentShader: AO_F, depthTest: false, depthWrite: false, toneMapped: false, blending: THREE.NoBlending,
+        uniforms: { tND: { value: null }, uTexel: { value: new THREE.Vector2() }, uTan: { value: new THREE.Vector2() }, uRadius: { value: 1 }, uProj: { value: 1 }, uMaxPx: { value: 40 }, uK: { value: 1.6 } },
+      });
+    }
+    this.aoBlur ??= new THREE.ShaderMaterial({
+      vertexShader: QUAD_V, fragmentShader: AO_BLUR_F, depthTest: false, depthWrite: false, toneMapped: false, blending: THREE.NoBlending,
+      uniforms: { tSrc: { value: null }, uDir: { value: new THREE.Vector2() } },
+    });
+    const u = this.aoMatAO.uniforms, a = this.ao;
+    u.tND.value = nd.texture; (u.uTexel.value as THREE.Vector2).set(1 / nd.width, 1 / nd.height);
+    (u.uTan.value as THREE.Vector2).set(a.tanX, a.tanY);
+    u.uRadius.value = a.radius; u.uProj.value = nd.height * 0.5 / a.tanY;
+    u.uMaxPx.value = Math.max(12, nd.height * 0.07); u.uK.value = a.intensity;
+    this.pass(r, this.aoMatAO, A);
+    const b = this.aoBlur.uniforms;
+    b.tSrc.value = A.texture; (b.uDir.value as THREE.Vector2).set(1 / nd.width, 0);
+    this.pass(r, this.aoBlur, B);
+    b.tSrc.value = B.texture; (b.uDir.value as THREE.Vector2).set(0, 1 / nd.height);
+    this.pass(r, this.aoBlur, A);
+    // la última va a B (filtro lineal) para ampliarla a la imagen completa sin escalones
+    b.tSrc.value = A.texture; (b.uDir.value as THREE.Vector2).set(0.5 / nd.width, 0.5 / nd.height);
+    this.pass(r, this.aoBlur, B);
   }
 
   private pass(r: THREE.WebGLRenderer, mat: THREE.ShaderMaterial, target: THREE.WebGLRenderTarget | null) {
@@ -348,6 +639,7 @@ export class PostFX {
       this.ensureMips(bw, bh, n);
       const d0 = this.down0.uniforms;
       d0.tSrc.value = this.src; (d0.uTexel.value as THREE.Vector2).set(1 / w, 1 / h);
+      (d0.uThresh.value as THREE.Vector2).copy(this.bloomThresh);
       this.pass(r, this.down0, this.mips[0]);
       for (let i = 1; i < n; i++) {
         const u = this.down.uniforms, s = this.mips[i - 1];
@@ -361,6 +653,45 @@ export class PostFX {
         this.pass(r, this.up, this.mips[i]);
       }
     }
+    // ── oclusión ambiental (si la escena dibujó la pasada de normales en este cuadro) ──
+    const aoOn = this.ao.on && !!this.aoND && (q.aoSamples ?? 0) > 0;
+    if (aoOn) this.runAO(r);
+    this.ao.on = false;
+    // ── fotómetro (con la máscara de la pasada de normales; una lectura en curso a la vez, asíncrona) ──
+    // Si la lectura asíncrona no llega en 4 cuadros (el navegador sólo marca la barrera de la GPU al volver al bucle de
+    // eventos: con cuadros muy lentos o sin requestAnimationFrame puede no llegar nunca), se mide de nuevo y se lee al
+    // momento (1 píxel: una espera corta y rara); la lectura vieja, si llega, se descarta.
+    if (this.meterBusy && aoOn && this.meter.want && ++this.meterWait > 4) { this.meterGen++; this.meterBusy = false; this.meterSync = true; }
+    if (aoOn && this.meter.want && !this.meterBusy) {
+      this.meterTick++;
+      this.meterMat ??= new THREE.ShaderMaterial({
+        vertexShader: QUAD_V, fragmentShader: METER_F.replace('void main(){', SRGB + '\nvoid main(){'), depthTest: false, depthWrite: false, toneMapped: false, blending: THREE.NoBlending,
+        uniforms: { tSrc: { value: null }, tND: { value: null }, uInvK: { value: 1 } },
+      });
+      this.meterMat.uniforms.tSrc.value = this.src; this.meterMat.uniforms.tND.value = this.aoND!.texture;
+      this.meterMat.uniforms.uInvK.value = 1 / Math.max(0.05, this.meter.kNow);
+      this.pass(r, this.meterMat, this.meterRT);
+      const k = this.meter.kNow, gen = ++this.meterGen;
+      const take = () => {
+        const b = this.meterBuf, m = this.meter;
+        m.cov = b[2] / 255; m.clip = ((b[1] >> 4) / 15) ** 2; m.bg = (b[1] & 15) / 15; m.hot = b[3] / 255;
+        m.logL = b[0] > 0 ? b[0] / 255 * 16 - 12 : NaN; m.k = k; m.n++;
+      };
+      if (this.meterSync) {
+        // la lectura asíncrona pendiente deja enlazado su búfer de empaque: sin desenlazarlo, readPixels no escribe nada
+        const gl = r.getContext() as WebGL2RenderingContext;
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        r.readRenderTargetPixels(this.meterRT, 0, 0, 1, 1, this.meterBuf);
+        take();
+      } else {
+        this.meterBusy = true; this.meterWait = 0;
+        r.readRenderTargetPixelsAsync(this.meterRT, 0, 0, 1, 1, this.meterBuf).then(() => { if (gen === this.meterGen) take(); })
+          .catch(() => { /* contexto perdido: sin lectura */ }).finally(() => { if (gen === this.meterGen) this.meterBusy = false; });
+      }
+      // tras una lectura asíncrona que no llegó, las siguientes van al momento cada tanto (ver arriba)
+      this.meterSync = false;
+    }
+    this.meter.want = false;
     // ── visibilidad del sol ──
     const sun = this.sun, glare = q.glare && sun.on && sun.k > 1e-3;
     if (glare) {
@@ -370,14 +701,21 @@ export class PostFX {
       this.pass(r, this.visMat, this.vis);
     }
     // ── composición ──
-    const key = `${n > 0}|${glare}|${glare && q.glareFine}|${q.fxaa}`;
+    // enfoque: el pedido por la calidad (resolución de render < 100 %) más el de la resolución dinámica
+    const sharp = Math.min(0.6, (q.sharpen ?? 0) + Math.max(0, 1 - vp) * 0.8), sharpOn = sharp > 0.03 && !q.fxaa;
+    const veilOn = q.glare && this.veil.k > 2e-3;
+    const key = `${n > 0}|${glare}|${glare && q.glareFine}|${q.fxaa}|${sharpOn}|${aoOn}|${aoOn && this.aoDebug}|${veilOn}`;
     if (key !== this.compKey) {
       this.compKey = key;
       const def: Record<string, string> = {};
+      if (aoOn) def.AO = '';
+      if (aoOn && this.aoDebug) def.AO_DEBUG = '';
       if (n > 0) def.BLOOM = '';
       if (glare) def.GLARE = '';
       if (glare && q.glareFine) def.GLARE_FINE = '';
       if (q.fxaa) def.FXAA = '';
+      if (sharpOn) def.SHARPEN = '';
+      if (veilOn) def.VEIL = '';
       this.comp.defines = def; this.comp.needsUpdate = true;
     }
     const u = this.comp.uniforms;
@@ -388,6 +726,10 @@ export class PostFX {
     (u.uSun.value as THREE.Vector4).set(sun.x, sun.y, 0, glare ? sun.k : 0);
     (u.uSunCol.value as THREE.Color).copy(sun.col);
     u.uSunDisc.value = sun.disc;
+    u.uGlareK.value = this.glareK; u.uToe.value = this.toe; u.uSharp.value = sharp;
+    u.tAO.value = aoOn ? this.aoB!.texture : null; u.uAOK.value = this.ao.k; u.uGrade.value = this.grade;
+    (u.uVeil.value as THREE.Vector3).set(this.veil.x, this.veil.y, veilOn ? this.veil.k : 0);
+    (u.uVeilCol.value as THREE.Color).copy(this.veil.col);
     this.quad.material = this.comp;
     r.setRenderTarget(null);
     r.setViewport(0, 0, vw, vh);

@@ -17,29 +17,147 @@ import { INSTRUMENTS } from '../../sensors/instruments.ts';
 import { stationDef } from '../../universe/stations.ts';
 
 // Paleta: ámbar = principal, blanco = esencial, cian = navegación, rojo = emergencia, violeta = pliegue (ficción).
-export const COL = { bg: '#050604', amber: '#ffb347', amberDim: '#7a5a2c', amberFaint: '#3a2c16', white: '#eef2f5', grey: '#8e969c', cyan: '#59d8ff', cyanDim: '#245e70', red: '#ff4a3d', violet: '#b69bff', green: '#8be3a0' };
-const MONO = '"Cascadia Mono", Consolas, ui-monospace, monospace';
-const SANS = '"Segoe UI", system-ui, sans-serif';
+export const COL = { bg: '#050604', amber: '#ffb347', amberDim: '#9c7538', amberFaint: '#3a2c16', white: '#eef2f5', grey: '#8e969c', cyan: '#59d8ff', cyanDim: '#245e70', red: '#ff4a3d', violet: '#b69bff', green: '#8be3a0' };
+// Una sola familia para todas las pantallas (rótulos y valores): DIN de pantalla, cifras tabulares, nítida a tamaño chico.
+const SANS = 'Bahnschrift, "DIN Alternate", "Segoe UI", system-ui, sans-serif';
+const MONO = SANS;
 
 type Ctx = CanvasRenderingContext2D;
 
-function frame(scr: Screen, title: string, titleCol = COL.amberDim) {
+function rgba(hex: string, a: number) {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+}
+
+/**
+ * Fondo y marco de una pantalla multifunción: negro profundo con la retroiluminación apenas desigual de un panel real,
+ * retícula de fondo casi invisible, banda de título con acento de color y escuadras en las esquinas.
+ */
+function frame(scr: Screen, title: string, titleCol: string = COL.amber, right = '', rightCol: string = COL.grey) {
   const x = scr.ctx, W = scr.w, H = scr.h;
-  x.fillStyle = COL.bg; x.fillRect(0, 0, W, H);
-  // trama de píxeles muy tenue (pantalla real, no pegatina)
-  x.fillStyle = 'rgba(255,180,90,0.025)';
-  for (let y = 0; y < H; y += 4) x.fillRect(0, y, W, 1);
-  if (title) {
-    x.font = `600 ${Math.round(H * 0.075)}px ${SANS}`; x.fillStyle = titleCol; x.textBaseline = 'top'; x.textAlign = 'left';
-    x.fillText(title, W * 0.025, H * 0.035);
-    x.fillStyle = COL.amberFaint; x.fillRect(W * 0.025, H * 0.13, W * 0.95, 2);
+  x.globalAlpha = 1; x.globalCompositeOperation = 'source-over'; x.setLineDash([]); x.letterSpacing = '0px';
+  const g = x.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#0a0c0d'); g.addColorStop(1, '#030404');
+  x.fillStyle = g; x.fillRect(0, 0, W, H);
+  const rg = x.createRadialGradient(W * 0.5, H * 0.42, 0, W * 0.5, H * 0.42, Math.max(W, H) * 0.65);
+  rg.addColorStop(0, rgba(titleCol, 0.05)); rg.addColorStop(1, rgba(titleCol, 0));
+  x.fillStyle = rg; x.fillRect(0, 0, W, H);
+  // retícula de fondo (paso fijo en píxeles): da textura de instrumento sin competir con los datos
+  if (H > 160) {
+    const step = Math.round(H * 0.1);
+    x.fillStyle = 'rgba(255,255,255,0.022)';
+    for (let gx = step; gx < W; gx += step) x.fillRect(gx, 0, 1, H);
+    for (let gy = step; gy < H; gy += step) x.fillRect(0, gy, W, 1);
   }
+  if (title) {
+    const hh = H * 0.125;
+    const hg = x.createLinearGradient(0, 0, 0, hh);
+    hg.addColorStop(0, rgba(titleCol, 0.2)); hg.addColorStop(1, rgba(titleCol, 0.05));
+    x.fillStyle = hg; x.fillRect(0, 0, W, hh);
+    x.fillStyle = rgba(titleCol, 0.75); x.fillRect(0, hh - 2, W, 2);
+    x.fillStyle = titleCol; x.fillRect(W * 0.016, hh * 0.22, Math.max(4, W * 0.006), hh * 0.56);
+    x.font = `700 ${Math.round(hh * 0.58)}px ${SANS}`; x.letterSpacing = `${Math.round(hh * 0.07)}px`;
+    x.fillStyle = titleCol; x.textAlign = 'left'; x.textBaseline = 'middle';
+    x.fillText(title, W * 0.034, hh * 0.54);
+    const tw = x.measureText(title).width;
+    x.letterSpacing = '0px';
+    if (right) {
+      x.font = `600 ${Math.round(hh * 0.56)}px ${SANS}`;
+      x.fillStyle = rightCol; x.textAlign = 'right';
+      x.fillText(fitText(x, right, W * 0.94 - tw - W * 0.08), W * 0.976, hh * 0.54);
+    }
+  }
+  // escuadras de las esquinas inferiores
+  const cl = Math.min(W, H) * 0.06, m = 5;
+  x.strokeStyle = rgba(titleCol, 0.4); x.lineWidth = 2;
+  x.beginPath();
+  x.moveTo(m, H - m - cl); x.lineTo(m, H - m); x.lineTo(m + cl, H - m);
+  x.moveTo(W - m - cl, H - m); x.lineTo(W - m, H - m); x.lineTo(W - m, H - m - cl);
+  x.stroke();
+  x.textBaseline = 'alphabetic';
   return x;
 }
 
 function txt(x: Ctx, s: string, px: number, py: number, size: number, col: string, align: CanvasTextAlign = 'left', font = MONO, weight = 500) {
   x.font = `${weight} ${Math.round(size)}px ${font}`; x.fillStyle = col; x.textAlign = align; x.textBaseline = 'alphabetic';
   x.fillText(s, px, py);
+}
+
+/** Rótulo de dato: versalitas espaciadas, tenues (jerarquía clara frente al valor). */
+function label(x: Ctx, s: string, px: number, py: number, size: number, col: string = COL.amberDim, align: CanvasTextAlign = 'left') {
+  x.letterSpacing = `${Math.max(1, Math.round(size * 0.1))}px`;
+  txt(x, s, px, py, size, col, align, SANS, 600);
+  x.letterSpacing = '0px';
+}
+
+/**
+ * Valor con su unidad separada (número grande en monoespaciada, unidad chica y tenue), alineado a la derecha en `right`.
+ * Si no entra en `maxW`, se achica. Devuelve el ancho usado.
+ */
+function value(x: Ctx, s: string, right: number, py: number, size: number, col: string, maxW = 1e9, unitCol = 'rgba(255,200,130,0.72)'): number {
+  const sp = s.lastIndexOf(' ');
+  let num = s, unit = '';
+  if (sp > 0 && !/\d/.test(s.slice(sp + 1))) { num = s.slice(0, sp); unit = s.slice(sp + 1); }
+  const meas = (k: number) => {
+    x.font = `600 ${Math.round(size * k)}px ${MONO}`; const a = x.measureText(num).width;
+    x.font = `600 ${Math.round(size * k * 0.6)}px ${SANS}`; const b = unit ? x.measureText(unit).width + size * k * 0.16 : 0;
+    return a + b;
+  };
+  let k = 1, w = meas(1);
+  while (w > maxW && k > 0.55) { k -= 0.05; w = meas(k); }
+  const sz = size * k;
+  let ux = right;
+  if (unit) {
+    txt(x, unit, right, py, sz * 0.6, unitCol, 'right', SANS, 600);
+    x.font = `600 ${Math.round(sz * 0.6)}px ${SANS}`;
+    ux = right - x.measureText(unit).width - sz * 0.16;
+  }
+  txt(x, num, ux, py, sz, col, 'right', MONO, 600);
+  return w;
+}
+
+/** Recuadro de estado: relleno tenue del color, borde fino y barra de acento a la izquierda. */
+function chip(x: Ctx, px: number, py: number, w: number, h: number, col: string, a = 0.13) {
+  x.fillStyle = rgba(col, a); x.beginPath(); x.roundRect(px, py, w, h, Math.min(6, h * 0.2)); x.fill();
+  x.strokeStyle = rgba(col, 0.35); x.lineWidth = 1.5; x.stroke();
+  x.fillStyle = col; x.fillRect(px, py + h * 0.15, Math.max(3, h * 0.07), h * 0.7);
+}
+
+// ── Acabado de pantalla: resplandor del fósforo (bloom suave) y caída de brillo hacia los bordes ────────────────
+// El texto y los trazos brillantes "sangran" luz como en una pantalla real vista a través del vidrio. Se calcula con
+// dos copias reducidas del propio lienzo (1/4 y 1/10) sumadas encima: barato (sólo escalados en la GPU del lienzo).
+const GLOW = new WeakMap<HTMLCanvasElement, HTMLCanvasElement[]>();
+let screenFx = true;
+/** Activa o desactiva el acabado de pantallas (resplandor y viñeta). */
+export function setScreenFx(on: boolean) { screenFx = on; }
+
+function finish(scr: Screen, k = 1) {
+  if (!screenFx) return;
+  const x = scr.ctx, W = scr.w, H = scr.h;
+  let lv = GLOW.get(scr.canvas);
+  if (!lv) {
+    lv = [2, 4, 10].map(d => { const c = document.createElement('canvas'); c.width = Math.max(2, Math.round(W / d)); c.height = Math.max(2, Math.round(H / d)); return c; });
+    GLOW.set(scr.canvas, lv);
+  }
+  let src: HTMLCanvasElement = scr.canvas;
+  for (const c of lv) {
+    const cx = c.getContext('2d')!;
+    cx.globalCompositeOperation = 'copy'; cx.imageSmoothingEnabled = true;
+    cx.drawImage(src, 0, 0, c.width, c.height);
+    src = c;
+  }
+  x.save();
+  x.globalCompositeOperation = 'lighter'; x.imageSmoothingEnabled = true;
+  x.globalAlpha = 0.16 * k; x.drawImage(lv[1], 0, 0, W, H);
+  x.globalAlpha = 0.26 * k; x.drawImage(lv[2], 0, 0, W, H);
+  x.restore();
+  // viñeta elíptica: la retroiluminación cae un poco hacia los bordes
+  x.save();
+  x.translate(W / 2, H / 2); x.scale(W / 2, H / 2);
+  const vg = x.createRadialGradient(0, 0, 0.55, 0, 0, 1.5);
+  vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,0.5)');
+  x.fillStyle = vg; x.fillRect(-1, -1, 2, 2);
+  x.restore();
 }
 
 function fitText(x: Ctx, s: string, maxW: number): string {
@@ -49,10 +167,23 @@ function fitText(x: Ctx, s: string, maxW: number): string {
   return t + '…';
 }
 
+/** Barra segmentada (indicador de instrumento): celdas con separación, la última encendida en proporción; marca opcional. */
 function bar(x: Ctx, px: number, py: number, w: number, h: number, f: number, col: string, mark?: number) {
-  x.fillStyle = COL.amberFaint; x.fillRect(px, py, w, h);
-  x.fillStyle = col; x.fillRect(px, py, w * Math.max(0, Math.min(1, f)), h);
-  if (mark !== undefined) { x.fillStyle = COL.white; x.fillRect(px + w * mark - 1, py - 3, 2, h + 6); }
+  const fc = Math.max(0, Math.min(1, f));
+  const n = Math.max(6, Math.min(40, Math.round(w / Math.max(6, h * 1.5))));
+  const gap = Math.max(1.5, (w / n) * 0.2), sw = (w - gap * (n - 1)) / n;
+  const lit = fc * n;
+  for (let i = 0; i < n; i++) {
+    const sx = px + i * (sw + gap);
+    x.fillStyle = rgba(col, 0.13); x.fillRect(sx, py, sw, h);
+    const a = Math.max(0, Math.min(1, lit - i));
+    if (a > 0) { x.fillStyle = col; x.fillRect(sx, py, sw * a, h); }
+  }
+  if (mark !== undefined) {
+    const mx = px + w * mark;
+    x.fillStyle = '#000'; x.fillRect(mx - 3, py - 3, 6, h + 6);
+    x.fillStyle = COL.white; x.fillRect(mx - 1.5, py - 3, 3, h + 6);
+  }
 }
 
 /** Encendido/arranque: atenúa y muestra la secuencia de arranque. Devuelve false si la pantalla está apagada. */
@@ -61,41 +192,51 @@ export function powerOverlay(scr: Screen, now: number): boolean {
   if (scr.power <= 0.02) { x.fillStyle = '#000'; x.fillRect(0, 0, scr.w, scr.h); return false; }
   const age = now - scr.bootAt;
   if (age < 1.1) {
-    x.fillStyle = COL.bg; x.fillRect(0, 0, scr.w, scr.h);
+    const W = scr.w, H = scr.h;
+    x.fillStyle = COL.bg; x.fillRect(0, 0, W, H);
     const k = Math.min(1, age / 0.9);
-    x.fillStyle = COL.amberDim; x.fillRect(0, scr.h * (1 - k) * 0.5, scr.w, Math.max(2, scr.h * k));
-    txt(x, 'AUTOPRUEBA…', scr.w / 2, scr.h * 0.55, scr.h * 0.14, COL.amber, 'center');
+    // barrido de encendido de la retroiluminación y barra de autoprueba segmentada
+    x.fillStyle = rgba(COL.amber, 0.08); x.fillRect(0, H * (1 - k) * 0.5, W, Math.max(2, H * k));
+    x.fillStyle = rgba(COL.amber, 0.6); x.fillRect(0, H * 0.5 - 1, W * k, 2);
+    const tall = H > 160;
+    txt(x, 'AUTOPRUEBA', W / 2, H * (tall ? 0.45 : 0.7), H * (tall ? 0.1 : 0.5), COL.amber, 'center', SANS, 700);
+    if (tall) bar(x, W * 0.3, H * 0.56, W * 0.4, H * 0.035, k, COL.amber);
+    finish(scr, 0.8);
     return false;
   }
   return true;
 }
 
 export function dimOverlay(scr: Screen) {
+  finish(scr);
   if (scr.power < 0.999) { scr.ctx.fillStyle = `rgba(0,0,0,${(1 - scr.power) * 0.85})`; scr.ctx.fillRect(0, 0, scr.w, scr.h); }
 }
 
 // ── OBJETIVO (frente izquierdo) ─────────────────────────────────────────────────
 export function drawTarget(scr: Screen, sim: Simulation) {
-  const x = frame(scr, 'OBJETIVO');
   const W = scr.w, H = scr.h;
   const s = sim.ship;
   const tr = sim.targetId ? sim.kb.tracks.get(sim.targetId) : null;
   const nav = sim.navCtx;
   if (!tr || !nav?.target || s.systemId === 'transito') {
-    txt(x, s.systemId === 'transito' ? 'EN TRÁNSITO' : 'SIN OBJETIVO', W / 2, H * 0.52, H * 0.13, COL.amber, 'center', SANS, 600);
-    txt(x, s.systemId === 'transito' ? '' : 'Tab o clic sobre él en el cielo', W / 2, H * 0.68, H * 0.075, COL.grey, 'center', SANS);
+    const x = frame(scr, 'OBJETIVO');
+    // retícula vacía de fondo: la pantalla "espera" un objetivo
+    const cx = W / 2, cy = H * 0.56, r = H * 0.3;
+    x.strokeStyle = rgba(COL.amber, 0.12); x.lineWidth = 2;
+    x.beginPath(); x.arc(cx, cy, r, 0, 7); x.stroke();
+    x.beginPath(); x.arc(cx, cy, r * 0.55, 0, 7); x.stroke();
+    x.beginPath(); x.moveTo(cx - r * 1.25, cy); x.lineTo(cx - r * 0.2, cy); x.moveTo(cx + r * 0.2, cy); x.lineTo(cx + r * 1.25, cy); x.stroke();
+    txt(x, s.systemId === 'transito' ? 'EN TRÁNSITO' : 'SIN OBJETIVO', W / 2, H * 0.55, H * 0.12, COL.amber, 'center', SANS, 700);
+    txt(x, s.systemId === 'transito' ? '' : 'Tab o clic sobre él en el cielo', W / 2, H * 0.68, H * 0.065, COL.grey, 'center', SANS, 500);
     return;
   }
+  const x = frame(scr, 'OBJETIVO', COL.amber, tr.name.toUpperCase(), COL.white);
   const t = nav.target;
   const d = len(t.rRel);
   const vrel = len(t.vRel);
-  const closing = -dot(t.vRel, norm(t.rRel)) * -1 * -1; // >0: acercándose
-  const cl = dot(scale(t.vRel, -1), norm(t.rRel));
-  void closing;
-  x.font = `600 ${Math.round(H * 0.1)}px ${SANS}`;
-  txt(x, fitText(x, tr.name.toUpperCase(), W * 0.6), W * 0.25, H * 0.1, H * 0.075, COL.white, 'left', SANS, 600);
+  const cl = dot(scale(t.vRel, -1), norm(t.rRel)); // >0: acercándose
   // valores principales
-  const L = W * 0.03, colV = W * 0.6;
+  const L = W * 0.035, colV = W * 0.61;
   const rows: [string, string, string][] = [
     ['DIST', fmtKm(d), COL.white],
     ['V REL', fmtSpeed(vrel), COL.white],
@@ -103,9 +244,12 @@ export function drawTarget(scr: Screen, sim: Simulation) {
   ];
   rows.forEach(([k, v, c], i) => {
     const y = H * (0.33 + i * 0.165);
-    txt(x, k, L, y, H * 0.065, COL.amberDim, 'left', SANS, 600);
-    txt(x, v, colV, y, H * 0.12, c, 'right', MONO, 600);
+    label(x, k, L, y, H * 0.066);
+    value(x, v, colV, y, H * 0.13, c, colV - L - W * 0.15);
+    x.fillStyle = 'rgba(255,190,110,0.09)'; x.fillRect(L, y + H * 0.04, colV - L, 1.5);
   });
+  // separador entre datos y gráfico
+  x.fillStyle = 'rgba(255,190,110,0.12)'; x.fillRect(W * 0.655, H * 0.17, 1.5, H * 0.75);
   // estado de encuentro / acople
   let state = '', stCol = COL.amber;
   const burn = sim.ap.burn;
@@ -122,18 +266,24 @@ export function drawTarget(scr: Screen, sim: Simulation) {
   } else if (s.docked) { state = 'ACOPLADA'; stCol = COL.cyan; }
   else if (d < 5e3 && stationDef(sim.targetId)) state = 'LISTO PARA APROXIMACIÓN';
   else if (d < 2e7 && tr.parent) state = 'ENCUENTRO: usar NAV [1]';
-  if (state) txt(x, fitText(x, state, W * 0.62), L, H * 0.86, H * 0.07, stCol, 'left', SANS, 600);
+  if (state) {
+    x.font = `700 ${Math.round(H * 0.062)}px ${SANS}`;
+    const st = fitText(x, state, W * 0.56);
+    chip(x, L - W * 0.008, H * 0.795, Math.min(W * 0.6, x.measureText(st).width + W * 0.05), H * 0.095, stCol);
+    txt(x, st, L + W * 0.016, H * 0.865, H * 0.062, stCol, 'left', SANS, 700);
+  }
   // criterios de captura (sólo cerca del puerto)
   if (stationDef(sim.targetId) && d < 150 && !s.docked) {
     const fwd = qRotate(s.q, v3(1, 0, 0));
     const ang = t.portAxis ? Math.acos(Math.max(-1, Math.min(1, dot(fwd, scale(norm(t.portAxis), -1))))) * 57.3 : 99;
     const ok = [d < DOCK_CONTACT, vrel < 0.35, ang < 10];
-    ['CONTACTO', 'VEL <0,35', 'ÁNG <10°'].forEach((k, i) => txt(x, `${ok[i] ? '■' : '□'} ${k}`, L + i * W * 0.21, H * 0.96, H * 0.055, ok[i] ? COL.cyan : COL.grey, 'left', SANS, 600));
+    ['CONTACTO', 'VEL <0,35', 'ÁNG <10°'].forEach((k, i) => txt(x, `${ok[i] ? '■' : '□'} ${k}`, L + i * W * 0.21, H * 0.965, H * 0.064, ok[i] ? COL.cyan : COL.grey, 'left', SANS, 600));
   } else {
     const p = sim.kb.predict(tr.id, sim.t);
     const age = sim.t - tr.lastEmit;
     const ageTxt = !Number.isFinite(age) ? '' : age > 3e7 ? `dato de hace ${fmt(age / 3.15576e7, 1)} años` : age > 3600 ? `dato de hace ${fmtDuration(age)}` : 'dato reciente';
-    txt(x, `σ ${p ? fmtKm(p.sigma) : '—'} · ${ageTxt}${tr.status !== 'observado' ? ' · ' + tr.status.toUpperCase() : ''}`, L, H * 0.96, H * 0.05, tr.status === 'observado' ? COL.grey : COL.violet, 'left', SANS);
+    x.font = `500 ${Math.round(H * 0.062)}px ${SANS}`;
+    txt(x, fitText(x, `σ ${p ? fmtKm(p.sigma) : '—'} · ${ageTxt}${tr.status !== 'observado' ? ' · ' + tr.status.toUpperCase() : ''}`, W * 0.6), L, H * 0.965, H * 0.062, tr.status === 'observado' ? COL.grey : COL.violet, 'left', SANS);
   }
   // representación del objetivo + esfera de marcación (dónde está respecto de la proa)
   const cx = W * 0.82, cy = H * 0.5, R = H * 0.2;
@@ -142,12 +292,26 @@ export function drawTarget(scr: Screen, sim: Simulation) {
   const off = Math.acos(Math.max(-1, Math.min(1, rb.x)));
   const r2 = Math.hypot(rb.y, rb.z) || 1;
   const bx = cx + (-rb.y / r2) * Math.min(1, off / Math.PI) * R * 0.95, by = cy + R * 0.95 + (-rb.z / r2) * Math.min(1, off / Math.PI) * R * 0.95;
+  // esfera de marcación: fondo, anillos (90° y 180° de la proa), cruz y marcas cada 45°
+  const bcx = cx, bcy = cy + R * 0.95, BR = R * 0.95;
+  const bg = x.createRadialGradient(bcx, bcy - BR * 0.3, BR * 0.1, bcx, bcy, BR);
+  bg.addColorStop(0, 'rgba(255,179,71,0.1)'); bg.addColorStop(1, 'rgba(255,179,71,0.02)');
+  x.fillStyle = bg; x.beginPath(); x.arc(bcx, bcy, BR, 0, 7); x.fill();
   x.strokeStyle = COL.amberDim; x.lineWidth = 2;
-  x.beginPath(); x.arc(cx, cy + R * 0.95, R * 0.95, 0, 7); x.stroke();
-  x.beginPath(); x.arc(cx, cy + R * 0.95, R * 0.475, 0, 7); x.stroke();
-  x.fillStyle = rb.x >= 0 ? COL.cyan : COL.amber;
-  x.beginPath(); x.arc(bx, by, H * 0.025, 0, 7); x.fill();
-  txt(x, `${fmt(off * 57.3, 0)}° de la proa`, cx, H * 0.985, H * 0.045, COL.grey, 'center', SANS);
+  x.beginPath(); x.arc(bcx, bcy, BR, 0, 7); x.stroke();
+  x.strokeStyle = rgba(COL.amber, 0.3); x.lineWidth = 1.5;
+  x.beginPath(); x.arc(bcx, bcy, BR * 0.5, 0, 7); x.stroke();
+  x.beginPath(); x.moveTo(bcx - BR, bcy); x.lineTo(bcx + BR, bcy); x.moveTo(bcx, bcy - BR); x.lineTo(bcx, bcy + BR); x.stroke();
+  x.strokeStyle = COL.amberDim; x.lineWidth = 2;
+  x.beginPath();
+  for (let a = 0; a < 360; a += 45) { const c = Math.cos(a * Math.PI / 180), sn = Math.sin(a * Math.PI / 180); x.moveTo(bcx + c * BR, bcy + sn * BR); x.lineTo(bcx + c * BR * 0.9, bcy + sn * BR * 0.9); }
+  x.stroke();
+  const dotCol = rb.x >= 0 ? COL.cyan : COL.amber;
+  x.strokeStyle = rgba(dotCol, 0.5); x.lineWidth = 2;
+  x.beginPath(); x.arc(bx, by, H * 0.045, 0, 7); x.stroke();
+  x.fillStyle = dotCol;
+  x.beginPath(); x.arc(bx, by, H * 0.024, 0, 7); x.fill();
+  txt(x, `${fmt(off * 57.3, 0)}° PROA`, cx, H * 0.965, H * 0.062, COL.grey, 'center', SANS, 600);
 }
 
 function drawIcon(x: Ctx, kind: string, cx: number, cy: number, r: number, id: string) {
@@ -176,9 +340,9 @@ function drawIcon(x: Ctx, kind: string, cx: number, cy: number, r: number, id: s
 export interface TacticalView { range: number }
 
 export function drawTactical(scr: Screen, sim: Simulation, view: TacticalView) {
-  const x = frame(scr, 'TÁCTICA · MODELO', COL.cyanDim);
-  const W = scr.w, H = scr.h;
   const s = sim.ship;
+  const x = frame(scr, 'TÁCTICA · MODELO', COL.cyan, s.systemId === 'transito' ? '' : `alcance ${fmtKm(view.range)}`, COL.cyanDim);
+  const W = scr.w, H = scr.h;
   if (s.systemId === 'transito') {
     const tr = sim.warp.transit;
     txt(x, 'BURBUJA DE PLIEGUE', W / 2, H * 0.42, H * 0.11, COL.violet, 'center', SANS, 600);
@@ -211,6 +375,26 @@ export function drawTactical(scr: Screen, sim: Simulation, view: TacticalView) {
     const px = cx - b * 1.35, base = cy - a * 0.55;
     return { x: px, y: base - c * 0.8, base, d };
   };
+  // plano del sistema: disco iluminado, radios cada 30° y escala de marcación cada 10° en el anillo exterior
+  {
+    const RR = comp(range) * Rpx;
+    x.save(); x.translate(cx, cy); x.scale(1.35, 0.55);
+    const pg = x.createRadialGradient(0, 0, 0, 0, 0, RR);
+    pg.addColorStop(0, 'rgba(89,216,255,0.09)'); pg.addColorStop(0.7, 'rgba(89,216,255,0.035)'); pg.addColorStop(1, 'rgba(89,216,255,0.0)');
+    x.fillStyle = pg; x.beginPath(); x.arc(0, 0, RR, 0, 7); x.fill();
+    x.restore();
+    x.strokeStyle = 'rgba(89,216,255,0.1)'; x.lineWidth = 1.5; x.beginPath();
+    for (let a = 0; a < 360; a += 30) { const c = Math.cos(a * Math.PI / 180), sn = Math.sin(a * Math.PI / 180); x.moveTo(cx, cy); x.lineTo(cx + c * RR * 1.35, cy + sn * RR * 0.55); }
+    x.stroke();
+    x.strokeStyle = 'rgba(89,216,255,0.45)'; x.lineWidth = 1.5; x.beginPath();
+    for (let a = 0; a < 360; a += 10) {
+      const c = Math.cos(a * Math.PI / 180), sn = Math.sin(a * Math.PI / 180), k = a % 30 === 0 ? 0.93 : 0.965;
+      x.moveTo(cx + c * RR * 1.35, cy + sn * RR * 0.55); x.lineTo(cx + c * RR * 1.35 * k, cy + sn * RR * 0.55 * k);
+    }
+    x.stroke();
+    // proa: hacia arriba en esta vista
+    x.fillStyle = COL.cyan; x.beginPath(); x.moveTo(cx, cy - RR * 0.55 - 2); x.lineTo(cx - 7, cy - RR * 0.55 - 13); x.lineTo(cx + 7, cy - RR * 0.55 - 13); x.closePath(); x.fill();
+  }
   // anillos de distancia (logarítmicos) en el plano
   x.lineWidth = 1.5;
   let lastLx = -1e9;
@@ -220,7 +404,7 @@ export function drawTactical(scr: Screen, sim: Simulation, view: TacticalView) {
     x.beginPath(); x.ellipse(cx, cy, rr * 1.35, rr * 0.55, 0, 0, 7); x.stroke();
     // rótulo en el extremo derecho del anillo, sólo si no se pisa con el anterior
     const lx = cx + rr * 1.35 + 4;
-    if (lx - lastLx > H * 0.2 && lx < W * 0.9) { txt(x, fmtKm(range * f), lx, cy + H * 0.015, H * 0.04, COL.cyanDim, 'left', SANS); lastLx = lx; }
+    if (lx - lastLx > H * 0.24 && lx < W * 0.88) { txt(x, fmtKm(range * f), lx, cy + H * 0.02, H * 0.055, '#3f93ab', 'left', SANS, 600); lastLx = lx; }
   }
   // trayectoria prevista alrededor de la referencia (Kepler del modelo)
   if (ref && ref.mu > 0) {
@@ -239,7 +423,8 @@ export function drawTactical(scr: Screen, sim: Simulation, view: TacticalView) {
     const vr = norm(rel0.v);
     const vp = proj(scale(vr, range * 0.12));
     x.strokeStyle = COL.cyan; x.lineWidth = 3; x.beginPath(); x.moveTo(cx, cy); x.lineTo(vp.x, vp.y); x.stroke();
-    txt(x, `v ${fmtSpeed(len(rel0.v))} rel. ${ref.name}`, W * 0.03, H * 0.96, H * 0.05, COL.cyan, 'left', SANS);
+    label(x, 'V', W * 0.03, H * 0.965, H * 0.058, COL.cyanDim);
+    txt(x, `${fmtSpeed(len(rel0.v))} · ${ref.name}`, W * 0.03 + H * 0.07, H * 0.965, H * 0.066, COL.cyan, 'left', SANS, 600);
   }
   // contactos conocidos (posición predicha + elipse de incertidumbre)
   const items: { p: ReturnType<typeof proj>; name: string; col: string; sig: number; isT: boolean; dash: boolean }[] = [];
@@ -268,7 +453,7 @@ export function drawTactical(scr: Screen, sim: Simulation, view: TacticalView) {
   // rótulos sin superposición: primero el objetivo y los más cercanos; los que no entran quedan como punto
   const placed: { x0: number; y0: number; x1: number; y1: number }[] = [{ x0: cx - 14, y0: cy - 16, x1: cx + 14, y1: cy + 12 }];
   for (const it of [...items].sort((a, b) => (b.isT ? 1 : 0) - (a.isT ? 1 : 0) || a.p.d - b.p.d)) {
-    const size = H * (it.isT ? 0.055 : 0.045);
+    const size = H * (it.isT ? 0.068 : 0.058);
     x.font = `${it.isT ? 600 : 400} ${Math.round(size)}px ${SANS}`;
     const w = x.measureText(it.name).width;
     let lx = it.p.x + 10, ly = it.p.y - 8;
@@ -282,8 +467,7 @@ export function drawTactical(scr: Screen, sim: Simulation, view: TacticalView) {
   x.beginPath(); x.moveTo(cx, cy - 13); x.lineTo(cx + 8, cy + 8); x.lineTo(cx, cy + 3); x.lineTo(cx - 8, cy + 8); x.closePath(); x.fill();
   const upB = qRotate(s.q, v3(0, 0, 1));
   const tilt = dot(fwd, nrm);
-  txt(x, `proa ${tilt >= 0 ? '+' : ''}${fmt(Math.asin(Math.max(-1, Math.min(1, tilt))) * 57.3, 0)}° sobre el plano · techo ${dot(upB, nrm) >= 0 ? 'arriba' : 'abajo'}`, W * 0.97, H * 0.96, H * 0.045, COL.grey, 'right', SANS);
-  txt(x, `alcance ${fmtKm(range)}`, W * 0.97, H * 0.1, H * 0.05, COL.cyanDim, 'right', SANS);
+  txt(x, `PROA ${tilt >= 0 ? '+' : ''}${fmt(Math.asin(Math.max(-1, Math.min(1, tilt))) * 57.3, 0)}° · TECHO ${dot(upB, nrm) >= 0 ? '▲' : '▼'}`, W * 0.97, H * 0.965, H * 0.06, COL.grey, 'right', SANS, 600);
   // vector de maniobra activo
   if (sim.ap.burn?.active) {
     const p = proj(scale(norm(sim.ap.burn.dvRemaining), range * 0.1));
@@ -310,17 +494,21 @@ export function warnings(sim: Simulation): { text: string; level: 'red' | 'amber
 }
 
 export function drawStatus(scr: Screen, sim: Simulation) {
-  const x = frame(scr, 'NAVE');
-  const W = scr.w, H = scr.h;
   const s = sim.ship, t = s.tel;
+  const x = frame(scr, 'NAVE', COL.amber, (s.model ?? 'golondrina').toUpperCase(), COL.grey);
+  const W = scr.w, H = scr.h;
   // Δv por etapas (los tanques desmontables se sueltan al vaciarse), sin la reserva
   const dv = fsDv(fuelState(s), 0);
-  const L = W * 0.03, C2 = W * 0.52;
+  const L = W * 0.035, C2 = W * 0.525;
+  const CW = W * 0.44;
   const row = (col: number, i: number, k: string, v: string, f: number | null, c = COL.white, mark?: number, barCol = COL.amber) => {
-    const y = H * (0.25 + i * 0.155);
-    txt(x, k, col, y, H * 0.055, COL.amberDim, 'left', SANS, 600);
-    txt(x, v, col + W * 0.44, y, H * 0.085, c, 'right', MONO, 600);
-    if (f !== null) bar(x, col, y + H * 0.02, W * 0.44, H * 0.022, f, barCol, mark);
+    const y = H * (0.255 + i * 0.152);
+    const ls = H * 0.056;
+    label(x, k, col, y, ls);
+    x.letterSpacing = `${Math.max(1, Math.round(ls * 0.1))}px`; x.font = `600 ${Math.round(ls)}px ${SANS}`;
+    const lw = x.measureText(k).width; x.letterSpacing = '0px';
+    value(x, v, col + CW, y, H * 0.1, c, CW - lw - W * 0.02);
+    if (f !== null) bar(x, col, y + H * 0.028, CW, H * 0.028, f, barCol, mark);
   };
   row(L, 0, 'POTENCIA', `${fmt(t.powerGen / 1e3, 0)}/${fmt(t.powerLoad / 1e3, 0)} kW`, t.powerLoad / Math.max(1, t.powerGen + (s.docked ? 500e3 : 0)), t.powerShed.length ? COL.red : COL.white);
   row(L, 1, 'BATERÍA', `${fmt(s.battery / SHIP.battery.capacity * 100, 0)} %`, s.battery / SHIP.battery.capacity);
@@ -336,10 +524,15 @@ export function drawStatus(scr: Screen, sim: Simulation) {
   const ws = warnings(sim);
   if (ws.length) {
     const w0 = ws.sort((a, b) => (a.level === 'red' ? 0 : 1) - (b.level === 'red' ? 0 : 1))[0];
-    x.fillStyle = w0.level === 'red' ? 'rgba(255,74,61,0.18)' : 'rgba(255,179,71,0.12)'; x.fillRect(0, H * 0.86, W, H * 0.14);
-    x.font = `600 ${Math.round(H * 0.07)}px ${SANS}`;
-    txt(x, fitText(x, `${w0.level === 'red' ? '▲ ' : '△ '}${w0.text}${ws.length > 1 ? `  (+${ws.length - 1})` : ''}`, W * 0.94), L, H * 0.955, H * 0.07, w0.level === 'red' ? COL.red : COL.amber, 'left', SANS, 600);
-  } else txt(x, s.docked ? `Umbilical de ${stationDef(s.docked)?.short ?? 'la estación'} conectado` : 'Sin advertencias', L, H * 0.955, H * 0.06, COL.grey, 'left', SANS);
+    const wc = w0.level === 'red' ? COL.red : COL.amber;
+    chip(x, W * 0.02, H * 0.86, W * 0.96, H * 0.12, wc, w0.level === 'red' ? 0.2 : 0.13);
+    x.font = `700 ${Math.round(H * 0.065)}px ${SANS}`;
+    txt(x, fitText(x, `${w0.level === 'red' ? '▲ ' : '△ '}${w0.text}${ws.length > 1 ? `  (+${ws.length - 1})` : ''}`, W * 0.9), L + W * 0.01, H * 0.945, H * 0.065, wc, 'left', SANS, 700);
+  } else {
+    const ok = s.docked ? `Umbilical de ${stationDef(s.docked)?.short ?? 'la estación'} conectado` : 'Sin advertencias';
+    x.fillStyle = s.docked ? COL.cyan : COL.green; x.beginPath(); x.arc(L + H * 0.018, H * 0.935, H * 0.016, 0, 7); x.fill();
+    txt(x, ok, L + H * 0.055, H * 0.958, H * 0.066, COL.grey, 'left', SANS, 500);
+  }
 }
 
 // ── FRANJA DE PROPULSIÓN Y PLIEGUE (fascia) ─────────────────────────────────────
@@ -363,8 +556,11 @@ export function drawStrip(scr: Screen, sim: Simulation) {
   const applied = act ? act.thrustMain / SHIP.main.thrust : 0;
   const rcs = act ? act.mdotRcs > 1e-5 : false;
   const fs = H * 0.42;
+  // separadores de grupo (empuje · modo y asistente · pliegue)
+  x.fillStyle = 'rgba(255,190,110,0.16)';
+  for (const sx of [0.172, 0.575]) x.fillRect(W * sx, H * 0.16, 2, H * 0.68);
   // empuje solicitado / aplicado
-  txt(x, 'EMPUJE', W * 0.008, H * 0.42, H * 0.3, COL.amberDim, 'left', SANS, 600);
+  label(x, 'EMPUJE', W * 0.008, H * 0.42, H * 0.28);
   bar(x, W * 0.008, H * 0.55, W * 0.15, H * 0.15, sim.pilot.throttle, COL.amberDim);
   bar(x, W * 0.008, H * 0.75, W * 0.15, H * 0.15, applied, COL.white);
   txt(x, `${fmt(applied * 100, 0)} %`, W * 0.16, H * 0.42, fs, applied > 0 ? COL.white : COL.grey, 'right', MONO, 600);
@@ -394,7 +590,9 @@ export function drawStrip(scr: Screen, sim: Simulation) {
     const rd = warpReadiness(sim);
     rd.forEach((r, i) => {
       const px = X0 + i * W * 0.06;
-      x.fillStyle = r.ok ? 'rgba(182,155,255,0.25)' : COL.amberFaint; x.fillRect(px, H * 0.2, W * 0.056, H * 0.62);
+      x.beginPath(); x.roundRect(px, H * 0.2, W * 0.056, H * 0.62, H * 0.08);
+      x.fillStyle = r.ok ? 'rgba(182,155,255,0.24)' : 'rgba(255,190,110,0.06)'; x.fill();
+      x.lineWidth = 1.5; x.strokeStyle = r.ok ? 'rgba(182,155,255,0.75)' : 'rgba(255,190,110,0.18)'; x.stroke();
       x.font = `600 ${Math.round(fs * 0.62)}px ${SANS}`;
       let f2 = fs * 0.62; while (f2 > fs * 0.4 && x.measureText(r.k).width > W * 0.052) { f2 -= 1; x.font = `600 ${Math.round(f2)}px ${SANS}`; }
       txt(x, r.k, px + W * 0.028, H * 0.62, f2, r.ok ? COL.violet : COL.grey, 'center', SANS, 600);
@@ -417,7 +615,8 @@ export function drawMission(scr: Screen, sim: Simulation, nowReal: number, lastM
     const tw = x.measureText(lastMsg.text).width;
     const age = nowReal - lastMsg.at;
     const scroll = tw > W * 0.96 ? Math.min(tw - W * 0.96, Math.max(0, (age - 1.2) * W * 0.18)) : 0;
-    x.save(); x.beginPath(); x.rect(0, 0, W, H); x.clip();
+    x.fillStyle = col; x.fillRect(0, H * 0.18, Math.max(4, W * 0.006), H * 0.64);
+    x.save(); x.beginPath(); x.rect(W * 0.012, 0, W, H); x.clip();
     txt(x, lastMsg.text, W * 0.02 - scroll, H * 0.68, H * 0.5, col, 'left', SANS, 500);
     x.restore();
     return;
@@ -425,12 +624,14 @@ export function drawMission(scr: Screen, sim: Simulation, nowReal: number, lastM
   const m = sim.mission;
   const step = STEPS[m.idx];
   if (guideText && !m.finished) {
+    x.fillStyle = COL.cyan; x.fillRect(0, H * 0.18, Math.max(4, W * 0.006), H * 0.64);
     x.font = `600 ${Math.round(H * 0.44)}px ${SANS}`;
     txt(x, fitText(x, '▸ ' + guideText, W * 0.86), W * 0.02, H * 0.68, H * 0.44, COL.cyan, 'left', SANS, 600);
     txt(x, '[4]', W * 0.98, H * 0.68, H * 0.42, COL.amberDim, 'right', SANS, 600);
     return;
   }
   const t = m.free ? `VIAJE LIBRE DESDE ${m.free.toUpperCase()} · destino + piloto IA (Y)` : m.finished ? 'EXPEDICIÓN COMPLETADA' : step.title.replace(/^\d+ · /, `${m.idx + 1}/${STEPS.length} · `);
+  x.fillStyle = COL.amber; x.fillRect(0, H * 0.18, Math.max(4, W * 0.006), H * 0.64);
   x.font = `600 ${Math.round(H * 0.46)}px ${SANS}`;
   txt(x, fitText(x, t, W * 0.8), W * 0.02, H * 0.68, H * 0.46, COL.amber, 'left', SANS, 600);
   txt(x, '[4]', W * 0.98, H * 0.68, H * 0.42, COL.amberDim, 'right', SANS, 600);
@@ -439,9 +640,21 @@ export function drawMission(scr: Screen, sim: Simulation, nowReal: number, lastM
 export function drawChrono(scr: Screen, sim: Simulation) {
   const x = frame(scr, '');
   const W = scr.w, H = scr.h;
-  txt(x, `MT ${fmtDate(sim.t)}`, W * 0.03, H * 0.68, H * 0.46, COL.white, 'left', MONO, 500);
+  // el desfase de tiempo propio a la derecha; la fecha se achica si hace falta para no pisarlo
   const off = sim.ship.properTimeOffset * 1e3;
-  txt(x, `τ${off < 0 ? '−' : '+'}${fmt(Math.abs(off), 2)}ms`, W * 0.97, H * 0.68, H * 0.36, COL.grey, 'right', MONO, 500);
+  const tau = `τ${off < 0 ? '−' : '+'}${fmt(Math.abs(off), 2)}ms`;
+  x.font = `500 ${Math.round(H * 0.27)}px ${MONO}`;
+  const tw = x.measureText(tau).width;
+  txt(x, tau, W * 0.975, H * 0.66, H * 0.27, COL.grey, 'right', MONO, 500);
+  label(x, 'MT', W * 0.025, H * 0.66, H * 0.26);
+  x.letterSpacing = `${Math.max(1, Math.round(H * 0.026))}px`; x.font = `600 ${Math.round(H * 0.26)}px ${SANS}`;
+  const x0 = W * 0.04 + x.measureText('MT').width; x.letterSpacing = '0px';
+  const date = fmtDate(sim.t);
+  const maxW = W * 0.975 - tw - W * 0.025 - x0;
+  let sz = H * 0.46;
+  x.font = `600 ${Math.round(sz)}px ${MONO}`;
+  while (sz > H * 0.25 && x.measureText(date).width > maxW) { sz -= 1; x.font = `600 ${Math.round(sz)}px ${MONO}`; }
+  txt(x, date, x0, H * 0.68, sz, COL.white, 'left', MONO, 600);
 }
 
 // ── Texto técnico opcional (telemetría extensa) ─────────────────────────────────
@@ -476,41 +689,85 @@ function roundRect(x: Ctx, px: number, py: number, w: number, h: number, r: numb
   x.beginPath(); x.roundRect(px, py, w, h, r);
 }
 
-function rgba(hex: string, a: number) {
-  const n = parseInt(hex.slice(1), 16);
-  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+/** Grano fino del aluminio anodizado de la placa (patrón precalculado: ruido + cepillado horizontal). */
+let plateCanvas: HTMLCanvasElement | null = null;
+function platePattern(x: Ctx): CanvasPattern | string {
+  if (!plateCanvas) {
+    const S = 128, c = document.createElement('canvas'); c.width = c.height = S;
+    const g = c.getContext('2d')!;
+    g.fillStyle = '#07080a'; g.fillRect(0, 0, S, S);
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    for (let i = 0; i < 1400; i++) { const v = 8 + rnd() * 10; g.fillStyle = `rgba(${v + 4},${v + 6},${v + 9},0.55)`; g.fillRect(rnd() * S, rnd() * S, 1 + rnd() * 2, 1); }
+    for (let yy = 0; yy < S; yy += 2) { g.fillStyle = `rgba(255,255,255,${0.006 + rnd() * 0.01})`; g.fillRect(0, yy, S, 1); }
+    plateCanvas = c;
+  }
+  return x.createPattern(plateCanvas, 'repeat') ?? '#07080a';
+}
+
+/** Pozo de la tecla: hueco en la placa (sombra de contacto arriba, filo de luz abajo). */
+function keyWell(x: Ctx, px: number, py: number, w: number, h: number, r: number, m: number) {
+  roundRect(x, px - m, py - m, w + 2 * m, h + 2 * m, r + m * 0.6);
+  x.fillStyle = '#010102'; x.fill();
+  x.fillStyle = 'rgba(255,255,255,0.07)'; x.fillRect(px - m + r, py + h + m - 1.5, w + 2 * m - 2 * r, 1.5);
+}
+
+/** Lente de la tecla: vidrio ahumado con oclusión del bisel arriba y reflejo especular en la mitad superior. */
+function keyGlass(x: Ctx, px: number, py: number, w: number, h: number, r: number, lit: boolean) {
+  x.save(); roundRect(x, px, py, w, h, r); x.clip();
+  const ao = x.createLinearGradient(0, py, 0, py + h * 0.22);
+  ao.addColorStop(0, lit ? 'rgba(0,0,0,0.32)' : 'rgba(0,0,0,0.65)'); ao.addColorStop(1, 'rgba(0,0,0,0)');
+  x.fillStyle = ao; x.fillRect(px, py, w, h * 0.22);
+  const sp = x.createLinearGradient(0, py, 0, py + h * 0.5);
+  sp.addColorStop(0, lit ? 'rgba(255,255,255,0.2)' : 'rgba(255,255,255,0.06)'); sp.addColorStop(1, 'rgba(255,255,255,0)');
+  x.fillStyle = sp; x.beginPath(); x.ellipse(px + w / 2, py - h * 0.1, w * 0.62, h * 0.48, 0, 0, 7); x.fill();
+  x.restore();
 }
 
 /**
- * Teclas virtuales: inactiva = contorno fino y texto gris claro; activa = relleno tenue del color de estado,
- * barra inferior brillante y texto blanco; bajo el cursor = contorno más claro. Encabezados de grupo arriba.
+ * Teclas virtuales: inactiva = lente ahumada con la leyenda retroiluminada tenue; activa = lente retroiluminada del
+ * color de estado, barra inferior brillante y texto blanco; bajo el cursor = contorno más claro. Encabezados de grupo.
  */
 export function drawTouch(scr: Screen, lit: (act: string, v: string) => boolean, avail: (act: string) => boolean, guideId: string | null = null, pulse = 0, now = 0) {
   const x = scr.ctx, W = scr.w, H = scr.h;
-  x.fillStyle = '#030405'; x.fillRect(0, 0, W, H);
+  x.globalAlpha = 1; x.globalCompositeOperation = 'source-over'; x.letterSpacing = '0px';
+  x.fillStyle = platePattern(x); x.fillRect(0, 0, W, H);
   const keys = scr.keys ?? [];
-  // encabezados de grupo: a la izquierda de la primera tecla del grupo, alineados a la derecha
+  // encabezados de grupo: a la izquierda de la primera tecla del grupo, alineados a la derecha (serigrafía)
   const seen = new Set<string>();
   for (const k of keys) {
     if (!k.group || seen.has(k.group)) continue;
     seen.add(k.group);
     const fsH = Math.round(Math.min(30, k.h * 0.26));
-    x.font = `600 ${fsH}px ${SANS}`; x.fillStyle = 'rgba(190,200,210,0.6)'; x.textBaseline = 'middle';
-    x.textAlign = 'right';
-    x.fillText(k.group, k.x - 16, k.y + k.h / 2);
+    x.font = `600 ${fsH}px ${SANS}`; x.textBaseline = 'middle'; x.textAlign = 'right'; x.letterSpacing = `${Math.round(fsH * 0.12)}px`;
+    x.fillStyle = 'rgba(0,0,0,0.7)'; x.fillText(k.group, k.x - 16, k.y + k.h / 2 + 1.5);
+    x.fillStyle = 'rgba(200,208,216,0.62)'; x.fillText(k.group, k.x - 16, k.y + k.h / 2);
+    x.letterSpacing = '0px';
   }
   for (const k of keys) {
     const on = lit(k.act, k.v);
     const ok = avail(k.act);
     const hov = scr.hover === k.id;
     const r = Math.min(10, k.h * 0.16);
+    keyWell(x, k.x, k.y, k.w, k.h, r, Math.max(3, k.h * 0.05));
     roundRect(x, k.x, k.y, k.w, k.h, r);
-    x.fillStyle = on ? rgba(k.color, 0.2) : hov ? 'rgba(255,255,255,0.09)' : 'rgba(255,255,255,0.025)';
+    // lente: apagada, vidrio negro ahumado; encendida, retroiluminación del color más intensa arriba
+    const kg = x.createLinearGradient(0, k.y, 0, k.y + k.h);
+    if (on) { kg.addColorStop(0, rgba(k.color, 0.42)); kg.addColorStop(0.55, rgba(k.color, 0.26)); kg.addColorStop(1, rgba(k.color, 0.14)); }
+    else if (hov) { kg.addColorStop(0, '#1d2127'); kg.addColorStop(1, '#101317'); }
+    else { kg.addColorStop(0, '#13161a'); kg.addColorStop(1, '#0a0c0e'); }
+    x.fillStyle = kg;
     x.fill();
+    if (!on && ok) { x.fillStyle = rgba(k.color, 0.045); x.fill(); }
     x.lineWidth = on || hov ? 2.5 : 1.5;
-    x.strokeStyle = on ? rgba(k.color, 0.9) : hov ? 'rgba(235,240,245,0.8)' : 'rgba(200,210,220,0.22)';
+    x.strokeStyle = on ? rgba(k.color, 0.95) : hov ? 'rgba(235,240,245,0.8)' : 'rgba(210,218,226,0.16)';
     x.stroke();
-    if (on) { x.fillStyle = k.color; x.fillRect(k.x + k.w * 0.18, k.y + k.h - Math.max(8, k.h * 0.09), k.w * 0.64, Math.max(4, k.h * 0.05)); }
+    keyGlass(x, k.x, k.y, k.w, k.h, r, on);
+    if (on) {
+      x.save(); x.shadowColor = k.color; x.shadowBlur = 14;
+      x.fillStyle = k.color; x.fillRect(k.x + k.w * 0.18, k.y + k.h - Math.max(8, k.h * 0.09), k.w * 0.64, Math.max(4, k.h * 0.05));
+      x.restore();
+    }
     // destello de confirmación al tocarla (o al usar su atajo de teclado): relleno claro que se apaga en ~0,35 s
     const pr = scr.pressed && scr.pressed.id === k.id ? Math.max(0, 1 - (now - scr.pressed.t) / 0.35) : 0;
     if (pr > 0) { roundRect(x, k.x, k.y, k.w, k.h, r); x.fillStyle = rgba(ok ? k.color : '#ff6a5a', 0.55 * pr); x.fill(); }
@@ -534,28 +791,59 @@ export function drawTouch(scr: Screen, lit: (act: string, v: string) => boolean,
     let fs = Math.round(k.h * (k.label.length > 3 ? 0.31 : 0.42));
     x.font = `${on ? 700 : 600} ${fs}px ${SANS}`;
     while (fs > k.h * 0.2 && x.measureText(k.label).width > k.w - 24) { fs--; x.font = `${on ? 700 : 600} ${fs}px ${SANS}`; }
-    x.fillStyle = !ok ? 'rgba(180,190,200,0.28)' : on ? '#ffffff' : 'rgba(225,232,238,0.82)';
     x.textAlign = 'center'; x.textBaseline = 'middle';
-    x.fillText(fitText(x, k.label, k.w - 10), k.x + k.w / 2, k.y + k.h * 0.45);
+    const lt = fitText(x, k.label, k.w - 10), ly = k.y + k.h * 0.46;
+    if (on) { x.save(); x.shadowColor = rgba(k.color, 0.9); x.shadowBlur = 10; x.fillStyle = '#ffffff'; x.fillText(lt, k.x + k.w / 2, ly); x.restore(); }
+    else {
+      // leyenda grabada con la retroiluminación apenas filtrándose (se lee aunque esté apagada)
+      x.fillStyle = 'rgba(0,0,0,0.65)'; x.fillText(lt, k.x + k.w / 2, ly + 1.5);
+      x.save(); x.shadowColor = rgba(ok ? '#dfe8f0' : '#8a949e', 0.35); x.shadowBlur = 6;
+      x.fillStyle = !ok ? 'rgba(180,190,200,0.3)' : 'rgba(228,234,240,0.86)'; x.fillText(lt, k.x + k.w / 2, ly); x.restore();
+    }
   }
 }
 
-/** Anunciador: celdas oscuras con la leyenda apenas visible; al activarse, relleno de color y texto oscuro. */
+/**
+ * Anunciador: placa de aluminio oscuro con celdas hundidas. Apagada, lente ahumada con la leyenda grabada apenas
+ * retroiluminada en su color; encendida, retroiluminación pareja del color (más intensa al centro) y texto oscuro.
+ */
 export function drawAnn(scr: Screen, title: string, state: (id: string) => { on: boolean; blink: boolean }, blinkOn: boolean) {
-  const x = scr.ctx, W = scr.w;
-  x.fillStyle = '#030405'; x.fillRect(0, 0, W, scr.h);
-  x.font = `600 30px ${SANS}`; x.fillStyle = 'rgba(190,200,210,0.6)'; x.textAlign = 'left'; x.textBaseline = 'alphabetic';
-  x.fillText(title, 22, 62);
+  const x = scr.ctx, W = scr.w, H = scr.h;
+  x.globalAlpha = 1; x.globalCompositeOperation = 'source-over';
+  x.fillStyle = platePattern(x); x.fillRect(0, 0, W, H);
+  // serigrafía del título con su acento
+  x.fillStyle = 'rgba(255,179,71,0.85)'; x.fillRect(22, 40, 5, 28);
+  x.font = `700 30px ${SANS}`; x.letterSpacing = '4px'; x.textAlign = 'left'; x.textBaseline = 'alphabetic';
+  x.fillStyle = 'rgba(0,0,0,0.7)'; x.fillText(title, 38, 66);
+  x.fillStyle = 'rgba(214,222,230,0.78)'; x.fillText(title, 38, 64);
+  x.fillStyle = 'rgba(255,255,255,0.06)'; x.fillRect(22, 80, W - 44, 1.5);
+  x.letterSpacing = '1px';
   for (const k of scr.keys ?? []) {
     const st = state(k.id);
     const lit = st.on && (!st.blink || blinkOn);
-    roundRect(x, k.x, k.y, k.w, k.h, 12);
-    x.fillStyle = lit ? k.color : 'rgba(255,255,255,0.03)';
-    x.fill();
-    x.lineWidth = 2; x.strokeStyle = lit ? k.color : 'rgba(200,210,220,0.16)'; x.stroke();
+    keyWell(x, k.x, k.y, k.w, k.h, 10, 6);
+    roundRect(x, k.x, k.y, k.w, k.h, 10);
+    if (lit) {
+      const g = x.createRadialGradient(k.x + k.w / 2, k.y + k.h * 0.45, k.h * 0.1, k.x + k.w / 2, k.y + k.h / 2, k.w * 0.62);
+      g.addColorStop(0, rgba(k.color, 1)); g.addColorStop(1, rgba(k.color, 0.72));
+      x.fillStyle = g; x.save(); x.shadowColor = rgba(k.color, 0.8); x.shadowBlur = 22; x.fill(); x.restore();
+    } else {
+      const g = x.createLinearGradient(0, k.y, 0, k.y + k.h);
+      g.addColorStop(0, '#121519'); g.addColorStop(1, '#090a0c');
+      x.fillStyle = g; x.fill();
+      x.fillStyle = rgba(k.color, 0.05); x.fill();
+    }
+    x.lineWidth = 2; x.strokeStyle = lit ? 'rgba(255,255,255,0.6)' : 'rgba(210,218,226,0.13)'; x.stroke();
+    keyGlass(x, k.x, k.y, k.w, k.h, 10, lit);
     x.font = `700 ${k.label.length > 9 ? 30 : 36}px ${SANS}`;
-    x.fillStyle = lit ? '#08090a' : 'rgba(200,210,220,0.22)';
     x.textAlign = 'center'; x.textBaseline = 'middle';
-    x.fillText(k.label, k.x + k.w / 2, k.y + k.h / 2 + 2);
+    const cx = k.x + k.w / 2, cy = k.y + k.h / 2 + 2;
+    if (lit) { x.fillStyle = 'rgba(255,255,255,0.35)'; x.fillText(k.label, cx, cy + 1.5); x.fillStyle = '#0a0806'; x.fillText(k.label, cx, cy); }
+    else {
+      x.fillStyle = 'rgba(0,0,0,0.7)'; x.fillText(k.label, cx + 1, cy + 2);
+      x.save(); x.shadowColor = rgba(k.color, 0.45); x.shadowBlur = 8;
+      x.fillStyle = rgba(k.color, 0.36); x.fillText(k.label, cx, cy); x.restore();
+    }
   }
+  x.letterSpacing = '0px';
 }

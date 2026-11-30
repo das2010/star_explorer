@@ -1,0 +1,115 @@
+// Traslación de la nave en un subpaso: N cuerpos con la corrección del marco, en coordenadas relativas a su cuerpo de
+// referencia sobre rieles (origen flotante).
+import type { Vec3 } from '../core/vec3.ts';
+import { v3 } from '../core/vec3.ts';
+import { G } from '../core/units.ts';
+import type { StarSystem } from '../universe/system.ts';
+import { dopri5Integrate, rk4Step } from '../physics/integrators.ts';
+import { propagate } from '../physics/kepler.ts';
+import type { State } from '../physics/kepler.ts';
+import type { Deriv } from '../physics/integrators.ts';
+import { density } from '../universe/atmosphere.ts';
+import type { Atmosphere } from '../universe/atmosphere.ts';
+
+/** Arrastre en la alta atmósfera del cuerpo de referencia: radio, atmósfera, techo y Cd·A/m. */
+export interface ArcDrag { R: number; atm: Atmosphere; top: number; cdAm: number }
+
+export interface ArcOpts {
+  /** Aceleración propia constante en el marco inercial (empuje): pasos fijos de RK4 de ≤ 0,25 s. */
+  aT?: Vec3;
+  drag?: ArcDrag | null;
+  /** Primer paso sugerido de DOPRI5 (se devuelve el último aceptado). */
+  hInit?: number;
+  /** Tolerancias y paso máximo de DOPRI5 (por omisión, las de la simulación y el subpaso entero). */
+  atol?: Float64Array | number; rtol?: number; hMax?: number;
+}
+
+/** Tolerancias de DOPRI5 sobre la desviación de Encke δ (respecto de la cónica osculadora del principio del subpaso). */
+export const ARC_ATOL = Float64Array.from([1e-4, 1e-4, 1e-4, 1e-9, 1e-9, 1e-9]);
+export const ARC_RTOL = 1e-10;
+
+/**
+ * Propaga la nave de t0 a t1 respecto del cuerpo de referencia R (sobre sus rieles keplerianos). Con ρ = x − X_R(t):
+ *   ρ̈ = g_R(ρ) + Σ_{b≠R} [g_b(X_R + ρ) − g_b(X_R)] + a_empuje + a_arrastre
+ * que es exactamente la dinámica de `StarSystem.frameAccel` (a = Σ g(x) + a_rieles(R) − Σ_{b≠R} g_b(R)) menos la
+ * aceleración de R sobre sus rieles, escrita como atracción de R más mareas.
+ *
+ * En crucero se integra por el método de Encke: ρ = ρ_osc(t) + δ, con ρ_osc la cónica osculadora del principio del
+ * subpaso (propagada en forma exacta con variables universales) y δ̈ = g_R(ρ) − g_R(ρ_osc) + mareas + arrastre. DOPRI5
+ * sólo ve las perturbaciones (10⁻⁶ de la gravedad de R en órbita), con la tolerancia aplicada a δ.
+ *
+ * Antes se integraba la posición absoluta del sistema (heliocéntrica) con rtol·|y|: ≈ 1,5 m de tolerancia por paso junto
+ * a la Tierra y ≈ 45 m junto a Neptuno, sin relación con la órbita alrededor del planeta, y la marea salía de restar
+ * atracciones en posiciones de 10¹¹–10¹² m. Una órbita de 2100 km sobre la Tierra a ×100 000 (subpasos de 300 s) se
+ * corría ≈ 0,9 km en 10 días (Δa ≈ 1,7 m) respecto de una integración fina; integrando sólo ρ relativo seguía en 0,8 km,
+ * porque el error venía del truncamiento de la órbita misma. Con Encke queda en metros y cuesta menos. El estado de la
+ * nave se sigue guardando absoluto (al volver se suma X_R, con el ulp de esa posición).
+ */
+export function propagateShipArc(sys: StarSystem, refId: string, r: Vec3, v: Vec3, t0: number, t1: number, opts: ArcOpts = {}): { r: Vec3; v: Vec3; h: number } {
+  const bodies = sys.gravList, n = bodies.length;
+  const mus = bodies.map(b => G * b.mass);
+  const iR = bodies.findIndex(b => b.id === refId);
+  const muR = iR >= 0 ? mus[iR] : 0;
+  const aT = opts.aT, dg = opts.drag;
+  const thrust = !!aT && (aT.x !== 0 || aT.y !== 0 || aT.z !== 0);
+  /** Aceleración de ρ en tt (sin la atracción de R si `noR`). */
+  const accel = (tt: number, rx: number, ry: number, rz: number, ux: number, uy: number, uz: number, out: Float64Array, noR: boolean) => {
+    const st = sys.states(tt), pR = st.get(refId)!.r;
+    let ax = 0, ay = 0, az = 0;
+    for (let i = 0; i < n; i++) {
+      const mu = mus[i];
+      if (i === iR) {
+        if (noR) continue;
+        const r2 = rx * rx + ry * ry + rz * rz, k = -mu / (r2 * Math.sqrt(r2));
+        ax += k * rx; ay += k * ry; az += k * rz;
+        continue;
+      }
+      // d: de R al cuerpo b; e = d − ρ: de la nave al cuerpo b
+      const pb = st.get(bodies[i].id)!.r;
+      const dx = pb.x - pR.x, dy = pb.y - pR.y, dz = pb.z - pR.z;
+      const ex = dx - rx, ey = dy - ry, ez = dz - rz;
+      const d2 = dx * dx + dy * dy + dz * dz, e2 = ex * ex + ey * ey + ez * ez;
+      const kd = mu / (d2 * Math.sqrt(d2)), ke = mu / (e2 * Math.sqrt(e2));
+      ax += ke * ex - kd * dx; ay += ke * ey - kd * dy; az += ke * ez - kd * dz;
+    }
+    if (thrust) { ax += aT!.x; ay += aT!.y; az += aT!.z; }
+    if (dg) {
+      const alt = Math.sqrt(rx * rx + ry * ry + rz * rz) - dg.R;
+      if (alt < dg.top) {
+        const u = Math.sqrt(ux * ux + uy * uy + uz * uz);
+        const k = -0.5 * density(dg.atm, Math.max(alt, -dg.R * 0.5)) * u * dg.cdAm;
+        ax += k * ux; ay += k * uy; az += k * uz;
+      }
+    }
+    out[3] = ax; out[4] = ay; out[5] = az;
+  };
+  const s0 = sys.stateOf(refId, t0);
+  const rho0: State = { r: v3(r.x - s0.r.x, r.y - s0.r.y, r.z - s0.r.z), v: v3(v.x - s0.v.x, v.y - s0.v.y, v.z - s0.v.z) };
+  const span = t1 - t0;
+  let rho: State = rho0, hOut = opts.hInit ?? 10;
+  if (span > 0 && (thrust || iR < 0)) {
+    // con empuje (subpasos de ≤ 1 s): RK4 de pasos fijos sobre ρ
+    const f: Deriv = (tt, y, out) => { out[0] = y[3]; out[1] = y[4]; out[2] = y[5]; accel(tt, y[0], y[1], y[2], y[3], y[4], y[5], out, false); };
+    let y: Float64Array = Float64Array.from([rho0.r.x, rho0.r.y, rho0.r.z, rho0.v.x, rho0.v.y, rho0.v.z]);
+    const m = Math.max(1, Math.ceil(span / 0.25)), hh = span / m;
+    for (let k = 0; k < m; k++) y = rk4Step(f, t0 + k * hh, y, hh);
+    rho = { r: v3(y[0], y[1], y[2]), v: v3(y[3], y[4], y[5]) };
+  } else if (span > 0) {
+    const f: Deriv = (tt, d, out) => {
+      const o = propagate(rho0, muR, tt - t0);
+      const rx = o.r.x + d[0], ry = o.r.y + d[1], rz = o.r.z + d[2];
+      accel(tt, rx, ry, rz, o.v.x + d[3], o.v.y + d[4], o.v.z + d[5], out, true);
+      // g_R(ρ) − g_R(ρ_osc): la diferencia es chica, pero cada término es exacto en doble precisión
+      const r2 = rx * rx + ry * ry + rz * rz, k = -muR / (r2 * Math.sqrt(r2));
+      const o2 = o.r.x * o.r.x + o.r.y * o.r.y + o.r.z * o.r.z, ko = -muR / (o2 * Math.sqrt(o2));
+      out[0] = d[3]; out[1] = d[4]; out[2] = d[5];
+      out[3] += k * rx - ko * o.r.x; out[4] += k * ry - ko * o.r.y; out[5] += k * rz - ko * o.r.z;
+    };
+    const res = dopri5Integrate(f, t0, new Float64Array(6), t1, { atol: opts.atol ?? ARC_ATOL, rtol: opts.rtol ?? ARC_RTOL, hInit: opts.hInit ?? 10, hMax: Math.min(span, opts.hMax ?? span), hMin: 1e-3, maxSteps: 10_000_000 });
+    const d = res.y, o = propagate(rho0, muR, span);
+    rho = { r: v3(o.r.x + d[0], o.r.y + d[1], o.r.z + d[2]), v: v3(o.v.x + d[3], o.v.y + d[4], o.v.z + d[5]) };
+    hOut = res.h;
+  }
+  const s1 = sys.stateOf(refId, t1);
+  return { r: v3(s1.r.x + rho.r.x, s1.r.y + rho.r.y, s1.r.z + rho.r.z), v: v3(s1.v.x + rho.v.x, s1.v.y + rho.v.y, s1.v.z + rho.v.z), h: hOut };
+}

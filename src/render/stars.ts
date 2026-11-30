@@ -47,7 +47,7 @@ void main(){
 const FRAG = /* glsl */`
 #include <common>
 #include <logdepthbuf_pars_fragment>
-uniform vec3 uColor; uniform float uBright, uLimb, uGran, uGranScale, uSpots, uSpotLat, uSpotSize, uFaculae, uBands, uSeed, uTime;
+uniform vec3 uColor; uniform float uBright, uLimb, uGran, uGranScale, uSpots, uSpotLat, uSpotSize, uFaculae, uBands, uSeed, uTime, uEvo;
 varying vec3 vObj; varying vec3 vNw; varying vec3 vPw;
 ${GLSL}
 void main(){
@@ -64,9 +64,17 @@ void main(){
   if (uGran > 0.0) {
     float px = length(fwidth(q * uGranScale));
     float w = 1.0 - smoothstep(0.07, 0.22, px);   // sólo con varios píxeles por célula: a menos, puntos claros sueltos
-    float g = granules(q * uGranScale + uSeed);
-    float sg = fbm(q * uGranScale * 0.18 + uSeed * 3.0);   // supergranulación y manchado general
-    I *= 1.0 + uGran * ((g - 0.62) * w + sg * 0.35);
+    // las células nacen y mueren (≈ 10 min las granulares, ≈ 1 día la red de supergranulación): el ruido avanza en una
+    // cuarta coordenada simulada (corrimiento lento en z)
+    float g = granules(q * uGranScale + uSeed + vec3(0.0, 0.0, uEvo * 0.37));
+    // red de supergranulación (células ≈ 30 veces mayores, con bordes claros: la red cromosférica que se ve en las fotos
+    // filtradas) y manchado general; son las que dan textura al disco visto desde lejos
+    float sgs = uGranScale * 0.16;
+    float pxs = length(fwidth(q * sgs));
+    float ws = 1.0 - smoothstep(0.1, 0.35, pxs);
+    float net = 1.0 - granules(q * sgs + uSeed * 2.0 + vec3(0.0, 0.0, uEvo * 0.004));
+    float sg = fbm(q * sgs * 1.2 + uSeed * 3.0 + vec3(0.0, uEvo * 0.003, 0.0));
+    I *= 1.0 + uGran * ((g - 0.62) * w + 2.4 * (sg * 0.35 + (net - 0.45) * 0.5 * ws));
   }
   // bandas de nubes de las enanas marrones
   if (uBands > 0.0) {
@@ -144,8 +152,21 @@ export function buildStar(b: BodyDef): StarVisual {
   const uniforms = {
     uColor: { value: new THREE.Vector3(...blackbodyRGB(L.teff)) }, uBright: { value: L.cls === 'bd' ? 0.22 : L.teff < 4000 ? 0.62 : 0.72 }, uLimb: { value: L.limb },
     uGran: { value: L.gran }, uGranScale: { value: L.granScale }, uSpots: { value: L.spots }, uSpotLat: { value: L.spotLat }, uSpotSize: { value: L.spotSize },
-    uFaculae: { value: L.faculae }, uBands: { value: L.bands }, uSeed: { value: L.seed }, uTime: { value: 0 },
+    uFaculae: { value: L.faculae }, uBands: { value: L.bands }, uSeed: { value: L.seed }, uTime: { value: 0 }, uEvo: { value: 0 },
   };
+  const bright0 = uniforms.uBright.value;
   const mesh = new THREE.Mesh(sphereLod(1, 4000, 112), new THREE.ShaderMaterial({ uniforms, vertexShader: VERT, fragmentShader: FRAG }));
-  return { mesh, update(t) { uniforms.uTime.value = (t / (L.rotDays * 86400)) % 1000; }, setLod(px) { const g = sphereLod(1, px, 112); if (mesh.geometry !== g) mesh.geometry = g; } };
+  return {
+    mesh,
+    update(t) {
+      uniforms.uTime.value = (t / (L.rotDays * 86400)) % 1000;
+      uniforms.uEvo.value = (t / 600) % 5000;   // vida de un gránulo ≈ 10 min
+    },
+    setLod(px) {
+      const g = sphereLod(1, px, 112); if (mesh.geometry !== g) mesh.geometry = g;
+      // disco grande en pantalla (muy cerca): exposición para el disco, que no se queme a un círculo blanco y se vean el
+      // limbo, la red de supergranulación y las manchas; de lejos sigue siendo lo más brillante del cuadro
+      uniforms.uBright.value = bright0 * (1 - 0.925 * THREE.MathUtils.smoothstep(px, 20, 100));
+    },
+  };
 }

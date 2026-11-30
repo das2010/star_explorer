@@ -75,6 +75,30 @@ export class CockpitScene {
   cockpit: Cockpit;
   private planetShine = new THREE.DirectionalLight(0xffffff, 0);
   private interiorAmbient = new THREE.AmbientLight(0x26303f, 0.09);
+  /** Intensidad del relleno exterior (skyFill). */
+  skyFillK = 0.7;
+  /** Relleno exterior (capa 0): luz difusa del cielo, la Vía Láctea y la dispersión del propio casco, orientada con el
+   *  sol. El lado en sombra no queda en negro plano sino en un azul profundo con volumen (más claro hacia el limbo
+   *  iluminado), como en las fotos de la EEI con la Tierra fuera de cuadro. Sólo naves y estaciones vistas desde afuera. */
+  private skyFill = new THREE.HemisphereLight(0x4a4844, 0x41587e, 0);
+  /** Contraluz exterior (capa 0, sin sombra): luz fría y tenue desde atrás del sujeto y del lado opuesto al sol (la que
+   *  devuelven la galaxia, un planeta o una nave vecina). Separa la silueta del fondo con un filo especular en los
+   *  bordes del lado en sombra, como el «kicker» de la fotografía de producto. */
+  private rimLight = new THREE.DirectionalLight(0x9db8ff, 0);
+  /** Intensidad del contraluz exterior. */
+  rimK = 0.32;
+  /** Oclusión ambiental: lo que no se dibuja en la pasada de normales (transparentes, puntos, sprites, espejos y
+   *  pantallas con su propio dibujo), por raíz; y el estado de visibilidad a restaurar. */
+  private aoSkip = new Map<THREE.Object3D, THREE.Object3D[]>();
+  private aoHide: THREE.Object3D[] = [];
+  /** Estación cercana dentro del encuadre de la sombra (sus módulos proyectan sombra sobre sí mismos y sobre la nave). */
+  private stShadow: StationModel | null = null;
+  private stSphere = new Map<StationModel, THREE.Sphere>();
+  private shipShadowHalf = 1.6;
+  /** Refuerzo del cielo dentro del mapa de entorno (reflejos de la galaxia en el metal; ver updateEnv). */
+  envSkyBoost = 3;
+  /** Fuerza de la oclusión ambiental (1 = la calibrada; 0 = sin ella, para comparar). */
+  aoScale = 1;
 
   /** Escala de resolución de render (1 = nativa hasta 2× de densidad; > 1 sobremuestreo). */
   renderScale = 1;
@@ -216,7 +240,9 @@ export class CockpitScene {
     this.sunLight.shadow.bias = -0.0004; this.sunLight.shadow.normalBias = 0.01;
     for (const l of [this.sunLight, this.ambient, this.planetShine]) { l.layers.enable(0); l.layers.enable(COCKPIT_LAYER); l.layers.enable(GLASS_LAYER); }
     this.interiorAmbient.layers.set(COCKPIT_LAYER);
-    this.scene.add(this.sunLight, this.sunLight.target, this.ambient, this.planetShine, this.planetShine.target, this.interiorAmbient);
+    this.skyFill.layers.set(0);
+    this.rimLight.layers.set(0);
+    this.scene.add(this.sunLight, this.sunLight.target, this.ambient, this.planetShine, this.planetShine.target, this.interiorAmbient, this.skyFill, this.rimLight, this.rimLight.target);
     this.scene.add(cockpit.rig, cockpit.hud.group);
     this.starGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: 0xffffff, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
     this.scene.add(this.starGlow);
@@ -387,7 +413,9 @@ export class CockpitScene {
     sl.shadow.radius = [1, 1.6, 2.2, 2.8][this.tier];
     if (this.post) {
       const t = this.tier;
-      this.post.quality = { bloomLevels: [4, 5, 6, 7][t], glare: o.glow, glareFine: t >= 2, fxaa: !this.msaa };
+      // enfoque adaptativo sólo cuando se dibuja con menos resolución que la pantalla (Media 80 %, Baja 60 %)
+      // oclusión ambiental: Baja sin ella; Media 8 muestras, Alta 12, Ultra 16 (a media resolución)
+      this.post.quality = { bloomLevels: [4, 5, 6, 7][t], glare: o.glow, glareFine: t >= 2, fxaa: !this.msaa, sharpen: THREE.MathUtils.clamp((1 - o.renderScale) * 1.4, 0, 0.55), aoSamples: [0, 8, 12, 16][t] };
     }
     this.userExposure = o.exposure;
     this.glow = o.glow;
@@ -450,7 +478,7 @@ export class CockpitScene {
 
   render(sim: Simulation, dtReal: number) {
     this.buildStars(sim);
-    if (this.post) this.post.sun.on = false;   // el destello se vuelve a pedir si la estrella está a la vista
+    if (this.post) { this.post.sun.on = false; this.post.veil.k = 0; }   // el destello se vuelve a pedir si la estrella está a la vista
     const s = sim.ship;
     const inTransit = s.systemId === 'transito';
     // cámara: cabina (mirando +X de la nave) o externa
@@ -558,6 +586,7 @@ export class CockpitScene {
       if (this.stars) { this.stars.visible = true; this.stars.rotation.z += dtReal * 0.02; }
       this.renderer.setClearColor(0x05030c);
       this.planetShine.intensity = 0;
+      this.skyFill.intensity = this.skyFillK * 0.4;
       this.cockpit.sunDirLocal = null;
       this.sunWorld = null; this.updateFlare();
       this.finish(dtReal);
@@ -578,7 +607,10 @@ export class CockpitScene {
     // vista externa: el encuadre de la sombra sigue a la cámara (de cerca, más resolución sobre lo que se mira)
     const rs = this.roomSpec;
     const half = ext ? Math.round(Math.max(7, Math.min(70, this.extS.dist * 0.7 + this.extS.target.length() * 0.3))) : rs ? rs.shadowHalf : 1.6, reach = ext ? 60 : rs ? rs.shadowHalf * 2 : 4;
-    if (sc.right !== half || sc.layers.mask !== (ext ? 1 : 1 << COCKPIT_LAYER)) {
+    this.shipShadowHalf = half;
+    // con una estación en el encuadre de la sombra, lo fija fitStationShadow (más abajo, cuando ya se ubicaron los cuerpos)
+    const stFit = ext && !!this.stShadow;
+    if (!stFit && (sc.right !== half || sc.layers.mask !== (ext ? 1 : 1 << COCKPIT_LAYER))) {
       sc.left = -half; sc.right = half; sc.top = half; sc.bottom = -half; sc.near = 0.1; sc.far = reach * 2;
       sc.layers.set(ext ? 0 : COCKPIT_LAYER);
       this.sunLight.shadow.bias = ext ? -0.0006 : -0.0004; this.sunLight.shadow.normalBias = ext ? 0.04 : 0.01;
@@ -596,6 +628,9 @@ export class CockpitScene {
     // eclipse: la sombra del planeta apaga el sol (con penumbra: fracción iluminada del disco)
     const illum = Math.max(0, Math.min(1, sim.illumination));
     this.sunLight.intensity = (1.2 + lumFactor) * illum;
+    // relleno del cielo: el polo «cielo» apunta al sol; en eclipse queda sólo la parte fría (la del cielo)
+    this.skyFill.position.set(sd.x, sd.y, sd.z);
+    this.skyFill.intensity = rs ? 0 : this.skyFillK * (0.45 + 0.55 * illum);
     if (illum < 0.02) this.cockpit.sunDirLocal = null;
     this.sunWorld = illum < 0.02 ? null : new THREE.Vector3(sd.x, sd.y, sd.z);
     this.sunLight.color.setRGB(...blackbodyRGB(sys.star.teff ?? 5000));
@@ -698,11 +733,24 @@ export class CockpitScene {
         if (b.id === sys.star.id) this.sunGlare(o, flux, illum, blackbodyRGB(b.teff ?? 5000));
       }
     }
+    this.fitStationShadow(sd, focus);
     this.planetShine.intensity = Math.min(1.5, this.sunLight.intensity * shine.k * 3);
     this.planetShine.color.setRGB(...shine.col);
     this.planetShine.target.position.copy(rig.position);
     this.planetShine.position.set(rig.position.x + shine.dir.x * 4, rig.position.y + shine.dir.y * 4, rig.position.z + shine.dir.z * 4);
     this.planetShine.target.updateMatrixWorld();
+    // contraluz: desde atrás del sujeto (visto desde la cámara) y del lado contrario al sol
+    if (ext && !rs) {
+      const v = focus.clone().sub(this.camera.position).normalize();
+      const opp = new THREE.Vector3(-sd.x, -sd.y, -sd.z);
+      const side = opp.addScaledVector(v, -opp.dot(v));
+      if (side.lengthSq() < 1e-4) side.copy(this.camera.up).addScaledVector(v, -this.camera.up.dot(v));
+      const L = side.normalize().multiplyScalar(0.85).addScaledVector(v, 0.55).normalize();
+      this.rimLight.target.position.copy(focus);
+      this.rimLight.position.copy(focus).addScaledVector(L, 10);
+      this.rimLight.target.updateMatrixWorld();
+      this.rimLight.intensity = this.rimK * (0.4 + 0.6 * illum);
+    } else this.rimLight.intensity = 0;
     if (this.external) this.updateEnv(sim);
     this.updateFlare();
     this.adaptEyes(dtReal);
@@ -714,8 +762,62 @@ export class CockpitScene {
     this.bounceK += (sunIn - this.bounceK) * Math.min(1, dtReal * 3);
     this.interiorAmbient.color.lerp(this.cockpit.night ? AMB_NIGHT : AMB_DAY, Math.min(1, dtReal * 4));
     if (this.bounceK > 0.01) this.interiorAmbient.color.lerp(this.tmpBounce.copy(this.sunLight.color).multiplyScalar(0.55).lerp(AMB_DAY, 0.35), this.bounceK * 0.7);
-    this.interiorAmbient.intensity += ((this.cockpit.night ? 0.045 : 0.09) + 0.22 * this.bounceK - this.interiorAmbient.intensity) * Math.min(1, dtReal * 4);
+    // (de día algo más: con la oclusión ambiental el relleno ya no es plano, los rincones y marcos se hunden solos)
+    this.interiorAmbient.intensity += ((this.cockpit.night ? 0.045 : 0.125) + 0.22 * this.bounceK - this.interiorAmbient.intensity) * Math.min(1, dtReal * 4);
     this.finish(dtReal);
+  }
+
+  /**
+   * Vista externa junto a una estación (a menos de ~700 m y dentro del cuadro), en Alta y Ultra: el encuadre de la sombra
+   * del sol pasa a abarcar la estación y la nave, y los módulos, el anillo, los radios y las alas solares de la estación
+   * proyectan sombra (sobre sí mismos y sobre la nave acoplada). El sesgo sigue al tamaño del texel. Sin estación cerca,
+   * el encuadre queda el de la nave (más resolución sobre lo que se mira).
+   */
+  private fitStationShadow(sd: Vec3, focus: THREE.Vector3) {
+    const sl = this.sunLight, sc = sl.shadow.camera as THREE.OrthographicCamera;
+    let best: StationModel | null = null, bs: THREE.Sphere | null = null;
+    if (this.external && sl.castShadow && this.tier >= 2 && PERF.stationShadows) {
+      if (this.frustumFrame !== this.frameNo) {
+        this.frustumFrame = this.frameNo;
+        this.frustum.setFromProjectionMatrix(this.projView.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse));
+      }
+      for (const st of this.stations.values()) {
+        const g = st.group;
+        if (!g.visible) continue;
+        let loc = this.stSphere.get(st);
+        if (!loc) {
+          // esfera envolvente en el marco propio de la estación (se calcula una vez)
+          g.updateMatrixWorld(true);
+          const inv = g.matrixWorld.clone().invert(), box = new THREE.Box3();
+          g.traverse(o => { const m = o as THREE.Mesh; if (m.isMesh && m.geometry) { m.geometry.computeBoundingBox(); box.union(m.geometry.boundingBox!.clone().applyMatrix4(m.matrixWorld.clone().premultiply(inv))); } });
+          loc = box.getBoundingSphere(new THREE.Sphere());
+          this.stSphere.set(st, loc);
+          // sus piezas opacas pasan a proyectar sombra (la estación ya recibía la de la nave)
+          g.traverse(o => { const m = o as THREE.Mesh, mt = m.material as THREE.Material | undefined; if (m.isMesh && mt && !Array.isArray(mt) && !mt.transparent && mt.depthWrite) m.castShadow = true; });
+        }
+        const ws = loc.clone().applyMatrix4(g.matrixWorld);
+        if (ws.center.distanceTo(this.camera.position) - ws.radius > 700 || !this.frustum.intersectsSphere(ws)) continue;
+        if (!bs || ws.center.distanceTo(this.camera.position) < bs.center.distanceTo(this.camera.position)) { best = st; bs = ws; }
+      }
+    }
+    this.stShadow = best;
+    if (!bs) return;
+    // esfera que abarca la estación y lo que se mira de la nave
+    const shipR = Math.max(12, this.shipShadowHalf * 0.5);
+    const c = bs.center.clone(), d = focus.distanceTo(c);
+    let R = bs.radius;
+    if (d + shipR > R) { const R2 = (R + d + shipR) / 2; c.lerp(focus, (R2 - R) / Math.max(1e-6, d)); R = R2; }
+    const half = Math.ceil(R * 1.02), reach = Math.ceil(R * 1.1 + 10);
+    if (sc.right !== half || sc.far !== reach * 2) {
+      sc.left = -half; sc.right = half; sc.top = half; sc.bottom = -half; sc.near = 0.1; sc.far = reach * 2;
+      const texel = 2 * half / sl.shadow.mapSize.x;
+      sl.shadow.normalBias = texel * 1.3; sl.shadow.bias = -0.00025;
+      sc.updateProjectionMatrix();
+      this.shadowDirty = true;
+    }
+    sl.target.position.copy(c);
+    sl.position.set(c.x + sd.x * reach, c.y + sd.y * reach, c.z + sd.z * reach);
+    sl.target.updateMatrixWorld();
   }
 
   /** Datos del destello del sol para el posproceso: posición en la imagen, radio del disco (en altos de pantalla),
@@ -725,9 +827,31 @@ export class CockpitScene {
     const ps = this.post?.sun;
     if (!ps) return;
     ps.on = false;
+    const veil = this.post!.veil;
+    veil.k = 0;
     if (!this.glow || illum < 0.02) return;
     const cam = this.camera, p = this.tmpSun.copy(o.position).project(cam);
     const dist = o.position.distanceTo(cam.position);
+    const lf0 = Math.log10(Math.max(1e-6, flux));
+    // velo del sol fuera de cuadro (sólo la cámara externa): ángulo entre el sol y el punto más cercano del borde
+    if (this.external) {
+      const sv = this.tmpSun.copy(o.position).sub(cam.position).normalize().transformDirection(cam.matrixWorldInverse);
+      const tY = Math.tan(cam.fov * Math.PI / 360), tX = tY * cam.aspect;
+      if (sv.z < -1e-3) {
+        const nx = sv.x / -sv.z / tX, ny = sv.y / -sv.z / tY, e = Math.max(Math.abs(nx), Math.abs(ny));
+        if (e > 1) {
+          const cx = THREE.MathUtils.clamp(nx, -1, 1), cy = THREE.MathUtils.clamp(ny, -1, 1);
+          const edgeDir = new THREE.Vector3(cx * tX, cy * tY, -1).normalize();
+          const a = edgeDir.angleTo(sv);   // rad fuera del cuadro
+          const kSun = THREE.MathUtils.clamp(0.6 + 0.22 * lf0, 0.12, 1.25);
+          veil.k = kSun * Math.min(1, illum) * Math.exp(-a / 0.2) * THREE.MathUtils.smoothstep(e, 1.0, 1.15);
+          // centro virtual: más allá del borde, en la dirección del sol (unidades de uv)
+          const L = Math.hypot(nx, ny), off = 0.15 + a * 1.4;
+          veil.x = (cx + nx / L * off) * 0.5 + 0.5; veil.y = (cy + ny / L * off) * 0.5 + 0.5;
+          veil.col.setRGB(rgb[0], rgb[1], rgb[2]).lerp(new THREE.Color(1, 1, 1), 0.35);
+        }
+      }
+    }
     const inFront = this.tmpSun.copy(o.position).sub(cam.position).dot(cam.getWorldDirection(new THREE.Vector3())) > 0;
     if (!inFront || !(dist > 0)) return;
     p.copy(o.position).project(cam);
@@ -737,7 +861,11 @@ export class CockpitScene {
     const tanHalf = Math.tan(cam.fov * Math.PI / 360);
     ps.disc = Math.tan(Math.asin(Math.min(1, o.scale.x / dist))) / (2 * tanHalf);
     const lf = Math.log10(Math.max(1e-6, flux));
-    ps.k = THREE.MathUtils.clamp(0.6 + 0.22 * lf, 0.12, 1.25) * Math.min(1, illum) * fade;
+    // con el disco grande en pantalla (muy cerca de la estrella) la exposición es para el disco: el destello del
+    // posproceso (que cubre el disco entero) se apaga y se ven el oscurecimiento del limbo, la red de supergranulación,
+    // las manchas y la corona con sus serpentinas (si no, un círculo blanco); el destello propio de la corona sigue
+    const resolved = 1 - THREE.MathUtils.smoothstep(ps.disc, 0.022, 0.045);
+    ps.k = THREE.MathUtils.clamp(0.6 + 0.22 * lf, 0.12, 1.25) * Math.min(1, illum) * fade * resolved;
     ps.x = p.x * 0.5 + 0.5; ps.y = p.y * 0.5 + 0.5;
     // el ojo y la cámara ven el sol casi blanco: el color de cuerpo negro, a medias
     ps.col.setRGB(rgb[0], rgb[1], rgb[2]).lerp(new THREE.Color(1, 1, 1), 0.55);
@@ -828,12 +956,22 @@ export class CockpitScene {
     this.envT = now;
     this.envPos = { ...sim.ship.r }; this.envSys = sim.ship.systemId; this.envSun = this.sunWorld?.clone() ?? null;
     this.pmrem ??= new THREE.PMREMGenerator(this.renderer);
+    // sin las estrellas puntuales: en un cubo de 128 px cada una es un texel saturado que el prefiltrado no alcanza a
+    // borrar y el metal y la MLI las devolvían como «luciérnagas» azules; queda la luz difusa de la galaxia, el sol y
+    // los planetas (lo que de verdad ilumina)
     const hide: THREE.Object3D[] = [this.shipMesh, this.exterior.jets, this.fx.group, this.sunHalo, this.cockpit.hud.group, ...this.flare.map(f => f.s)];
+    if (this.stars) hide.push(this.stars);
     const was = hide.map(o => o.visible);
     hide.forEach(o => { o.visible = false; });
     const exp = this.renderer.toneMappingExposure;
     const old = this.envRT;
+    // la Vía Láctea y las nebulosas, más fuertes en el reflejo (sólo en el cubo): el metal y el aluminizado de la MLI
+    // del lado en sombra toman un degradado tenue de la galaxia en vez de un negro sin forma (la luz real del cielo es
+    // ínfima, pero la cámara y el ojo la integran sobre superficies especulares grandes)
+    const skyWas = this.sky.color.clone();
+    this.sky.color.multiplyScalar(this.envSkyBoost);
     this.envRT = this.pmrem.fromScene(this.scene, 0.015, 1, 1e9, { size: 128 });
+    this.sky.color.copy(skyWas);
     this.renderer.toneMappingExposure = exp;
     hide.forEach((o, i) => { o.visible = was[i]; });
     this.exterior.setEnv(this.envRT.texture, sim.ship.systemId === 'transito' ? 0.4 : 1);
@@ -861,10 +999,46 @@ export class CockpitScene {
     const target = Math.min(1.5, sunView + sunCabin + cabin + planet);
     this.adapt += (target - this.adapt) * Math.min(1, dt / (target > this.adapt ? 0.4 : 5));
     const k = THREE.MathUtils.clamp(1.3 - this.adapt * 1.15, 0.1, 1.3);
-    if (this.stars) (this.stars.material as THREE.ShaderMaterial).uniforms.uBright.value = k;
+    // el cielo y las estrellas compensan el pie de curva del posproceso (si no, la Vía Láctea se hunde en el negro)
+    const toe = this.post && PERF.postFx ? this.post.toe : 0;
+    this.sky.toe = toe;
+    if (this.stars) { const su = (this.stars.material as THREE.ShaderMaterial).uniforms; su.uBright.value = k; su.uToe.value = toe; }
     this.sky.color.multiplyScalar(THREE.MathUtils.clamp(k, 0.15, 1.2));
-    this.renderer.toneMappingExposure = this.userExposure * (1.1 - 0.22 * Math.min(1, this.adapt));
+    // afuera, exposición medida sobre la nave o la estación (fotómetro del posproceso), como una cámara que expone para el
+    // sujeto: un casco oscuro o metálico de espaldas al sol no queda hundido en el negro, y un casco blanco al sol no se
+    // quema. Lenta (≈ 1 s) y acotada; con un planeta brillante en el cuadro no sube (no lo satura).
+    const m = this.post?.meter;
+    let want = 1;
+    // (necesita la máscara de la pasada de oclusión: en Baja, sin oclusión, la exposición queda la fija)
+    if (m && this.external && this.meterOn && PERF.ssao && (this.post!.quality.aoSamples ?? 0) > 0) {
+      m.want = true; m.kNow = this.meterK;
+      if (m.n !== this.meterN) {
+        this.meterN = m.n;
+        if (m.cov > 0.03 && Number.isFinite(m.logL)) {
+          let k = m.k * this.meterKey / Math.pow(2, m.logL);
+          // techo: blancos de la nave al sol casi saturados, o un planeta brillante que ocupa el cuadro
+          if (m.hot > 0.015 || m.clip > 0.02) k = Math.min(k, m.k * (m.hot > 0.05 || m.clip > 0.06 ? 0.95 : 1));
+          // un planeta de día detrás de la nave fija la exposición (como en las fotos desde la órbita: la Tierra con sus
+          // tonos, no lavada; la nave queda donde caiga)
+          const kMax = THREE.MathUtils.lerp(1.9, 1.05, THREE.MathUtils.smoothstep(m.bg, 0.04, 0.25));
+          this.meterWant = THREE.MathUtils.clamp(k, 0.8, kMax);
+        } else this.meterWant = 1;
+      }
+      want = this.meterWant;
+    } else { this.meterN = -1; this.meterWant = 1; }
+    this.meterK += (want - this.meterK) * Math.min(1, dt / 0.9);
+    // el fondo no acompaña del todo la subida: el negro del espacio sigue hondo y las estrellas no se vuelven un velo
+    // (sólo a medias: la Vía Láctea tiene que seguir dando profundidad detrás de la nave)
+    if (this.external && this.meterK > 1) {
+      const c = Math.pow(this.meterK, -0.35);
+      this.sky.color.multiplyScalar(c);
+      if (this.stars) (this.stars.material as THREE.ShaderMaterial).uniforms.uBright.value *= c;
+    }
+    this.renderer.toneMappingExposure = this.userExposure * (1.1 - 0.22 * Math.min(1, this.adapt)) * (this.external ? 0.95 * this.meterK : 1);
   }
+  /** Fotómetro de la vista externa (ver adaptEyes): encendido, luz de escena media buscada y estado. */
+  meterOn = true; meterKey = 0.2;
+  private meterK = 1; private meterWant = 1; private meterN = -1;
 
   private finish(dtReal: number) {
     this.commitScale();
@@ -957,9 +1131,15 @@ export class CockpitScene {
       ? this.shipSpin > 0.004 || this.shadowDirty || this.shadowChanged() || this.frameNo % 60 === 0
       : this.frameNo % (this.external ? 2 : 4) === 0 || this.shipSpin > 0.004 || this.shadowDirty;
     this.shadowDirty = false;
-    if (this.external && shadowNow) r.shadowMap.needsUpdate = true;
+    // con la estación proyectando sombra: sus partes móviles (anillo, alas que siguen al sol) cada 4 cuadros
+    const shadowExt = shadowNow || (!!this.stShadow && this.frameNo % 4 === 0);
+    if (this.external && shadowExt) r.shadowMap.needsUpdate = true;
     r.render(this.scene, this.camera);
     if (this.external) {
+      // oclusión ambiental de la nave y de la estación cercana (radio según la distancia de la cámara)
+      const roots: THREE.Object3D[] = [this.shipMesh];
+      if (this.stShadow) roots.push(this.stShadow.group);
+      this.aoPass(0, roots, THREE.MathUtils.clamp(this.extS.dist * 0.045, 1, this.stShadow ? 5 : 3));
       // tijera: el vidrio, el interior y la máscara sólo se dibujan dentro del rectángulo de pantalla que ocupan los
       // vidrios. Con la profundidad logarítmica el sombreador escribe la profundidad y la GPU no puede descartar por
       // esténcil antes de sombrear; la tijera sí descarta antes (el interior pasa de ~7 ms a casi nada lejos de la cabina)
@@ -1010,7 +1190,50 @@ export class CockpitScene {
     if (shadowNow) r.shadowMap.needsUpdate = true;
     this.camera.layers.set(COCKPIT_LAYER);
     r.render(this.scene, this.camera);
+    // oclusión de la cabina (marcos, tablero, consola, asiento): no en la sala de mando ni en el túnel de acople
+    if (this.cockpit.rig.visible) this.aoPass(COCKPIT_LAYER, [this.cockpit.rig], 0.26);
     this.camera.layers.set(0);
+  }
+
+  /**
+   * Pasada de normales y profundidad para la oclusión ambiental (ver effects.ts): sólo las raíces dadas (nave, estación o
+   * cabina), sin lo transparente, los puntos, las líneas, los sprites ni lo que tiene su propio dibujo antes de
+   * mostrarse (espejos, pantallas). El posproceso calcula la oclusión y la aplica en la composición.
+   */
+  private aoPass(layer: number, roots: THREE.Object3D[], radius: number) {
+    const post = this.post, r = this.renderer;
+    if (!post || !PERF.postFx || !PERF.ssao || this.transferFade > 0.98) return;
+    const base = THREE.Object3D.prototype.onBeforeRender;
+    const hide = this.aoHide; hide.length = 0;
+    for (const c of this.scene.children) if (c.visible && !roots.includes(c)) hide.push(c);
+    for (const root of roots) {
+      let list = this.aoSkip.get(root);
+      if (!list) {
+        list = [];
+        root.traverse(o => {
+          const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+          const skip = (o as THREE.Points).isPoints || (o as THREE.Line).isLine || (o as THREE.Sprite).isSprite || (o as THREE.Light).isLight
+            || o.onBeforeRender !== base || (!!m && (Array.isArray(m) ? m.some(x => x.transparent || !x.depthWrite || !x.colorWrite) : (m.transparent || !m.depthWrite || !m.colorWrite || m.blending === THREE.AdditiveBlending)));
+          if (skip && o !== root) list!.push(o);
+        });
+        this.aoSkip.set(root, list);
+      }
+      for (const o of list) if (o.visible) hide.push(o);
+    }
+    if (!post.beginAO(r, this.vpScale)) return;
+    for (const o of hide) o.visible = false;
+    const t = Math.tan(this.camera.fov * Math.PI / 360);
+    post.ao.tanY = t; post.ao.tanX = t * this.camera.aspect; post.ao.radius = radius;
+    // la cabina, más suave en lo que da el sol (los marcos ya proyectan su sombra); afuera, el contacto entre módulos
+    post.ao.k = (layer === 0 ? 0.85 : 0.85) * this.aoScale; post.ao.intensity = layer === 0 ? 2.8 : 2.5;
+    const layersWas = this.camera.layers.mask;
+    this.camera.layers.set(layer);
+    this.scene.overrideMaterial = post.aoMat;
+    r.render(this.scene, this.camera);
+    this.scene.overrideMaterial = null;
+    this.camera.layers.mask = layersWas;
+    for (const o of hide) o.visible = true;
+    post.endAO(r);
   }
 
   /**

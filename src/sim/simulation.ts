@@ -18,7 +18,8 @@ import { atmosphereOf, atmoTop, density } from '../universe/atmosphere.ts';
 import type { Atmosphere } from '../universe/atmosphere.ts';
 import { aeroRails, shipBeta, aeroSkipRa } from './aerobrake.ts';
 import type { ShipState, Controls, Actuation, InstrumentId } from '../ship/ship.ts';
-import { newShip, actuate, stepAttitude, stepSystems, shipMass, zeroControls, thrustAccelInertial, lh2Total, drawLH2 } from '../ship/ship.ts';
+import { newShip, actuate, stepAttitude, stepSystems, shipMass, zeroControls, thrustAccelInertial, lh2Total, drawLH2, inertia, gravityGradientTorque, desatOnRails, holdOnRails } from '../ship/ship.ts';
+import type { TidalSource } from '../ship/ship.ts';
 import type { WarpState, WarpPlan } from '../ship/warp.ts';
 import { newWarpState, formationBlockers, beginFormation, stepFormation, resolveExit, transitLoads, tensionReading, transitProgress, holdPower } from '../ship/warp.ts';
 import { WARP, SHIP, selectShip } from '../ship/config.ts';
@@ -33,7 +34,8 @@ import { measure, survey, INSTRUMENTS, retardedState, reflectedFlux, appMag } fr
 import type { Measurement } from '../sensors/instruments.ts';
 import type { Maneuver, NavSystemInfo } from '../nav/planner.ts';
 import { modelReference, orbitalToInertial, modelBodies, modelPhi, planRendezvous, inertialToOrbital } from '../nav/planner.ts';
-import { dopri5Integrate, rk4Step } from '../physics/integrators.ts';
+import { dopri5Integrate } from '../physics/integrators.ts';
+import { propagateShipArc } from './shiparc.ts';
 import type { Deriv } from '../physics/integrators.ts';
 import { elementsFromState, stateAt, propagate, orbitSummary } from '../physics/kepler.ts';
 import { fmtDuration } from '../core/units.ts';
@@ -401,6 +403,9 @@ export class Simulation {
     if (this.flags.crashed) return 'la nave se estrelló';
     if (this.pilot.throttle > 0 || len(this.pilot.trans) > 0.01 || len(this.pilot.rot) > 0.01) return 'estás pilotando a mano';
     if (this.ap.trans !== 'off') return 'el asistente está maniobrando con el RCS';
+    // sobre rieles la actitud la sostiene un asistente (y la rotación se anula); sin asistente, la nave que gira perdería
+    // su momento angular en el salto sin que nada lo quite: ≈ 0,006 °/s es una vuelta cada 17 h
+    if (!s.docked && this.ap.point === 'off' && len(s.w) > 1e-4) return 'la nave gira sin asistente de actitud (activá mantener o anular rotación)';
     if (this.ap.burn?.active && this.ap.burn.tStart < tEnd + 600) return 'hay un encendido programado antes';
     if (this.dockCapture) return 'el acople todavía no terminó';
     if (s.tankRelease) return 'se están soltando tanques vacíos';
@@ -611,10 +616,13 @@ export class Simulation {
     let ctrl = autopilotControls(this.ap, s, this.pilot, nav, t0, h);
     if (s.docked) ctrl = zeroControls();
     else if (this.warp.phase === 'transit') ctrl = { ...ctrl, throttle: 0, trans: v3() };
-    // a gran aceleración temporal la actitud va sobre rieles (asistente convergido): no se integran ni consumen torques
-    if (!(this.warpLevel <= 100 && h <= 1)) ctrl = { ...ctrl, rot: v3() };
-    const act = actuate(s, ctrl);
+    // a gran aceleración temporal la actitud va sobre rieles (asistente convergido): no se integran torques de mando, y la
+    // desaturación de las ruedas se dosifica aparte (desatOnRails)
+    const rails = !(this.warpLevel <= 100 && h <= 1);
+    if (rails) ctrl = { ...ctrl, rot: v3() };
+    let act = actuate(s, ctrl, !rails);
     this.lastAct = act;
+    const rStart = s.r;
     const mass = shipMass(s);
 
     // ── traslación ──
@@ -636,37 +644,32 @@ export class Simulation {
     } else if (s.systemId !== 'transito') {
       const aT = thrustAccelInertial(s, act, mass);
       const sys = this.u.sys(s.systemId);
-      // referencia fija durante el paso: la corrección del marco (rieles keplerianos) es la de ese cuerpo
+      // la corrección del marco (rieles keplerianos) es la del cuerpo de referencia; si el subpaso cruza el borde de su
+      // esfera de influencia se corta en el cruce (bisección) y el resto sigue con el cuerpo nuevo: antes la referencia
+      // quedaba fija hasta 300 s del otro lado del borde
       const refId = sys.referenceBody(s.r, t0).id;
       // arrastre en la alta atmósfera del cuerpo de referencia (respecto de su centro: la rotación de la atmósfera, unos
       // cientos de m/s contra los km/s de la nave, queda afuera)
       const dg = this.dragContext(sys, refId, s.r, s.v, t0, h, mass);
-      const f: Deriv = (tt, y, out) => {
-        const g = gravAccel(v3(y[0], y[1], y[2]), sys.gravBodies(tt)), c = sys.frameAccel(refId, tt);
-        let dx = 0, dy = 0, dz = 0;
-        if (dg) {
-          const d = tt - t0, rx = y[0] - dg.p.x - dg.v.x * d, ry = y[1] - dg.p.y - dg.v.y * d, rz = y[2] - dg.p.z - dg.v.z * d;
-          const alt = Math.sqrt(rx * rx + ry * ry + rz * rz) - dg.R;
-          if (alt < dg.top) {
-            const ux = y[3] - dg.v.x, uy = y[4] - dg.v.y, uz = y[5] - dg.v.z, u = Math.sqrt(ux * ux + uy * uy + uz * uz);
-            const k = -0.5 * density(dg.atm, Math.max(alt, -dg.R * 0.5)) * u * dg.cdAm;
-            dx = k * ux; dy = k * uy; dz = k * uz;
-          }
-        }
-        out[0] = y[3]; out[1] = y[4]; out[2] = y[5];
-        out[3] = g.x + c.x + aT.x + dx; out[4] = g.y + c.y + aT.y + dy; out[5] = g.z + c.z + aT.z + dz;
+      const thrust = len(aT) > 0;
+      const arc = (ref: string, r: Vec3, v: Vec3, ta: number, tb: number, d: typeof dg) => {
+        const o = propagateShipArc(sys, ref, r, v, ta, tb, { aT: thrust ? aT : undefined, drag: d, hInit: this.dopriH });
+        if (!thrust) this.dopriH = o.h;
+        return o;
       };
-      const y0 = Float64Array.from([s.r.x, s.r.y, s.r.z, s.v.x, s.v.y, s.v.z]);
-      let y: Float64Array;
-      if (len(aT) > 0) {
-        y = y0; const n = Math.max(1, Math.ceil(h / 0.25)), hh = h / n;
-        for (let k = 0; k < n; k++) y = rk4Step(f, t0 + k * hh, y, hh);
-        consumeBurn(this.ap, aT, h);
-      } else {
-        const res = dopri5Integrate(f, t0, y0, t0 + h, { atol: Float64Array.from([1e-2, 1e-2, 1e-2, 1e-6, 1e-6, 1e-6]), rtol: 1e-11, hInit: this.dopriH, hMax: h, hMin: 1e-3 });
-        y = res.y; this.dopriH = res.h;
+      let out = arc(refId, s.r, s.v, t0, t0 + h, dg);
+      const ref1 = thrust ? refId : sys.referenceBody(out.r, t0 + h).id;
+      if (ref1 !== refId) {
+        let lo = 0, hi = h, at = out;
+        for (let k = 0; k < 40 && hi - lo > 1e-3; k++) {
+          const mid = 0.5 * (lo + hi), o = arc(refId, s.r, s.v, t0, t0 + mid, dg);
+          if (sys.referenceBody(o.r, t0 + mid).id === refId) lo = mid; else { hi = mid; at = o; }
+        }
+        const refB = sys.referenceBody(at.r, t0 + hi).id;
+        out = arc(refB, at.r, at.v, t0 + hi, t0 + h, this.dragContext(sys, refB, at.r, at.v, t0 + hi, h - hi, mass));
       }
-      s.r = v3(y[0], y[1], y[2]); s.v = v3(y[3], y[4], y[5]);
+      if (thrust) consumeBurn(this.ap, aT, h);
+      s.r = out.r; s.v = out.v;
       this.aeroNow = dg ? this.aeroHeat(dg, t0 + h) : null;
       // propagar error del estimador propio
       this.kb.ship.err = add(this.kb.ship.err, scale(this.kb.ship.errV, h));
@@ -675,15 +678,29 @@ export class Simulation {
 
     // ── actitud ──
     if (!s.docked) {
-      if (this.warpLevel <= 100 && h <= 1) stepAttitude(s, act, h);
+      // gradiente gravitatorio de los cuerpos cercanos (torque externo, como el del RCS)
+      const tidal = s.systemId !== 'transito' ? this.tidalSources(this.u.sys(s.systemId), rStart, s.r, t0, t0 + h) : undefined;
+      if (!rails) stepAttitude(s, act, h, { tidal });
       else {
-        // aproximación declarada: a gran aceleración temporal, los asistentes de actitud se consideran convergidos
         const want = this.ap.point;
-        if (want !== 'off' && want !== 'hold' && want !== 'killrot') {
-          const d = this.pointDirection(nav);
-          if (d) s.q = qLookAt(d, v3(0, 0, 1));
+        let ex: { torqueRcs: Vec3; torqueWheel: Vec3; mdotRcs: number };
+        if (want === 'off') {
+          // sin asistente, la nave sigue girando libre (con la marea): antes la actitud quedaba congelada por encima de
+          // ×100 y retomaba el giro al bajar la aceleración temporal
+          ex = desatOnRails(s, h);
+          stepAttitude(s, { ...act, torqueRcs: v3(), torqueWheel: v3() }, h, { tidal, free: true });
+        } else {
+          // aproximación declarada: a gran aceleración temporal, los asistentes de actitud se consideran convergidos; las
+          // ruedas absorben el gradiente gravitatorio para sostener la orientación
+          if (want !== 'hold' && want !== 'killrot') {
+            const d = this.pointDirection(nav);
+            if (d) s.q = qLookAt(d, v3(0, 0, 1));
+          }
           s.w = v3();
-        } else if (want === 'hold' || want === 'killrot') s.w = v3();
+          ex = holdOnRails(s, gravityGradientTorque(s.q, inertia(s), tidal, 0.5), h);
+        }
+        act = { ...act, torqueRcs: add(act.torqueRcs, ex.torqueRcs), torqueWheel: add(act.torqueWheel, ex.torqueWheel), mdotRcs: act.mdotRcs + ex.mdotRcs };
+        this.lastAct = act;
       }
     }
 
@@ -739,6 +756,15 @@ export class Simulation {
     this.stepTug();
     // ── eventos detectados por la nave ──
     if (envSys === s.systemId) this.detectEvents(env.dustDensity, env.illuminated);
+  }
+
+  /** Cuerpos cuyo gradiente gravitatorio cuenta para la actitud (los que pasan del 0,1 % del mayor), con la posición de
+   *  la nave respecto de cada uno al principio y al final del paso. */
+  private tidalSources(sys: StarSystem, r0: Vec3, r1: Vec3, t0: number, t1: number): TidalSource[] {
+    const b0 = sys.gravBodies(t0), b1 = sys.gravBodies(t1);
+    const src = b0.map((b, i) => ({ mu: b.mu, r0: sub(r0, b.p), r1: sub(r1, b1[i].p) }));
+    const k = src.map(c => c.mu / len(c.r0) ** 3), m = Math.max(...k);
+    return src.filter((_, i) => k[i] >= 1e-3 * m);
   }
 
   pointDirection(nav: NavContext): Vec3 | null {

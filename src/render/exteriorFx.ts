@@ -395,7 +395,7 @@ export function hullPaintPBR() {
   const W2 = W / 2, H2 = H / 2, nA = new Float32Array(W2 * H2), W4 = W / 4, H4 = H / 4, nB = new Float32Array(W4 * H4);
   for (let y = 0; y < H2; y++) for (let x = 0; x < W2; x++) nA[y * W2 + x] = fbm(noiseA, x / 16, y / 16, 4);
   for (let y = 0; y < H4; y++) for (let x = 0; x < W4; x++) nB[y * W4 + x] = fbm(noiseB, x / 5, y / 5, 3);
-  const GW = 2.6;   // media junta (px)
+  const GW = 3.2;   // media junta (px)
   for (const p of panels) {
     for (let y = Math.floor(p.y0); y < p.y1; y++) for (let xr = Math.floor(p.x0); xr < Math.ceil(p.x1); xr++) {
       const xx = ((xr % W) + W) % W, i = y * W + xx;
@@ -407,8 +407,10 @@ export function hullPaintPBR() {
       // mugre en la junta y desgaste en los cantos
       const n = nA[(y >> 1) * W2 + (xx >> 1)], wear = d < 16 ? (1 - d / 16) * (n > 0.52 ? (n - 0.52) * 6 : 0) : 0;
       let cr = p.c[0], cg = p.c[1], cb = p.c[2];
-      const grime = (d < 20 ? Math.exp(-d / 5) * 0.4 : 0) + (nB[(y >> 2) * W4 + (xx >> 2)] - 0.5) * 0.08;
+      const grime = (d < 20 ? Math.exp(-d / 5) * 0.4 : 0) + Math.max(-0.04, (nB[(y >> 2) * W4 + (xx >> 2)] - 0.45) * 0.3);   // manchas grandes de uso
       cr *= 1 - grime; cg *= 1 - grime * 1.04; cb *= 1 - grime * 1.12;
+      // el fondo de la junta queda en sombra: línea oscura que se sigue leyendo de lejos (con los mipmaps)
+      if (d < GW + 0.8) { const k = 0.38 + 0.3 * (d / (GW + 0.8)); cr *= k; cg *= k; cb *= k; }
       let rough = p.rough + (n - 0.5) * 0.12 + (d < 16 ? Math.exp(-d / 4) * 0.15 : 0), metal = 0;
       if (wear > 0.5) {   // pintura saltada: imprimación verdosa en el borde del saltado, aluminio en el centro
         if (wear > 1.1) { cr = 0.55; cg = 0.56; cb = 0.58; rough = 0.3; metal = 1; hgt[i] -= 0.35; }
@@ -448,8 +450,8 @@ export function hullPaintPBR() {
   for (let k = 0; k < 420; k++) { const px = r() * W, py = r() * H, pr = 0.8 + r() * r() * 3;
     put(px, py, pr * 1.8, q => q < 0.55 ? -0.7 : 0.25 * (1 - q), (i, q) => { if (q < 0.55) { darken(i, 0.3); me[i] = 0.5; } }); }
   // regueros de desgasificación hacia popa (v decreciente = abajo en el lienzo), desde algunas juntas horizontales
-  for (let k = 0; k < 90; k++) {
-    const x0 = r() * W, y0 = Math.floor(r() * rows) * rh + 3, l = 30 + r() * 160, w = 1.5 + r() * 3, a = 0.08 + r() * 0.12;
+  for (let k = 0; k < 150; k++) {
+    const x0 = r() * W, y0 = Math.floor(r() * rows) * rh + 3, l = 30 + r() * 200, w = 1.5 + r() * 4, a = 0.1 + r() * 0.16;
     for (let y = Math.floor(y0); y < Math.min(H, y0 + l); y++) for (let dx = -w; dx <= w; dx++) {
       const xr = Math.round(x0 + dx + Math.sin(y * 0.05 + k) * 1.5), i = y * W + ((xr % W) + W) % W;
       const f = a * (1 - (y - y0) / l) * (1 - Math.abs(dx) / (w + 1));
@@ -495,9 +497,12 @@ function foilFacets(W: number, H: number) {
       }
     }
   };
-  layer(64, 0.38, 1, 911);
-  layer(32, 0.3, 0.8, 917);
-  layer(16, 0.22, 0.6, 913);
+  // inclinaciones moderadas: con más, cada faceta reflejaba el negro del espacio o el sol y el tanque se veía camuflado
+  // las facetas grandes apenas se inclinan; las chicas, más (el estrujado fino es el que destella)
+  layer(64, 0.07, 1, 911);
+  layer(32, 0.13, 0.8, 917);
+  layer(16, 0.17, 0.8, 913);
+  layer(8, 0.12, 0.6, 919);
   return (foilField = { nrm, crease });
 }
 
@@ -513,12 +518,12 @@ export function foilPBR(seed: number, gold: boolean, quilt = 256) {
   const { nrm, crease } = foilFacets(W, H);
   const cc = canvas(W, H), ci = cc.x.createImageData(W, H), nc = canvas(W, H), ni = nc.x.createImageData(W, H), oc = canvas(W, H), oi = oc.x.createImageData(W, H);
   const base: [number, number, number] = gold ? [0.9, 0.56, 0.2] : [0.82, 0.83, 0.85];
-  const nq = W / quilt, blanket = Array.from({ length: nq * nq }, () => 0.86 + r() * 0.16);
+  const nq = W / quilt, blanket = Array.from({ length: nq * nq }, () => 0.93 + r() * 0.08);
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     const o = y * W + x;
     // la manta se hincha entre las costuras: pendiente de sin·sin por cuadro, deformada con ruido
     const qx = (x % quilt) / quilt + (wob(x / W * 8, y / H * 8) - 0.5) * 0.08, qy = (y % quilt) / quilt;
-    const bu = Math.cos(Math.PI * qx) * Math.sin(Math.PI * qy) * 0.35, bv = Math.sin(Math.PI * qx) * Math.cos(Math.PI * qy) * 0.35;
+    const bu = Math.cos(Math.PI * qx) * Math.sin(Math.PI * qy) * 0.26, bv = Math.sin(Math.PI * qx) * Math.cos(Math.PI * qy) * 0.26;
     let nx = nrm[o * 2] - bu, ny = nrm[o * 2 + 1] + bv;
     const ds = Math.min(x % quilt, quilt - (x % quilt), y % quilt, quilt - (y % quilt));
     const tape = ds < 8;
@@ -526,10 +531,11 @@ export function foilPBR(seed: number, gold: boolean, quilt = 256) {
     const l = 1 / Math.sqrt(nx * nx + ny * ny + 1);
     ni.data[o * 4] = (nx * l * 0.5 + 0.5) * 255; ni.data[o * 4 + 1] = (ny * l * 0.5 + 0.5) * 255; ni.data[o * 4 + 2] = (l * 0.5 + 0.5) * 255; ni.data[o * 4 + 3] = 255;
     const bk = blanket[Math.floor(y / quilt) * nq + Math.floor(x / quilt)];
-    const tn = 0.9 + 0.2 * tint(x / W * 16, y / H * 16), cr = Math.min(1, crease[o]);
-    const k = bk * tn * (1 - 0.3 * cr);
+    const tn = 0.96 + 0.08 * tint(x / W * 16, y / H * 16), cr = Math.min(1, crease[o]);
+    const k = bk * tn * (1 - 0.14 * cr);
     let cR = base[0] * k, cG = base[1] * k * (gold ? 1 - 0.15 * cr : 1), cB = base[2] * k * (gold ? 1 - 0.35 * cr : 1);
-    let rough = 0.16 + 0.26 * cr + 0.12 * (1 - tn), metal = 1;
+    // lámina casi especular: refleja el sol y el cielo nítidos (los pliegues, más ásperos, cortan los reflejos)
+    let rough = 0.16 + 0.24 * cr + 0.08 * (1 - tn), metal = 1;
     if (tape) { const st = ds > 3 && ds < 5 && ((x + y) % 9) < 4; if (st) { cR = cG = cB = 0.05; rough = 0.8; metal = 0; } else { cR = gold ? 0.72 : 0.7; cG = gold ? 0.5 : 0.71; cB = gold ? 0.22 : 0.72; rough = 0.42; metal = 0.85; } }
     ci.data[o * 4] = toSRGB(cR); ci.data[o * 4 + 1] = toSRGB(cG); ci.data[o * 4 + 2] = toSRGB(cB); ci.data[o * 4 + 3] = 255;
     oi.data[o * 4] = 255; oi.data[o * 4 + 1] = Math.min(1, rough) * 255; oi.data[o * 4 + 2] = metal * 255; oi.data[o * 4 + 3] = 255;
@@ -564,7 +570,7 @@ export function radiatorPBR() {
   for (const yc of [H / 4, H / 2, (3 * H) / 4]) for (let y = yc - 3; y <= yc + 3; y++) for (let x = 0; x < W; x++) { const i = Math.round(y) * W + x; hgt[i] += 1.2 * (1 - Math.abs(y - yc) / 3.5); col[i] *= 0.8; }
   for (let s = 0; s < 24; s++) for (let y = 30 + (s % 2) * 40; y < H - 6; y += 80) {
     const cx = (s + 0.5) * pitch;
-    for (let yy = y; yy < y + 6; yy++) for (let x = Math.floor(cx - 7); x <= cx + 7; x++) { const i = yy * W + ((x + W) % W); hgt[i] += 0.8; col[i] = 0.4; ro[i] = 0.4; }
+    for (let yy = y; yy < y + 6; yy++) for (let x = Math.floor(cx - 7); x <= cx + 7; x++) { const i = yy * W + ((x + W) % W); hgt[i] += 0.8; col[i] *= 0.88; ro[i] = 0.4; }
   }
   for (let k = 0; k < 160; k++) { const px = Math.floor(r() * W), py = Math.floor(r() * H), pr = 1 + Math.floor(r() * r() * 3);
     for (let y = py - pr; y <= py + pr; y++) for (let x = px - pr; x <= px + pr; x++) { if (y < 0 || y >= H) continue; const i = y * W + ((x + W) % W); hgt[i] -= 0.8; col[i] *= 0.4; } }
@@ -681,7 +687,7 @@ export function ringPBR() {
   const W = 2048, H = 256, r = rng(5701), seg = W / 24;
   const hgt = new Float32Array(W * H), col = new Float32Array(W * H * 3), ro = new Float32Array(W * H), me = new Float32Array(W * H);
   const nA = periodicNoise(61, 32), nB = periodicNoise(67, 16);
-  const lot = Array.from({ length: 24 }, () => [0.085 + r() * 0.03, (r() - 0.5) * 0.006, 0.4 + r() * 0.12]);
+  const lot = Array.from({ length: 24 }, () => [0.15 + r() * 0.05, (r() - 0.5) * 0.01, 0.38 + r() * 0.14]);
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     const i = y * W + x, k = Math.floor(x / seg), lx = x - k * seg, v = y / H;
     const n = fbm(nA, x / 48, y / 48, 3), m = nB(x / 128, y / 16);
@@ -698,8 +704,8 @@ export function ringPBR() {
       if (df > 4 && df < 11 && (y % 16) > 5 && (y % 16) < 11) { h = 2.4; cr = cg = cb = 0.6; rough = 0.24; }
     } else {
       // franjas de advertencia junto a la brida (sólo por fuera del anillo)
-      const outer = v < 0.18 || v > 0.82;
-      if (outer && df < 34 && df > 20) { const ch = ((x + y * 0.6) % 14) < 7; cr = ch ? 0.62 : 0.02; cg = ch ? 0.42 : 0.02; cb = ch ? 0.04 : 0.02; rough = 0.55; }
+      const outer = (v < 0.16 || v > 0.84) && k % 6 === 0;
+      if (outer && df < 30 && df > 22) { const ch = ((x + y * 0.6) % 14) < 7; cr = ch ? 0.62 : 0.02; cg = ch ? 0.42 : 0.02; cb = ch ? 0.04 : 0.02; rough = 0.55; }
       // mugre junto a la brida
       const gm = Math.exp(-(df - 14) / 10) * 0.35 + (n - 0.5) * 0.12; cr *= 1 - gm; cg *= 1 - gm; cb *= 1 - gm;
       h = Math.min(1, (df - 14) / 20) * 0.3;
@@ -726,7 +732,7 @@ export function ringPBR() {
   }
   cc.x.putImageData(ci, 0, 0); oc.x.putImageData(oi, 0, 0);
   // número de segmento, en blanco, por fuera (dos veces: se lee desde los dos lados del anillo)
-  cc.x.font = '800 22px "Segoe UI", Arial, sans-serif'; cc.x.fillStyle = 'rgba(214,216,210,0.85)'; cc.x.textAlign = 'center'; cc.x.textBaseline = 'middle';
+  cc.x.font = '700 15px "Segoe UI", Arial, sans-serif'; cc.x.fillStyle = 'rgba(206,208,202,0.6)'; cc.x.textAlign = 'center'; cc.x.textBaseline = 'middle';
   for (let k = 0; k < 24; k++) for (const vy of [0.06, 0.94]) cc.x.fillText(`R-${String(k + 1).padStart(2, '0')}`, k * seg + seg / 2, H * vy);
   return { map: tex(cc.c), normal: tex(normalCanvas(hgt, W, H, 0.8), 1, 1, false), orm: tex(oc.c, 1, 1, false) };
 }
@@ -750,7 +756,7 @@ export function coilPBR() {
       h = turn * 1.3 + tape * 0.25;
       const g = 0.75 + 0.25 * n(x / 32, y / 8) + (r() - 0.5) * 0.04;
       // cobre bajo la cinta: el ámbar la oscurece y la satura
-      c = [0.62 * g * (0.75 + 0.25 * turn), 0.34 * g * (0.7 + 0.3 * turn), 0.13 * g * (0.7 + 0.3 * turn)];
+      c = [0.46 * g * (0.7 + 0.3 * turn), 0.27 * g * (0.65 + 0.35 * turn), 0.13 * g * (0.65 + 0.35 * turn)];
       rough = 0.32 + 0.18 * (1 - turn) + 0.1 * tape; metal = 0.85;
     }
     hgt[i] = h;
@@ -766,11 +772,207 @@ export function navFlareTexture() {
   const S = 256, c0 = S / 2, { c, x } = canvas(S, S), img = x.createImageData(S, S);
   for (let y = 0; y < S; y++) for (let xx = 0; xx < S; xx++) {
     const dx = (xx - c0) / c0, dy = (y - c0) / c0, rr = Math.hypot(dx, dy);
-    const core = Math.exp(-rr * rr / 0.0025), halo = Math.exp(-rr * rr / 0.04) * 0.45 + Math.exp(-rr / 0.35) * 0.12;
-    const spike = (Math.exp(-Math.abs(dy) / 0.006) * Math.exp(-Math.abs(dx) / 0.35) + Math.exp(-Math.abs(dx) / 0.006) * Math.exp(-Math.abs(dy) / 0.35)) * 0.35;
+    // núcleo de ≈ 4 px a la distancia típica (satura y el posproceso lo hace florecer), halo ancho y rayos finos
+    const core = Math.exp(-rr * rr / 0.009), halo = Math.exp(-rr * rr / 0.06) * 0.5 + Math.exp(-rr / 0.3) * 0.16;
+    const spike = (Math.exp(-Math.abs(dy) / 0.008) * Math.exp(-Math.abs(dx) / 0.4) + Math.exp(-Math.abs(dx) / 0.008) * Math.exp(-Math.abs(dy) / 0.4)) * 0.4;
     const a = Math.min(1, (core + halo + spike) * Math.max(0, 1 - rr));
     const i = (y * S + xx) * 4; img.data[i] = img.data[i + 1] = img.data[i + 2] = 255; img.data[i + 3] = a * 255;
   }
   x.putImageData(img, 0, 0);
   return new THREE.CanvasTexture(c);
+}
+
+// ───────────────────────────── Golondrina · ronda 2 ─────────────────────────────
+
+/** Trazo en un campo de alturas periódico: pliegue de largo l y medio ancho w, perfil agudo (sharp > 1) o suave, con
+ *  las puntas afinadas. amp > 0 cresta, < 0 valle. */
+function crease(h: Float32Array, W: number, H: number, x0: number, y0: number, ang: number, l: number, w: number, amp: number, sharp: number) {
+  const ca = Math.cos(ang), sa = Math.sin(ang), hx = Math.abs(ca) * l / 2 + w + 1, hy = Math.abs(sa) * l / 2 + w + 1;
+  for (let y = Math.floor(y0 - hy); y <= y0 + hy; y++) for (let x = Math.floor(x0 - hx); x <= x0 + hx; x++) {
+    const dx = x - x0, dy = y - y0, t = dx * ca + dy * sa, d = Math.abs(-dx * sa + dy * ca);
+    if (d >= w || Math.abs(t) > l / 2) continue;
+    const taper = Math.sin(Math.PI * (t / l + 0.5));
+    const i = (((y % H) + H) % H) * W + (((x % W) + W) % W);
+    h[i] += amp * taper * Math.pow(1 - d / w, sharp);
+  }
+}
+
+/**
+ * Manta MLI del tanque (una tesela = un gajo de ≈ 2,44 m alrededor × 4,9 m a lo largo, dos mantas por tesela): lámina
+ * de aluminio estrujada y vuelta a estirar al colocarla. Pliegues grandes y suaves que siguen la vuelta del tanque,
+ * arrugas medias agudas en todas direcciones y un crujido fino; alrededor de cada punto de atado (botón plástico) las
+ * arrugas irradian; cinta de aluminio lisa con su pespunte en las costuras. Metal (lámina) con rugosidad 0,14–0,45:
+ * los pliegues, más ásperos, cortan los reflejos. Sin el abombado por manta de antes (se leía como un tablero).
+ */
+export function mliWrinklePBR(seed: number) {
+  const W = 1024, H = 2048, r = rng(seed);
+  const h = new Float32Array(W * H), cr = new Float32Array(W * H);
+  // pliegues grandes y suaves (sobre todo alrededor del tanque: u)
+  for (let k = 0; k < 46; k++) crease(h, W, H, r() * W, r() * H, (r() - 0.5) * 1.1 + (r() < 0.25 ? Math.PI / 2 : 0), 260 + r() * 700, 28 + r() * 60, (r() < 0.5 ? 1 : -1) * (5 + r() * 7), 1.4);
+  // arrugas medias agudas
+  for (let k = 0; k < 900; k++) {
+    const a = r() * Math.PI, l = 30 + r() * 200, w = 3 + r() * 8, amp = (r() < 0.55 ? 1 : -1) * (1.2 + r() * 2.2);
+    const x0 = r() * W, y0 = r() * H; crease(h, W, H, x0, y0, a, l, w, amp, 1.8); crease(cr, W, H, x0, y0, a, l, w * 0.5, 1, 1);
+  }
+  // crujido fino
+  for (let k = 0; k < 9000; k++) crease(h, W, H, r() * W, r() * H, r() * Math.PI, 6 + r() * 30, 1.2 + r() * 2, (r() - 0.5) * 1.6, 1.5);
+  // puntos de atado cada ≈ 0,6 m con arrugas radiales
+  const tacks: [number, number][] = [];
+  for (let ty = 0; ty < 8; ty++) for (let tx = 0; tx < 4; tx++) {
+    const x0 = (tx + 0.5) * W / 4 + (r() - 0.5) * 40, y0 = (ty + 0.5) * H / 8 + (r() - 0.5) * 40; tacks.push([x0, y0]);
+    for (let y = Math.floor(y0 - 16); y <= y0 + 16; y++) for (let x = Math.floor(x0 - 16); x <= x0 + 16; x++) { const d = Math.hypot(x - x0, y - y0); if (d < 16) h[(((y % H) + H) % H) * W + (((x % W) + W) % W)] -= 6 * (1 - d / 16) * (1 - d / 16); }
+    for (let q = 0; q < 9; q++) { const a = q / 9 * Math.PI * 2 + r() * 0.5, l = 40 + r() * 70; crease(h, W, H, x0 + Math.cos(a) * l / 2, y0 + Math.sin(a) * l / 2, a, l, 3 + r() * 3, -(1.5 + r() * 1.5), 1.5); }
+  }
+  // costuras: la del gajo (u = 0) y la que une las dos mantas (v = 1/2); la cinta aplana la lámina
+  const TAPE = 13;
+  const seamD = (x: number, y: number) => Math.min(x, W - x, Math.abs(y - H / 2), y, H - y);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const d = seamD(x, y); if (d < TAPE + 10) { const i = y * W + x; h[i] *= d < TAPE ? 0.06 : (d - TAPE) / 10; if (d < TAPE) h[i] += 1.2 * Math.sin(Math.PI * d / TAPE); } }
+  const tint = periodicNoise(seed + 9, 8), fine = periodicNoise(seed + 13, 64);
+  const cc = canvas(W, H), ci = cc.x.createImageData(W, H), oc = canvas(W, H), oi = oc.x.createImageData(W, H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = y * W + x, d = seamD(x, y), tape = d < TAPE, c = Math.min(1, cr[i]);
+    const tn = fbm(tint, x / W * 8, y / H * 8, 2), fn = fine(x / W * 64, y / H * 64);
+    const k = 0.8 + 0.1 * tn - 0.12 * c;
+    let rough = 0.2 + 0.18 * fn + 0.24 * c, metal = 1, cR = k, cG = k * 1.005, cB = k * 1.02;
+    if (tape) { const st = Math.abs(d - TAPE * 0.5) < 1.2 && ((x + y) % 10) < 5; cR = cG = cB = st ? 0.06 : 0.7; rough = st ? 0.85 : 0.24; metal = st ? 0 : 1; }
+    ci.data[i * 4] = toSRGB(cR); ci.data[i * 4 + 1] = toSRGB(cG); ci.data[i * 4 + 2] = toSRGB(cB); ci.data[i * 4 + 3] = 255;
+    oi.data[i * 4] = 255; oi.data[i * 4 + 1] = Math.min(1, rough) * 255; oi.data[i * 4 + 2] = metal * 255; oi.data[i * 4 + 3] = 255;
+  }
+  cc.x.putImageData(ci, 0, 0); oc.x.putImageData(oi, 0, 0);
+  // botones de los puntos de atado (plástico blanco, mate) y el rótulo de cada manta
+  for (const [x0, y0] of tacks) { cc.x.fillStyle = '#d8d6cf'; cc.x.beginPath(); cc.x.arc(x0, y0, 5, 0, 7); cc.x.fill(); oc.x.fillStyle = 'rgb(255,200,0)'; oc.x.beginPath(); oc.x.arc(x0, y0, 5, 0, 7); oc.x.fill(); }
+  cc.x.font = '700 15px "Segoe UI", Arial, sans-serif'; cc.x.fillStyle = 'rgba(30,34,44,0.85)';
+  for (const yy of [H * 0.25, H * 0.75]) cc.x.fillText(`MLI-T${10 + Math.floor(r() * 80)} · 20 CAPAS`, 24, yy);
+  return { map: tex(cc.c), normal: tex(normalCanvas(h, W, H, 0.8), 1, 1, false), orm: tex(oc.c, 1, 1, false) };
+}
+
+/**
+ * Cara activa del radiador: espejos solares ópticos (OSR, cuarzo plateado de ≈ 10 cm) pegados en filas; cada uno
+ * queda apenas inclinado (el pegamento no es parejo) y refleja el cielo a su manera: el panel centellea en mosaico al
+ * girar. Entre grupos de espejos, la franja pintada sobre el tubo de fluido. Algunos espejos rotos (oscuros) o
+ * velados. BoxGeometry: u a lo largo de la cuerda (2,8 m), v de la envergadura (9,8 m).
+ */
+export function radiatorOSRPBR() {
+  const W = 512, H = 2048, r = rng(4242);
+  const cc = canvas(W, H), ci = cc.x.createImageData(W, H), oc = canvas(W, H), oi = oc.x.createImageData(W, H), nc = canvas(W, H), ni = nc.x.createImageData(W, H);
+  const tw = W / 28, th = H / 98, strips = [7, 14, 21];
+  const tiles = new Map<number, { c: number; ro: number; nx: number; ny: number; tint: number }>();
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = y * W + x, ix = Math.floor(x / tw), iy = Math.floor(y / th), lx = x - ix * tw, ly = y - iy * th;
+    const strip = strips.includes(ix) && lx < tw * 0.55;
+    let cR: number, cG: number, cB: number, ro: number, me: number, nx = 0, ny = 0;
+    if (strip) {   // franja pintada sobre el tubo: blanco mate con el tubo en relieve
+      const ph = (lx / (tw * 0.55)) - 0.5, tube = Math.max(0, 1 - Math.abs(ph) / 0.35);
+      cR = cG = cB = 0.62 - 0.08 * tube; ro = 0.7 - 0.25 * tube; me = 0; nx = tube > 0 ? -Math.sign(ph) * 0.45 * (1 - tube) : 0;
+    } else if (lx < 1.3 || ly < 1.3) { cR = cG = cB = 0.05; ro = 0.8; me = 0; }   // junta de adhesivo
+    else {
+      const key = iy * 64 + ix;
+      let t = tiles.get(key);
+      if (!t) {
+        const u = r();
+        t = { c: u < 0.006 ? 0.12 : 0.74 + r() * 0.12, ro: u < 0.006 ? 0.6 : u < 0.03 ? 0.17 + r() * 0.05 : 0.06 + r() * 0.08, nx: (r() - 0.5) * 0.06, ny: (r() - 0.5) * 0.06, tint: u > 0.006 && u < 0.03 ? 1 : 0 };
+        tiles.set(key, t);
+      }
+      cR = t.c * (1 - 0.06 * t.tint); cG = t.c * (1 - 0.03 * t.tint); cB = t.c * (1.03 - 0.12 * t.tint); ro = t.ro; me = 1; nx = t.nx; ny = t.ny;
+    }
+    const l = 1 / Math.sqrt(nx * nx + ny * ny + 1);
+    ni.data[i * 4] = (nx * l * 0.5 + 0.5) * 255; ni.data[i * 4 + 1] = (ny * l * 0.5 + 0.5) * 255; ni.data[i * 4 + 2] = (l * 0.5 + 0.5) * 255; ni.data[i * 4 + 3] = 255;
+    ci.data[i * 4] = toSRGB(cR); ci.data[i * 4 + 1] = toSRGB(cG); ci.data[i * 4 + 2] = toSRGB(cB); ci.data[i * 4 + 3] = 255;
+    oi.data[i * 4] = 255; oi.data[i * 4 + 1] = ro * 255; oi.data[i * 4 + 2] = me * 255; oi.data[i * 4 + 3] = 255;
+  }
+  cc.x.putImageData(ci, 0, 0); oc.x.putImageData(oi, 0, 0); nc.x.putImageData(ni, 0, 0);
+  // rótulo del panel sobre la franja central
+  cc.x.save(); cc.x.translate(strips[1] * tw + 3, 40); cc.x.rotate(Math.PI / 2); cc.x.font = '700 11px "Segoe UI", Arial'; cc.x.fillStyle = 'rgba(40,44,52,0.9)'; cc.x.fillText('RAD · NO PISAR · OSR', 0, 0); cc.x.restore();
+  return { map: tex(cc.c), normal: tex(nc.c, 1, 1, false), orm: tex(oc.c, 1, 1, false) };
+}
+
+/**
+ * Tela beta del módulo habitable (fibra de vidrio con teflón, blanca mate): trama fina de sarga, acolchado en rombos
+ * cosido (pespunte, apenas hundido: de lejos casi no se ve, de cerca da escala), lotes de tela de tono algo distinto,
+ * amarilleo leve y manchas de manipulación. Mapa de color, normales y rugosidad.
+ */
+export function betaClothG() {
+  const W = 1024, H = 1024, r = rng(612);
+  const h = new Float32Array(W * H), col = new Float32Array(W * H), ro = new Float32Array(W * H);
+  const n = periodicNoise(615, 8), m = periodicNoise(617, 32), Q = 128;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = y * W + x;
+    const weave = ((x >> 1) + (y >> 1)) % 4 < 2 ? 0.35 : -0.35;               // sarga 2×2
+    // rombos: distancia a las dos familias de diagonales
+    const d1 = Math.abs((((x + y) % Q) + Q) % Q - Q / 2), d2 = Math.abs((((x - y) % Q) + Q) % Q - Q / 2);
+    const dd = Math.min(Q / 2 - d1, Q / 2 - d2);
+    const quilt = dd < 3 ? -2.2 * (1 - dd / 3) : 0.9 * Math.min(1, dd / 26);
+    h[i] = weave * 0.5 + quilt;
+    const big = fbm(n, x / W * 8, y / H * 8, 3), dirt = fbm(m, x / W * 32, y / H * 32, 2);
+    col[i] = 0.78 + 0.05 * (big - 0.5) - 0.06 * Math.max(0, dirt - 0.55) - (dd < 2 ? 0.05 : 0);
+    ro[i] = 0.86 + 0.06 * (big - 0.5);
+  }
+  const cc = canvas(W, H), ci = cc.x.createImageData(W, H), oc = canvas(W, H), oi = oc.x.createImageData(W, H);
+  for (let i = 0; i < W * H; i++) {
+    const v = col[i];
+    ci.data[i * 4] = toSRGB(v); ci.data[i * 4 + 1] = toSRGB(v * 0.995); ci.data[i * 4 + 2] = toSRGB(v * 0.965); ci.data[i * 4 + 3] = 255;
+    oi.data[i * 4] = 255; oi.data[i * 4 + 1] = ro[i] * 255; oi.data[i * 4 + 2] = 0; oi.data[i * 4 + 3] = 255;
+  }
+  cc.x.putImageData(ci, 0, 0); oc.x.putImageData(oi, 0, 0);
+  // pespunte sobre las costuras de los rombos (puntadas cortas, apenas más oscuras)
+  cc.x.strokeStyle = 'rgba(120,116,104,0.35)'; cc.x.lineWidth = 1; cc.x.setLineDash([3, 3]);
+  for (let d = -W; d < W * 2; d += Q) { cc.x.beginPath(); cc.x.moveTo(d, 0); cc.x.lineTo(d + H, H); cc.x.stroke(); cc.x.beginPath(); cc.x.moveTo(d, H); cc.x.lineTo(d + H, 0); cc.x.stroke(); }
+  for (let k = 0; k < 18; k++) { const x0 = r() * W, y0 = r() * H, rr = 20 + r() * 50; const gr = cc.x.createRadialGradient(x0, y0, 0, x0, y0, rr); gr.addColorStop(0, 'rgba(110,100,86,0.12)'); gr.addColorStop(1, 'rgba(110,100,86,0)'); cc.x.fillStyle = gr; cc.x.fillRect(x0 - rr, y0 - rr, rr * 2, rr * 2); }
+  return { map: tex(cc.c, 3, 1), normal: tex(normalCanvas(h, W, H, 0.35), 3, 1, false), orm: tex(oc.c, 3, 1, false) };
+}
+
+/** Perfil de temperatura de la tobera de la Golondrina (fila 0 = garganta): por dentro, lo más caliente es la garganta
+ *  y la pared se enfría hacia el labio (blanco amarillento → naranja → rojo opaco); por fuera brilla sólo la
+ *  extensión enfriada por radiación, desde la junta, y se apaga hacia la salida. Canal rojo = temperatura relativa. */
+export function nozzleHeatProfileG(inner: boolean) {
+  const W = 256, H = 256, JOINT = 0.55, r = rng(inner ? 177 : 178), { c, x } = canvas(W, H), img = x.createImageData(W, H);
+  const streak = Array.from({ length: 96 }, () => (r() - 0.5) * 0.07);
+  for (let y = 0; y < H; y++) for (let xx = 0; xx < W; xx++) {
+    const v = y / H, s = streak[Math.floor(xx / W * 96)];
+    let T = inner ? 0.3 + 0.72 * Math.exp(-v / 0.3) : (v < JOINT ? 0.3 * (1 - 0.3 * v / JOINT) : 0.74 * Math.exp(-(v - JOINT) / 0.45) + 0.05);
+    T = Math.max(0, Math.min(1, T + s * (0.5 + v)));
+    const i = (y * W + xx) * 4; img.data[i] = img.data[i + 1] = img.data[i + 2] = T * 255; img.data[i + 3] = 255;
+  }
+  x.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c); t.flipY = false; t.wrapS = THREE.RepeatWrapping; return t;
+}
+
+/**
+ * Luz que el motor de render no da y la nave necesita para leerse en el vacío: un piso de relleno difuso (la luz de
+ * las estrellas y la Vía Láctea, y algo de rebote), un contraluz de Fresnel muy débil que recorta la silueta contra el
+ * negro y, si macro > 0, variación de tono y rugosidad a gran escala en espacio del objeto (rompe la repetición de las
+ * teselas). Los uniforms se comparten: la nave los ajusta en cada cuadro.
+ */
+export interface ShipLookU { fill: { value: THREE.Color }; rim: { value: THREE.Color } }
+export function shipLookUniforms(): ShipLookU { return { fill: { value: new THREE.Color(0, 0, 0) }, rim: { value: new THREE.Color(0, 0, 0) } }; }
+export function shipLook(mat: THREE.MeshStandardMaterial, U: ShipLookU, macro = 0, macroFreq = 0.35) {
+  const prev = mat.onBeforeCompile;
+  mat.onBeforeCompile = (sh, rr) => {
+    prev?.call(mat, sh, rr);
+    sh.uniforms.uShipFill = U.fill; sh.uniforms.uShipRim = U.rim;
+    if (macro > 0) sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vLookPos;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvLookPos = transformed;');
+    const noise = macro > 0 ? `varying vec3 vLookPos;
+float lkH(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+float lkN(vec3 x) { vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(lkH(i), lkH(i + vec3(1, 0, 0)), f.x), mix(lkH(i + vec3(0, 1, 0)), lkH(i + vec3(1, 1, 0)), f.x), f.y),
+             mix(mix(lkH(i + vec3(0, 0, 1)), lkH(i + vec3(1, 0, 1)), f.x), mix(lkH(i + vec3(0, 1, 1)), lkH(i + vec3(1, 1, 1)), f.x), f.y), f.z); }` : '';
+    const vary = macro > 0 ? `float lkM = lkN(vLookPos * ${macroFreq.toFixed(3)}) * 0.65 + lkN(vLookPos * ${(macroFreq * 2.9).toFixed(3)}) * 0.35;
+roughnessFactor = clamp(roughnessFactor * (1.0 + (lkM - 0.5) * ${(1.4 * macro).toFixed(3)}), 0.04, 1.0);
+diffuseColor.rgb *= 1.0 + (lkM - 0.5) * ${(0.35 * macro).toFixed(3)};` : '';
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>
+uniform vec3 uShipFill; uniform vec3 uShipRim;
+${noise}`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+${vary}`)
+      .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+{
+  float lkV = saturate(dot(normal, normalize(vViewPosition)));
+  reflectedLight.indirectDiffuse += material.diffuseContribution * uShipFill;
+  reflectedLight.indirectSpecular += uShipRim * pow(1.0 - lkV, 4.0) * (material.specularColorBlended * 0.7 + material.diffuseContribution * 0.3);
+}`);
+  };
+  const pk = mat.customProgramCacheKey.bind(mat);
+  mat.customProgramCacheKey = () => pk() + '|look' + macro + '|' + macroFreq;
+  mat.needsUpdate = true;
 }

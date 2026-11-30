@@ -123,7 +123,7 @@ export function addCabinDetails(ctx: DetailCtx): { domeMat: THREE.MeshStandardMa
 
   // ── ola 10 · equipo de emergencia: máscara de O₂ con su manguera, linterna, botiquín y parche de misión ──
   {
-    const orange = new THREE.MeshStandardMaterial({ color: 0xc8641e, roughness: 0.9, metalness: 0, bumpMap: M.fabric.bumpMap, bumpScale: 0.2 });
+    const orange = new THREE.MeshStandardMaterial({ color: 0xc8641e, roughness: 0.9, metalness: 0, normalMap: M.fabric.normalMap, normalScale: new THREE.Vector2(0.6, 0.6) });
     const pc = V3(-0.86, 0.95, -0.1);
     placed(new RoundedBoxGeometry(0.12, 0.15, 0.05, 3, 0.018), orange, L.r, L.u, L.n, pc.clone().addScaledVector(L.n, 0.02));
     label('O₂  MÁSCARA', pc.clone().addScaledVector(L.n, 0.046).addScaledVector(L.u, 0.035), L.r, L.u, L.n, 0.09, 0.02, '#ffe2c4');

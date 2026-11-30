@@ -1,10 +1,13 @@
 // Túnel de pliegue: lo que se ve desde la burbuja durante el tránsito (ficción del motor, como el motor mismo).
 // Todo va en el marco de la nave (+X = proa) y se anima en tiempo real, no en el de la simulación: el tránsito se ve
 // igual a cualquier aceleración temporal.
-//  · Plasma: filamentos y hebras finas estirados a lo largo del flujo (como un plasma confinado por un campo
-//    magnético), con nudos brillantes que viajan, sobre un fondo oscuro; una segunda capa interior más rala y rápida
-//    da profundidad. Bordes rosados (como la línea H-α) y núcleos cian (como el O III).
-//  · Partículas: puntos que vienen del fondo y pasan junto a la cabina.
+//  · Plasma: nubes de gas ionizado estiradas a lo largo del flujo, con hebras finas, carriles de polvo que absorben y
+//    frentes de presión que llegan como anillos; la coordenada del flujo es logarítmica en la distancia (como el radio
+//    en pantalla), así todo apunta al punto de fuga y se acelera al abrirse hacia los bordes. Azul (O III y continuo
+//    caliente) con regiones doradas; encima corren rayas de luz con antialias por píxel. Una segunda capa interior más
+//    rala y rápida da paralaje.
+//  · Punto de fuga: núcleo casi blanco, halo tibio y rayos finos que giran despacio.
+//  · Estelas: chispas estiradas por la velocidad (cuadros instanciados, calculados en la GPU) que pasan junto a la cabina.
 //  · Nebulosas: nubes de colores que aparecen a lo lejos, se acercan, crecen y se disuelven antes de alcanzar la nave.
 //  · Descargas: rayos fractales (desplazamiento del punto medio) con ramas que se afinan; cada uno da dos o tres golpes
 //    de retorno y deja un resplandor del canal. Iluminan las paredes cercanas y la cabina.
@@ -18,7 +21,7 @@ import { NOISE } from './planets.ts';
 
 const R = 140;          // m: radio del túnel
 const FAR = 2800;       // m: fondo del túnel (punto de fuga)
-const NP = 1600;        // partículas
+const NP = 9000;        // estelas
 const NNEB = 7;         // nebulosas a la vez
 const NBOLT = 5;        // descargas a la vez
 const NBH = 2;          // agujeros negros a la vez
@@ -32,47 +35,91 @@ const LOGF = /* glsl */`#include <common>
 
 // ── plasma (paredes y fondo de la lente) ──
 const PLASMA = /* glsl */`
-uniform float uTime, uK, uFlash, uStorm;
-// color de cuerpo negro (aproximado) para t = 0 (≈ 1000 K, rojo oscuro) … 1 (≈ 6500 K, blanco)
-vec3 bb(float t){
-  t = clamp(t, 0.0, 1.0);
-  vec3 c = mix(vec3(0.22, 0.01, 0.0), vec3(0.85, 0.15, 0.02), smoothstep(0.0, 0.3, t));
-  c = mix(c, vec3(1.0, 0.45, 0.08), smoothstep(0.25, 0.55, t));
-  c = mix(c, vec3(1.0, 0.74, 0.36), smoothstep(0.5, 0.8, t));
-  return mix(c, vec3(1.0, 0.95, 0.88), smoothstep(0.8, 1.0, t));
+uniform float uTime, uK, uFlash, uStorm, uDetail;
+// paleta del gas: frío (índigo → azul → cian → blanco, como la línea del O III y el continuo caliente) o tibio
+// (ámbar → dorado → blanco) según la región; d = 0 tenue … 1 denso y caliente
+vec3 pal(float d, float warm){
+  vec3 c = mix(vec3(0.02, 0.03, 0.14), vec3(0.04, 0.14, 0.7), smoothstep(0.0, 0.45, d));
+  c = mix(c, vec3(0.2, 0.55, 1.0), smoothstep(0.4, 0.78, d));
+  c = mix(c, vec3(0.92, 0.96, 1.0), smoothstep(0.75, 1.0, d));
+  vec3 w = mix(vec3(0.09, 0.04, 0.09), vec3(0.78, 0.4, 0.13), smoothstep(0.0, 0.5, d));
+  w = mix(w, vec3(1.0, 0.74, 0.40), smoothstep(0.45, 0.85, d));
+  w = mix(w, vec3(1.0, 0.95, 0.86), smoothstep(0.85, 1.0, d));
+  return mix(c, w, warm);
 }
-// gas incandescente: turbulencia de dominio deformado dos veces (rizos que se enroscan, como en una llama o una
-// protuberancia solar) que corre hacia la nave; la temperatura sigue a la densidad y es mayor en las láminas de
-// corriente; emite ∝ densidad² con el color de su temperatura; el gas más frío absorbe (bandas de humo); el gas tenue
-// de los bordes emite en líneas (velo rosado, como el H-α)
-vec3 plasma(float x, float a, float layer){
+float h11(float n){ return fract(sin(n) * 43758.5453); }
+// rayas de luz que corren por la pared hacia la nave: columnas angulares con tramos de cabeza brillante y cola que se
+// apaga. fw = tamaño del píxel (en radianes alrededor del eje y en metros a lo largo): las rayas más finas que un píxel
+// se promedian en vez de titilar
+float streaks(float x, float a, float layer, vec2 fw){
+  float N = layer > 0.5 ? 70.0 : 120.0;
+  float c = (a + 3.14159265) / 6.2831853 * N;
+  float id = floor(c), fc = fract(c) - 0.5;
+  float h1 = h11(id * 12.9898 + layer * 78.233), h2 = h11(id * 39.3468 + layer * 11.135 + 4.0);
+  float aw = fw.x / 6.2831853 * N;
+  float lw = 0.04 + 0.09 * h2;
+  float lane = clamp((lw - abs(fc)) / max(aw, 1e-4) + 0.5, 0.0, 1.0);
+  lane = mix(lane, 2.0 * lw, smoothstep(0.35, 1.4, aw));
+  float k = 0.0014 * (0.7 + 0.7 * h1);
+  float ph = x * k + uTime * (1.5 + 1.8 * h2) + h1 * 17.0;
+  float seg = floor(ph), f = fract(ph);
+  float on = step(0.66 - 0.2 * uStorm, h11(seg * 7.13 + id * 1.37 + layer * 3.1));
+  float pw = fw.y * k;
+  float dash = exp(-f * (3.0 + 5.0 * h2)) * smoothstep(0.0, max(0.004, pw * 1.5), f);
+  dash = mix(dash, 0.2, smoothstep(0.1, 0.6, pw));
+  return lane * dash * on * (0.5 + h1);
+}
+// gas ionizado estirado por el flujo: nubes grandes (dominio deformado, muy alargadas a lo largo del túnel), hebras
+// finas que serpentean, carriles de polvo que absorben y frentes de presión que llegan como anillos; encima, las rayas
+// de luz. Las capas más cercanas corren más rápido (paralaje)
+vec3 plasma(float x, float a, float layer, vec2 fw){
   float t = uTime;
-  float s = x * 0.0024 + t * (1.2 + layer * 0.5);
-  float tw = a + x * 0.0008 + t * (0.07 + layer * 0.03) + layer * 2.3;
-  vec2 cs = vec2(cos(tw), sin(tw));
-  vec3 q = vec3(cs * 1.4, s * 0.8 + layer * 11.0);
-  vec3 w1 = vec3(fbm(q + vec3(0.0, 0.0, t * 0.15), 3), fbm(q + 5.2, 3), 0.0);
-  float ws = 1.5 + 1.6 * uStorm;   // en una tormenta la turbulencia se retuerce mucho más
-  vec3 w2 = vec3(fbm(q * 1.7 + w1 * ws + 1.3, 3), fbm(q * 1.7 + w1 * ws + 7.9, 3), 0.0);
-  float dens = fbm(q * vec3(1.0, 1.0, 0.7) + w2 * 1.3, layer > 0.5 ? 4 : 5) * 0.5 + 0.5;
-  float sheet = smoothstep(0.45, 1.0, 1.0 - abs(snoise(vec3(cs * 2.2, s * 0.8) + w2 * 1.4)));   // láminas anchas y suaves
-  float fine = layer > 0.5 ? 0.5 : fbm(vec3(cs * 9.0, s * 3.0) + w2 * 2.0, 2) * 0.5 + 0.5;
-  float T = clamp(0.1 + 0.6 * smoothstep(0.3, 0.9, dens) + 0.22 * sheet * dens + 0.15 * (fine - 0.5) + 0.18 * uStorm * sheet, 0.0, 1.0);
-  float em = pow(smoothstep(0.22, 0.95, dens), 1.5) * (0.6 + 0.5 * sheet);
-  float absorb = layer > 0.5 ? 0.0 : smoothstep(0.42, 0.8, fbm(q * 2.3 + w1 * 2.0 + 3.0, 3) * 0.5 + 0.5) * (1.0 - T) * 0.85;
-  vec3 col = bb(T) * em * (1.1 + 1.2 * T) * (1.0 - absorb);
-  col += bb(T * 0.6) * smoothstep(0.3, 0.9, dens) * 0.12;   // luz dispersada en el gas: un resplandor de volumen, sin bordes
-  col += vec3(0.5, 0.07, 0.2) * smoothstep(0.25, 0.5, dens) * (1.0 - smoothstep(0.5, 0.8, dens)) * 0.16;
+  // coordenada del flujo: logarítmica en la distancia (como el radio en pantalla): las estructuras se ven del mismo
+  // tamaño cerca del punto de fuga que en los bordes, siempre estiradas hacia el centro, y al acercarse se aceleran y se
+  // abren hacia afuera (sin anillos concéntricos apretados en el fondo)
+  float L = log(1.0 + max(x, 0.0) / 200.0) + min(x, 0.0) / 200.0;
+  float s = L * 2.0 + t * (1.5 + 0.6 * layer);
+  float tw = L * 0.35 + t * 0.05 + layer * 2.1;          // las hebras se tuercen despacio alrededor del eje
+  vec2 cs = vec2(cos(a + tw), sin(a + tw));
+  vec3 q = vec3(cs * 1.35, s * 0.5 + layer * 13.0);
+  int oc = uDetail > 0.5 ? 3 : 2;
+  vec2 w = vec2(fbm(q, oc), fbm(q + vec3(5.2, 1.3, 2.8), oc)) * (0.9 + 1.3 * uStorm);
+  vec3 qw = vec3(q.xy + w, q.z);
+  float dens = fbm(qw * vec3(1.0, 1.0, 0.8), uDetail > 0.5 ? 5 : 3) * 0.5 + 0.5;
+  // frentes de presión: bandas anchas e irregulares que vienen del fondo
+  float rp = L * 1.4 + t * 0.9 + 0.35 * w.x + layer * 0.5;
+  float ring = exp(-pow((fract(rp) - 0.5) * 5.0, 2.0));
+  dens *= 0.78 + 0.42 * ring;
+  // hebras: crestas finas y largas a lo largo del flujo
+  float fil = pow(1.0 - abs(snoise(vec3(cs * 4.2 + w * 0.8, s * 0.22 + 3.0 + layer * 7.0))), 9.0);
+  float fil2 = uDetail > 0.5 ? pow(1.0 - abs(snoise(vec3(cs * 10.0 + w * 1.6, s * 0.45 + 9.0))), 14.0) : 0.0;
+  fil2 *= 1.0 - smoothstep(900.0, 2200.0, x);                // de lejos serían más finas que un píxel
+  // región tibia o fría (manchas grandes que pasan); hacia el fondo el gas está más caliente
+  float warm = smoothstep(0.15, 0.75, snoise(vec3(cs * 0.75, s * 0.1 + 40.0 + layer * 3.0)) * 0.5 + 0.5) * 0.8;
+  warm = max(warm, smoothstep(1300.0, 2600.0, x) * 0.6);
+  // polvo: carriles oscuros que tapan el gas (da volumen: delante y detrás)
+  float far = smoothstep(1100.0, 2400.0, x);
+  float dust = layer > 0.5 ? 0.0 : (1.0 - far) * smoothstep(0.5, 0.78, fbm(qw * vec3(2.2, 2.2, 1.4) + 3.0, 2) * 0.5 + 0.5) * 0.8;
+  float em = pow(smoothstep(0.24, 0.88, dens), 1.5) * 1.6;
+  fil *= 1.0 - 0.7 * far;
+  float d = clamp(dens * 0.78 + fil * 0.3, 0.0, 1.0);
+  vec3 col = pal(d, warm) * em;
+  col += pal(0.7, warm * 0.6) * (fil * 0.7 * smoothstep(0.25, 0.65, dens) + fil2 * 0.7 * smoothstep(0.35, 0.7, dens));
+  col *= 1.0 - dust;
+  col += pal(0.38, warm) * smoothstep(0.1, 0.7, dens) * 0.13;   // resplandor del volumen: nunca negro del todo
+  // rayas de luz (de cabeza blanca azulada o dorada)
+  col += mix(vec3(0.65, 0.82, 1.0), vec3(1.0, 0.82, 0.55), warm) * streaks(x, a, layer, fw) * (1.1 - 0.5 * layer);
   return col;
 }
-vec3 wallCol(float x, float a, float layer){
-  vec3 col = plasma(x, a, layer);
+vec3 wallCol(float x, float a, float layer, vec2 fw){
+  vec3 col = plasma(x, a, layer, fw);
   // destello de una descarga: aclara y azula el gas que hay (donde no hay gas no ilumina nada)
   float lum = dot(col, vec3(0.3, 0.55, 0.15));
   col += vec3(0.75, 0.7, 1.0) * uFlash * min(1.0, lum * 2.5) * 0.35 * smoothstep(1100.0, 0.0, x) * (1.0 - layer);
-  // luz hacia el fondo; los dos extremos se deshacen (detrás de la nave y en el punto de fuga)
+  // los dos extremos se deshacen (detrás de la nave y en el punto de fuga); hacia el fondo el gas se aquieta y cede al
+  // destello (comprimido en pocos píxeles, su detalle era un ruido que titilaba); la pared más cercana, algo más oscura
   float ends = smoothstep(-380.0, 60.0, x) * (1.0 - smoothstep(${(FAR * 0.82).toFixed(1)}, ${FAR.toFixed(1)}, x));
-  col *= mix(1.0, 1.8, smoothstep(${(FAR * 0.45).toFixed(1)}, ${(FAR * 0.85).toFixed(1)}, x)) * ends;
+  col *= mix(0.65, 1.0, smoothstep(0.0, 900.0, x)) * mix(1.0, 0.22, smoothstep(700.0, 2000.0, x)) * ends;
   return col * uK;
 }`;
 
@@ -85,9 +132,11 @@ void main(){
   float a = atan(p.z, p.y), t = uTime;
   // radio irregular: bultos grandes que avanzan y cambian, y ondulaciones más chicas
   vec3 q = vec3(cos(a) * 1.3, sin(a) * 1.3, p.x * 0.0022 + t * 0.35 + uLayer * 5.0);
-  float k = 1.0 + (0.26 + 0.2 * uStorm) * fbm(q, 3) + (0.09 + 0.1 * uStorm) * snoise(vec3(cos(a) * 3.0, sin(a) * 3.0, p.x * 0.006 + t * (0.6 + 1.2 * uStorm) + uLayer * 3.0));
+  // hacia el fondo el tubo se alisa: de lejos, los pliegues vistos de canto eran crestas brillantes y arrugadas
+  float smoothFar = 1.0 - 0.95 * smoothstep(500.0, 1800.0, p.x);
+  float k = 1.0 + (0.26 + 0.2 * uStorm) * smoothFar * fbm(q, 3) + (0.09 + 0.1 * uStorm) * smoothFar * smoothFar * snoise(vec3(cos(a) * 3.0, sin(a) * 3.0, p.x * 0.006 + t * (0.6 + 1.2 * uStorm) + uLayer * 3.0));
   // el eje serpentea (no junto a la nave: ahí el túnel la envuelve)
-  vec2 off = vec2(snoise(vec3(p.x * 0.0014, t * 0.18, 1.0 + uLayer)), snoise(vec3(p.x * 0.0014, t * 0.18, 7.0 + uLayer))) * uRad * 0.35 * smoothstep(150.0, 900.0, abs(p.x));
+  vec2 off = vec2(snoise(vec3(p.x * 0.0014, t * 0.18, 1.0 + uLayer)), snoise(vec3(p.x * 0.0014, t * 0.18, 7.0 + uLayer))) * uRad * 0.35 * smoothstep(150.0, 900.0, abs(p.x)) * (1.0 - 0.9 * smoothstep(800.0, 2100.0, p.x));
   p.yz = p.yz * k + off;
   vP = position;
   vec4 wp = modelMatrix * vec4(p, 1.0); vW = wp.xyz;
@@ -102,7 +151,10 @@ ${NOISE}
 ${PLASMA}
 void main(){
   #include <logdepthbuf_fragment>
-  vec3 col = wallCol(vP.x, atan(vP.z, vP.y), uLayer) * uAmp;
+  // tamaño del píxel sobre la pared (alrededor del eje, sin el salto de atan, y a lo largo): antialias de las rayas
+  vec2 cs = normalize(vP.yz);
+  vec2 fw = vec2(length(dFdx(cs)) + length(dFdy(cs)), abs(dFdx(vP.x)) + abs(dFdy(vP.x)));
+  vec3 col = wallCol(vP.x, atan(vP.z, vP.y), uLayer, fw) * uAmp;
   // visto desde afuera: el gas de canto se desvanece y las zonas tenues se abren en jirones
   float facing = abs(dot(normalize(vN), normalize(cameraPosition - vW)));
   float lum = dot(col, vec3(0.3, 0.55, 0.15));
@@ -135,20 +187,42 @@ void main(){
   float fil = pow(1.0 - abs(snoise(p * 2.3 + w * 2.0)), 4.0);
   float mask = smoothstep(1.0, 0.25, r);
   // se disuelve al acercarse: el umbral sube y deja jirones cada vez más finos
-  float a = smoothstep(uDiss, uDiss + 0.28, n) * mask * uAlpha;
-  vec3 col = (mix(uC1, uC2, smoothstep(0.35, 0.8, n)) + uC2 * fil * 0.8) * 1.1;
+  float a = smoothstep(uDiss - 0.12, uDiss + 0.5, n) * mask * mask * uAlpha;   // bordes blandos (sin esquirlas)
+  vec3 col = (mix(uC1, uC2, smoothstep(0.35, 0.8, n)) + uC2 * fil * 0.4) * 1.1;
   col = mix(col, vec3(dot(col, vec3(0.3, 0.5, 0.2))), 0.35);   // gas tenue: colores menos saturados
-  // premultiplicado: la nube tapa en parte lo que hay detrás (profundidad, sin quemar el blanco al sumarse)
-  gl_FragColor = vec4(col * a, a * 0.65);
+  // premultiplicado: la nube suma su luz y apenas vela lo de atrás (gas tenue y luminoso, no una tarjeta gris)
+  gl_FragColor = vec4(col * a, a * 0.18);
 }`;
+// el punto de fuga: un núcleo casi blanco, un halo tibio y rayos finos que salen del centro y giran despacio (la luz
+// de todo el gas de adelante, comprimida por la velocidad)
 const GLOW_F = /* glsl */`${LOGF}
-uniform vec3 uColor; uniform float uAlpha;
+uniform vec3 uColor; uniform float uAlpha, uTime;
 varying vec2 vUv;
+${NOISE}
 void main(){
   #include <logdepthbuf_fragment>
   float r = length(vUv);
-  float a = (exp(-r * r * 9.0) + 0.25 * exp(-r * r * 2.0)) * uAlpha;
-  gl_FragColor = vec4(uColor * a, a);
+  if (r > 1.0) discard;
+  vec2 cs = vUv / max(r, 1e-4);
+  // destello en capas (el cuadro cubre ≈ ±40°): un punto casi blanco que satura, un halo medio tibio y uno ancho frío
+  float core = exp(-r * r * 9000.0) * 6.0 + exp(-r * r * 900.0) * 2.2 + exp(-r * r * 120.0) * 0.5;
+  float halo = exp(-r * 11.0) * 0.32 + exp(-r * 3.5) * 0.07;
+  // haces de luz que salen del centro: anchos y suaves (pocos), medios y finos (muchos), de largo desparejo; giran
+  // despacio y titilan
+  float n0 = snoise(vec3(cs * 3.0, uTime * 0.07 + 2.0)) * 0.5 + 0.5;
+  float n1 = snoise(vec3(cs * 11.0, uTime * 0.18)) * 0.5 + 0.5;
+  float n2 = snoise(vec3(cs * 38.0, uTime * 0.3 + 5.0)) * 0.5 + 0.5;
+  float n3 = snoise(vec3(cs * 90.0, uTime * 0.5 + 9.0)) * 0.5 + 0.5;
+  float rays = pow(n1, 5.0) * 0.55 * exp(-r * (2.2 + 3.0 * (1.0 - n0)))
+             + pow(n2, 10.0) * 0.9 * exp(-r * (3.5 + 4.0 * (1.0 - n0)))
+             + pow(n3, 18.0) * 1.1 * exp(-r * 6.0);
+  rays *= smoothstep(0.0, 0.025, r);
+  vec3 rc = mix(vec3(1.0, 0.92, 0.8), vec3(0.62, 0.78, 1.0), smoothstep(0.04, 0.4, r));
+  vec3 c = vec3(1.0, 0.97, 0.93) * core + mix(uColor, vec3(0.45, 0.6, 1.0), smoothstep(0.05, 0.5, r)) * halo + rc * rays;
+  c *= (1.0 - smoothstep(0.6, 1.0, r)) * uAlpha;
+  // curva suave: el centro llega a blanco sin un borde duro (el resplandor del posproceso hace el resto)
+  c = 1.0 - exp(-c * 1.15);
+  gl_FragColor = vec4(c, 1.0);
 }`;
 
 // ── agujero negro ──
@@ -215,10 +289,10 @@ void main(){
   dl = dl * cd + cross(bd, dl) * sn + bd * dot(bd, dl) * (1.0 - cd);
   vec3 bg = vec3(0.0);
   float A = dl.y * dl.y + dl.z * dl.z, B = 2.0 * (o.y * dl.y + o.z * dl.z), C = o.y * o.y + o.z * o.z - ${(R * R).toFixed(1)};
-  if (A > 1e-8) { float tt = (-B + sqrt(max(0.0, B * B - 4.0 * A * C))) / (2.0 * A); vec3 h = o + dl * tt; bg = wallCol(h.x, atan(h.z, h.y), 0.0); }
+  if (A > 1e-8) { float tt = (-B + sqrt(max(0.0, B * B - 4.0 * A * C))) / (2.0 * A); vec3 h = o + dl * tt; bg = wallCol(h.x, atan(h.z, h.y), 0.0, vec2(10.0, 1e4)); }
   // la capa interior también se ve desviada (si no, dentro del cuadro faltaba y se notaba el disco)
   float Ci = o.y * o.y + o.z * o.z - ${(R * 0.74 * R * 0.74).toFixed(1)};
-  if (A > 1e-8 && Ci < 0.0) { float ti = (-B + sqrt(max(0.0, B * B - 4.0 * A * Ci))) / (2.0 * A); vec3 hi = o + dl * ti; bg += wallCol(hi.x, atan(hi.z, hi.y), 1.0) * 0.55; }
+  if (A > 1e-8 && Ci < 0.0) { float ti = (-B + sqrt(max(0.0, B * B - 4.0 * A * Ci))) / (2.0 * A); vec3 hi = o + dl * ti; bg += wallCol(hi.x, atan(hi.z, hi.y), 1.0, vec2(10.0, 1e4)) * 0.55; }
   // ── disco algo inclinado: imagen directa, brillo Doppler y su imagen secundaria sobre la sombra ──
   float cr = cos(uDiskRot), sr = sin(uDiskRot);
   vec2 qd = vec2(cr * q.x + sr * q.y, -sr * q.x + cr * q.y);
@@ -267,18 +341,57 @@ void main(){
   gl_FragColor = vec4(col * uAlpha, aOut * uAlpha);
 }`;
 
-// ── partículas ──
-const PT_V = /* glsl */`${LOGV}
-uniform float uScale; attribute float aSize; attribute vec3 aCol; varying vec3 vC;
-void main(){ vC = aCol; vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mv; gl_PointSize = aSize * uScale / max(1.0, -mv.z);
-#include <logdepthbuf_vertex>
+// ── estelas: chispas que vienen del fondo y pasan junto a la cabina, estiradas por la velocidad (exposición de
+// ≈ 0,1 s). Todo en la GPU: cada una es un cuadro entre su cabeza y su cola, proyectado en pantalla con un ancho en
+// píxeles (mín. ~1 px; lo que le falta de ancho se paga en brillo, así las lejanas no titilan) ──
+const STREAK_V = /* glsl */`${LOGV}
+uniform float uTravel, uLen, uHalfH;
+attribute vec2 aCorner;            // x: 0 cabeza … 1 cola · y: −1 … 1 de lado a lado
+attribute vec4 aP;                 // fase (0…1), radio, ángulo, factor de velocidad
+attribute vec3 aCol; attribute float aW;
+varying vec3 vC; varying vec2 vQ; varying float vA; varying float vH;
+void main(){
+  float span = ${(FAR + 650).toFixed(1)};
+  float x = ${(FAR + 250).toFixed(1)} - mod(aP.x * span + uTravel * aP.w * 560.0, span);
+  vec3 h = vec3(x, cos(aP.z) * aP.y, sin(aP.z) * aP.y);
+  vec4 vh = modelViewMatrix * vec4(h, 1.0), vt = modelViewMatrix * vec4(h + vec3(uLen * aP.w, 0.0, 0.0), 1.0);
+  // recorte contra un plano cercano (una estela que pasa junto a la cámara sigue visible hasta su cola)
+  float zn = -0.6;
+  vA = 0.0; vC = aCol; vQ = aCorner;
+  if (vh.z > zn && vt.z > zn) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; }
+  if (vh.z > zn) vh = mix(vt, vh, (vt.z - zn) / (vt.z - vh.z));
+  if (vt.z > zn) vt = mix(vh, vt, (vh.z - zn) / (vh.z - vt.z));
+  vec4 ch = projectionMatrix * vh, ct = projectionMatrix * vt;
+  float asp = projectionMatrix[1][1] / projectionMatrix[0][0];
+  vec2 d = (ct.xy / ct.w - ch.xy / ch.w) * vec2(asp, 1.0);
+  float L = length(d);
+  d = L > 1e-6 ? d / L : vec2(1.0, 0.0);
+  // ancho del núcleo en píxeles ∝ 1/z (las cercanas, gruesas; las lejanas, hilos): lo que no llega a un píxel se paga
+  // en brillo. El cuadro es más ancho que el núcleo: lleva un halo gaussiano suave alrededor (luz dispersada)
+  float px = aW * projectionMatrix[1][1] * uHalfH / max(0.6, -(aCorner.x < 0.5 ? vh.z : vt.z));
+  float pc = clamp(px, 0.75, 9.0);
+  vA = min(1.0, px / pc);
+  float hw = pc * 3.2 + 1.2;
+  vH = pc / hw;
+  vec4 c = aCorner.x < 0.5 ? ch : ct;
+  vec2 off = (vec2(-d.y, d.x) * aCorner.y * hw + d * (aCorner.x < 0.5 ? -1.0 : 1.0) * pc * 1.5) / uHalfH;
+  c.xy += off * vec2(1.0 / asp, 1.0) * c.w;
+  gl_Position = c;
+  // aparecen de a poco en el fondo; las lejanas, más tenues (profundidad)
+  vA *= smoothstep(${(FAR + 250).toFixed(1)}, ${(FAR - 900).toFixed(1)}, x) * (0.2 + 0.8 * smoothstep(${FAR.toFixed(1)}, 250.0, x));
+  #include <logdepthbuf_vertex>
 }`;
-const PT_F = /* glsl */`${LOGF}
-uniform float uK; varying vec3 vC;
+const STREAK_F = /* glsl */`${LOGF}
+uniform float uK; varying vec3 vC; varying vec2 vQ; varying float vA; varying float vH;
 void main(){
   #include <logdepthbuf_fragment>
-  vec2 p = gl_PointCoord - 0.5; float r = length(p) * 2.0; float a = exp(-r * r * 4.0) * uK * 1.5;
-  gl_FragColor = vec4(vC * a, a);
+  // perfil gaussiano: núcleo HDR (se satura a blanco, como en la película) y halo del color de la estela
+  float y = vQ.y / vH;
+  float core = exp(-y * y * 1.4), halo = exp(-vQ.y * vQ.y * 4.5);
+  float along = pow(1.0 - vQ.x, 1.4) * (0.35 + 0.65 * smoothstep(1.0, 0.0, vQ.x));
+  float a = along * vA * uK;
+  vec3 c = (1.0 - exp(-vC * core * a * 1.6)) + vC * halo * a * 0.16;
+  gl_FragColor = vec4(c, 1.0);
 }`;
 
 // ── restos de un agujero negro: puntos con su propio brillo ──
@@ -312,9 +425,10 @@ void main(){
 }`;
 
 const rnd = (a: number, b: number) => a + Math.random() * (b - a);
+// nubes que pasan: azules, violetas, doradas, cian y rosadas (como las líneas de emisión de una nebulosa)
 const RAINBOW: [number, number, number][][] = [
-  [[0.45, 0.08, 0.04], [1.0, 0.55, 0.25]], [[0.5, 0.1, 0.25], [1.0, 0.45, 0.55]], [[0.12, 0.2, 0.35], [0.55, 0.8, 0.95]],
-  [[0.4, 0.15, 0.05], [1.0, 0.75, 0.4]], [[0.3, 0.06, 0.12], [0.95, 0.35, 0.3]],
+  [[0.05, 0.09, 0.35], [0.45, 0.68, 1.0]], [[0.22, 0.06, 0.34], [0.78, 0.5, 1.0]], [[0.35, 0.17, 0.05], [1.0, 0.78, 0.45]],
+  [[0.04, 0.18, 0.28], [0.5, 0.92, 1.0]], [[0.3, 0.06, 0.15], [1.0, 0.55, 0.7]],
 ];
 const randUnit = () => { const v = new THREE.Vector3(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)); return v.lengthSq() > 1e-6 ? v.normalize() : new THREE.Vector3(1, 0, 0); };
 
@@ -345,7 +459,7 @@ export class WarpTunnel {
   flash = 0;
   /** Densidad elegida en los ajustes de partículas (0 apagadas … 1 completas). */
   density = 1;
-  private wallU = { uTime: { value: 0 }, uK: { value: 0 }, uFlash: { value: 0 }, uStorm: { value: 0 } };
+  private wallU = { uTime: { value: 0 }, uK: { value: 0 }, uFlash: { value: 0 }, uStorm: { value: 0 }, uDetail: { value: 1 } };
   /** Tormenta de plasma en curso (0…1, con sus ráfagas): sacude la nave y hace crujir la estructura. */
   storm = 0;
   /** Calma (0…1): el plasma se vuelve tenue. */
@@ -355,19 +469,33 @@ export class WarpTunnel {
   /** Sacudón pendiente (0…1): lo toma la cabina (golpe de cámara) y el sonido (impacto en la estructura). */
   takeJolt(): number { const j = this.jolt; this.jolt = 0; return j; }
   private ptU = { uScale: { value: 380 }, uK: { value: 0 } };
-  private pts: THREE.Points; private ptPos = new Float32Array(NP * 3); private ptV = new Float32Array(NP);
+  private streakU = { uTravel: { value: 0 }, uLen: { value: 60 }, uHalfH: { value: 450 }, uK: { value: 0 } };
+  private streakGeo = new THREE.InstancedBufferGeometry();
   private deb!: THREE.Points; private debPos = new Float32Array(NDEB * 3); private debCol = new Float32Array(NDEB * 3);
   private debA = new Float32Array(NDEB); private debSize = new Float32Array(NDEB); private debVel = new Float32Array(NDEB * 3);
   private debLife = new Float32Array(NDEB); private debMax = new Float32Array(NDEB); private debPk = new Float32Array(NDEB); private debNext = 0; private debAcc = 0;
-  private glow: THREE.Mesh; private glowU = { uColor: { value: new THREE.Vector3(1.0, 0.82, 0.6) }, uAlpha: { value: 0 }, uSize: { value: 620 } };
+  private glow: THREE.Mesh; private glowU = { uColor: { value: new THREE.Vector3(1.0, 0.8, 0.55) }, uAlpha: { value: 0 }, uSize: { value: 1500 }, uTime: { value: 0 } };
+  /** Color de la luz que el túnel echa sobre la cabina (el promedio del gas que se ve): la luz de la cabina lo puede seguir. */
+  lightColor = new THREE.Color(0.62, 0.74, 1.0);
   private nebs: Neb[] = []; private bhs: Bh[] = []; private bolts: Bolt[] = [];
   private boltMat: THREE.ShaderMaterial[] = [];
   /** Intensidad del tramo en curso (envolvente del viaje): la cabina la sigue. */
   intensity = 1;
   private t = 0; private k = 0; private tEnter = -1; private nextBolt = 0; private nextBh = 3; private speed = 1;
+  // luz del túnel sobre todo lo que hay dentro de la burbuja (cabina, casco): un relleno hemisférico, adelante el núcleo
+  // blanco tibio y atrás y a los lados el gas azul. Va en la escena desde el primer cuadro con intensidad 0 fuera del
+  // tránsito: prenderla y apagarla cambiaría el número de luces y obligaría a recompilar todos los materiales de golpe
+  private fill = new THREE.HemisphereLight(0xcfe0ff, 0x1a3a9a, 0);
+  private fillIn = false;
+  private fwd = new THREE.Vector3();
+  // el exterior se pliega: lo que quedó afuera de la burbuja (estrellas, cielo, planetas, estaciones) no se ve
+  private shipQ = new THREE.Quaternion();
+  private hooked: THREE.Object3D | null = null;
+  private hiddenOut: THREE.Object3D[] = [];
 
   constructor() {
     this.group.visible = false;
+    this.fill.position.set(1, 0, 0); this.fill.layers.enableAll();
     // paredes: la exterior y una capa interior más rala y rápida (profundidad)
     for (const [layer, rad, amp] of [[0, R, 1], [1, R * 0.74, 0.55]]) {
       const wg = new THREE.CylinderGeometry(rad, rad, FAR + 400, 128, 160, true);
@@ -428,20 +556,32 @@ export class WarpTunnel {
       };
       this.bhs.push(b); this.group.add(m);
     }
-    // partículas
-    const col = new Float32Array(NP * 3), size = new Float32Array(NP);
+    // estelas: un cuadro (cabeza/cola × dos lados) repetido por instancia; la posición la calcula la GPU
+    const sg = this.streakGeo;
+    sg.setAttribute('aCorner', new THREE.Float32BufferAttribute([0, -1, 0, 1, 1, -1, 1, 1], 2));
+    sg.setIndex([0, 2, 1, 1, 2, 3]);
+    const sp = new Float32Array(NP * 4), col = new Float32Array(NP * 3), wid = new Float32Array(NP);
     for (let i = 0; i < NP; i++) {
-      this.spawnPt(i, rnd(-300, FAR));
-      const c = Math.random(); const cc = c < 0.45 ? [1.0, 0.8, 0.55] : c < 0.8 ? [1.0, 0.55, 0.22] : [1.0, 0.95, 0.85];   // chispas: anaranjadas, ámbar y blancas
-      col.set(cc, i * 3); size[i] = rnd(1.5, 4.5) * (Math.random() < 0.06 ? 2.5 : 1);
+      // radio: casi todas lejos del casco (no atraviesan la nave), algunas rozan la cabina
+      const r = Math.random() < 0.08 ? rnd(8, 30) : Math.sqrt(rnd(0.01, 0.9)) * R * 0.95;
+      sp.set([Math.random(), r, rnd(0, Math.PI * 2), rnd(0.6, 2.4)], i * 4);
+      // color de estrella (casi todas blanco azuladas; algunas azules, doradas o anaranjadas) y brillo muy desparejo:
+      // muchas tenues y pocas brillantes, como un campo estelar real estirado
+      const c = Math.random();
+      const cc = c < 0.5 ? [0.78, 0.88, 1.0] : c < 0.72 ? [0.5, 0.68, 1.0] : c < 0.86 ? [1.0, 0.85, 0.6] : c < 0.92 ? [1.0, 0.66, 0.4] : [1.0, 1.0, 1.0];
+      const m = Math.pow(Math.random(), 2.2), hero = Math.random() < 0.035 ? 2.4 : 1;
+      col.set(cc.map(v => v * (0.35 + 2.2 * m) * hero), i * 3); wid[i] = rnd(0.1, 0.32) * (hero > 1 ? 1.7 : 1);
     }
-    const pg = new THREE.BufferGeometry();
-    pg.setAttribute('position', new THREE.BufferAttribute(this.ptPos, 3));
-    pg.setAttribute('aCol', new THREE.BufferAttribute(col, 3));
-    pg.setAttribute('aSize', new THREE.BufferAttribute(size, 1));
-    this.pts = new THREE.Points(pg, new THREE.ShaderMaterial({ uniforms: this.ptU, vertexShader: PT_V, fragmentShader: PT_F, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
-    this.pts.renderOrder = 5; this.pts.frustumCulled = false;
-    this.group.add(this.pts);
+    sg.setAttribute('aP', new THREE.InstancedBufferAttribute(sp, 4));
+    sg.setAttribute('aCol', new THREE.InstancedBufferAttribute(col, 3));
+    sg.setAttribute('aW', new THREE.InstancedBufferAttribute(wid, 1));
+    sg.instanceCount = NP;
+    const streaks = new THREE.Mesh(sg, new THREE.ShaderMaterial({ uniforms: this.streakU, vertexShader: STREAK_V, fragmentShader: STREAK_F, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }));
+    streaks.renderOrder = 5; streaks.frustumCulled = false;
+    // el ancho en píxeles depende del alto del destino (la pantalla o el búfer del posproceso)
+    const sz = new THREE.Vector2();
+    streaks.onBeforeRender = (r) => { const rt = r.getRenderTarget(); this.streakU.uHalfH.value = (rt ? rt.height : r.getDrawingBufferSize(sz).y) / 2; };
+    this.group.add(streaks);
     // restos de los agujeros negros que se disuelven
     const dg = new THREE.BufferGeometry();
     dg.setAttribute('position', new THREE.BufferAttribute(this.debPos, 3));
@@ -462,6 +602,32 @@ export class WarpTunnel {
   }
 
   setPixelRatio(pr: number) { this.ptU.uScale.value = pr * 380; }
+
+  /** Engancha a la escena (una vez) el ocultamiento del exterior: en la pasada del exterior (capa 0) esconde lo que quedó
+   *  afuera de la burbuja y lo devuelve al terminar el dibujo. Quedan el túnel, las luces y la nave (en el origen, con
+   *  su actitud: casco y chorros en la vista externa); la cabina va en otra pasada y no se toca. */
+  private hook() {
+    const sc = this.group.parent;
+    if (!sc || this.hooked === sc || !(sc as THREE.Scene).isScene) return;
+    this.hooked = sc;
+    const before = sc.onBeforeRender, after = sc.onAfterRender;
+    sc.onBeforeRender = (...a: Parameters<typeof before>) => { before.apply(sc, a); this.cullOutside(sc, a[2]); };
+    sc.onAfterRender = (...a: Parameters<typeof after>) => { this.restoreOutside(); after.apply(sc, a); };
+  }
+  private open = 0;
+  private cullOutside(sc: THREE.Object3D, cam: THREE.Camera) {
+    this.restoreOutside();
+    if (!this.group.visible || this.open < 0.5 || cam.layers.mask !== 1) return;
+    for (const c of sc.children) {
+      if (c === this.group || !c.visible || (c as THREE.Light).isLight) continue;
+      if (c.position.lengthSq() < 1e-6 && Math.abs(c.quaternion.dot(this.shipQ)) > 0.99999) continue;   // la nave
+      c.visible = false; this.hiddenOut.push(c);
+    }
+  }
+  private restoreOutside() {
+    for (const o of this.hiddenOut) o.visible = true;
+    this.hiddenOut.length = 0;
+  }
 
   /** Lluvia de partículas de un agujero negro que se disuelve: salen de su disco y su anillo, con su color. */
   private emitDebris(b: Bh, count: number) {
@@ -485,11 +651,6 @@ export class WarpTunnel {
     }
   }
 
-  private spawnPt(i: number, x: number) {
-    const r = Math.sqrt(rnd(0.003, 0.85)) * R, a = rnd(0, Math.PI * 2);
-    this.ptPos.set([x, Math.cos(a) * r, Math.sin(a) * r], i * 3);
-    this.ptV[i] = rnd(350, 1100);
-  }
   private spawnNeb(n: Neb, x = FAR + rnd(0, 300)) {
     const r = R * rnd(0.35, 0.85), a = rnd(0, Math.PI * 2);   // alrededor del eje, no sobre él (no se apilan en el centro)
     n.p.set(x, Math.cos(a) * r, Math.sin(a) * r); n.v = rnd(200, 420); n.size = rnd(320, 680);
@@ -578,7 +739,8 @@ export class WarpTunnel {
 
   /** transit: hay tránsito en curso · dt: tiempo real del cuadro (s) · progress: fracción del tramo recorrida. */
   update(transit: boolean, dt: number, shipQ: THREE.Quaternion, progress = 0.5) {
-    if (!transit) { this.group.visible = false; this.tEnter = -1; this.flash = 0; this.k = 0; this.storm = this.calm = this.stormS = 0; this.jolt = 0; this.wx = { state: 'normal', until: 0 }; return; }
+    if (!this.fillIn && this.group.parent) { this.group.parent.add(this.fill); this.fillIn = true; }
+    if (!transit) { this.fill.intensity = 0; this.group.visible = false; this.tEnter = -1; this.flash = 0; this.k = 0; this.storm = this.calm = this.stormS = 0; this.jolt = 0; this.wx = { state: 'normal', until: 0 }; return; }
     if (this.tEnter < 0) { this.tEnter = this.t; this.flash = 1; this.nextBolt = this.t + 0.8; this.nextBh = this.t + rnd(18, 45); this.wx = { state: 'normal', until: this.t + rnd(6, 14) }; }
     this.t += dt;
     const since = this.t - this.tEnter;
@@ -605,6 +767,9 @@ export class WarpTunnel {
     this.group.visible = true;
     this.group.quaternion.copy(shipQ);
     this.group.updateMatrixWorld();
+    this.shipQ.copy(shipQ);
+    this.open = Math.min(1, since / 1.0);
+    this.hook();
     let strokeFlash = 0;
     // descargas (≈ 1,2 por segundo)
     if (this.t > this.nextBolt && this.density > 0) {
@@ -628,16 +793,24 @@ export class WarpTunnel {
     this.wallU.uTime.value += dt * speed; this.wallU.uK.value = this.k; this.wallU.uFlash.value = this.flash;
     // el fondo del túnel: el gas más caliente, una luz amplia (sin ella, el extremo del cilindro se veía como un hueco negro)
     this.glowU.uAlpha.value = this.k * (0.85 + 0.1 * Math.sin(this.t * 3.1)) + 1.5 * Math.max(0, 1 - since);
-    this.glowU.uSize.value = 620 + 1100 * Math.max(0, 1 - since * 0.8);   // estallido de entrada
-    // partículas
-    const np = Math.round(NP * this.density);
-    for (let i = 0; i < np; i++) {
-      this.ptPos[i * 3] -= this.ptV[i] * dt * speed;
-      if (this.ptPos[i * 3] < -300) this.spawnPt(i, FAR + rnd(0, 200));
-    }
-    this.pts.geometry.setDrawRange(0, np);
-    (this.pts.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    this.glowU.uSize.value = 4400 + 3000 * Math.max(0, 1 - since * 0.8);   // estallido de entrada
+    // estelas: avanzan con el recorrido acumulado; el largo es lo que recorren en la exposición (más en una tormenta)
+    this.streakGeo.instanceCount = Math.round(NP * this.density);
+    this.streakU.uTravel.value = this.wallU.uTime.value;
+    this.streakU.uLen.value = 560 * speed * 0.2;
+    this.streakU.uK.value = this.k * (0.6 + 0.4 * env);
     this.ptU.uK.value = this.k;
+    // nivel de detalle del gas: con pocas partículas (calidad baja o media) menos octavas
+    this.wallU.uDetail.value = this.density >= 0.8 ? 1 : 0;
+    this.glowU.uTime.value = this.t;
+    // la luz que llega a la cabina: azulada, más tibia en las regiones doradas y con el destello de las descargas
+    this.lightColor.setRGB(0.62 + 0.3 * this.flash, 0.74 + 0.2 * this.flash, 1.0);
+    // relleno del túnel (adelante el núcleo blanco tibio, atrás y a los lados el gas azul) y luz dura del punto de fuga
+    const pulse = 0.9 + 0.1 * Math.sin(this.t * 3.1);
+    this.fill.color.setRGB(0.8 + 0.2 * this.flash, 0.86 + 0.14 * this.flash, 1.0);
+    this.fill.groundColor.setRGB(0.1 + 0.4 * this.flash, 0.22 + 0.4 * this.flash, 0.8);
+    this.fill.intensity = this.k * 1.6 * pulse + this.flash * 1.2;
+    this.fill.position.copy(this.fwd.set(1, 0, 0).applyQuaternion(shipQ));
     // nebulosas: aparecen lejos, se acercan creciendo y se disuelven antes de llegar
     const nn = Math.max(1, Math.round(NNEB * this.density));
     this.nebs.forEach((n, i) => {
@@ -649,7 +822,10 @@ export class WarpTunnel {
       n.m.position.copy(n.p);
       n.u.uSize.value = n.size * (1 + 1.6 * (1 - x / FAR));
       n.u.uDiss.value = 0.2 + 0.8 * Math.pow(Math.max(0, 1 - (x - 120) / 900), 1.5);
-      n.u.uAlpha.value = this.k * 0.85 * Math.min(1, (FAR + 300 - x) / 500) * (0.35 + 0.65 * (1 - x / FAR));   // lejos, tenues
+      // lejos no se ven (comprimidas junto al punto de fuga eran un ovillo de ruido sobre el destello): aparecen a media
+      // distancia, ya separadas del eje, y crecen al pasar
+      const fadeIn = Math.min(1, Math.max(0, (1900 - x) / 700));
+      n.u.uAlpha.value = this.k * 0.5 * fadeIn * fadeIn * (0.35 + 0.65 * (1 - x / FAR));
       n.u.uTime.value = this.t;
     });
     // restos: avanzan, se frenan un poco y se apagan

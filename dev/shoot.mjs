@@ -84,6 +84,11 @@ await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceSc
 // preferencias: calidad pedida, sin límite de cuadros ni resolución dinámica (capturas nítidas y deterministas)
 const Q = { ultra: { renderScale: 1, shadows: 2, particles: 1, planetMaps: 'max', reflections: 2, glassFx: true }, alta: { renderScale: 1, shadows: 2, particles: 1, reflections: 2, glassFx: true }, media: { renderScale: 0.85, shadows: 1, particles: 0.6, reflections: 1, glassFx: true }, baja: { renderScale: 0.6, shadows: 0, particles: 0.3, reflections: 0, glassFx: false } }[QUALITY] ?? {};
 const prefs = JSON.stringify({ ...Q, dynRes: false, fpsCap: 0, showFps: false, sound: false });
+// sin recarga en caliente: con varios agentes editando a la vez, Vite recargaba la página en medio de la captura
+// ("target navigated"). El socket de HMR (protocolo 'vite-hmr') se reemplaza por uno mudo que nunca abre ni cierra.
+await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { const WS = window.WebSocket; window.WebSocket = function (url, proto) {
+  if (proto === 'vite-hmr' || (Array.isArray(proto) && proto.includes('vite-hmr'))) { const s = new EventTarget(); s.readyState = 0; s.send = () => {}; s.close = () => {}; return s; }
+  return new WS(url, proto); }; window.WebSocket.prototype = WS.prototype; Object.assign(window.WebSocket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 }); })();` });
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `try{localStorage.setItem('star-explorer-prefs', ${JSON.stringify(prefs)});localStorage.removeItem('star-explorer-autosave');localStorage.removeItem('star-explorer-save')}catch(e){}` });
 await send('Page.navigate', { url: URL0 });
 for (let i = 0; i < 200; i++) { try { if (await evaluate('!!window.__dbg && document.readyState === "complete"')) break; } catch { /* cargando */ } await sleep(150); }

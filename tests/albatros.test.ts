@@ -44,8 +44,19 @@ test('Albatros: ≈ 900 t cargada, ≈ 17 km/s por etapas con doce tanques desmo
 test('Albatros: la inercia sale de la geometría; los desmontables, a 10,5 m del eje, dominan el rolido', () => {
   const sim = new Simulation(catalog, 41, 'selene', 'albatros');
   const full = inertia(sim.ship);
-  assert.ok(full.x > 7e7 && full.x < 8.5e7, `rolido cargada ${full.x.toExponential(2)}`);
-  assert.ok(full.y > 1.4e8 && full.y < 1.8e8, `cabeceo cargada ${full.y.toExponential(2)}`);
+  // suma de Steiner desde la geometría del modelo exterior (render/albatros.ts), no un intervalo arbitrario:
+  //  · núcleo sin anillo: 1,9·10⁶ de rolido y 6,5·10⁷ transversal;
+  //  · anillo de pliegue: aro de 15 t de 12 m de radio a 16 m del centro de masa → m·r², m·(r²/2 + d²);
+  //  · cada desmontable lleno (46 t + 5,52 t): cilindro de 2,57 m × 32 m, centro a 10,5 m del eje y 1 m adelante
+  //    → m·(R² + a²/2) de rolido; promediado sobre la cuna, m·(L²/12 + a²/4 + R²/2 + x²) transversal;
+  //  · LH₂ del tanque central lleno: 1,8·10⁶ y 1,3·10⁷.
+  const ring = { x: 15e3 * 12 ** 2, y: 15e3 * (12 ** 2 / 2 + 16 ** 2) };
+  const mt = SHIP.dropTank.lh2 + SHIP.dropTank.dry, tank = { x: mt * (10.5 ** 2 + 2.57 ** 2 / 2), y: mt * (32 ** 2 / 12 + 2.57 ** 2 / 4 + 10.5 ** 2 / 2 + 1 ** 2) };
+  const geo = { x: 1.9e6 + ring.x + 1.8e6 + 12 * tank.x, y: 6.5e7 + ring.y + 1.3e7 + 12 * tank.y };
+  assert.ok(Math.abs(full.x / geo.x - 1) < 0.01, `rolido cargada ${full.x.toExponential(3)} contra ${geo.x.toExponential(3)}`);
+  assert.ok(Math.abs(full.y / geo.y - 1) < 0.01 && Math.abs(full.z / geo.y - 1) < 0.01, `cabeceo cargada ${full.y.toExponential(3)} contra ${geo.y.toExponential(3)}`);
+  // el anillo de pliegue suma ≈ 5·10⁶ transversal (sobre todo por estar 16 m detrás del centro de masa)
+  assert.ok(Math.abs(ring.y / 4.92e6 - 1) < 1e-3);
   sim.ship.tanks = [46000, 46000];   // quedan dos (un par opuesto)
   const two = inertia(sim.ship);
   sim.ship.tanks = [];

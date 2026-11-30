@@ -11,10 +11,12 @@ import { qRotate, qRotateInv } from '../../core/quat.ts';
 import { fmtSpeed, fmt } from '../../core/units.ts';
 import { INSTRUMENTS } from '../../sensors/instruments.ts';
 import { stationDef } from '../../universe/stations.ts';
+import { SHIP } from '../../ship/config.ts';
 
 const DIST = 25;          // m: los símbolos "viven" lejos (colimados) para que el movimiento de la cabeza no los desplace
 const HUD_LAYER = 1;
-const C_NAV = '#7fe7ff', C_AMB = '#ffbf5c', C_RED = '#ff5a4a', C_WHITE = '#eef6ff', C_DIM = 'rgba(200,214,230,0.75)', C_VIO = '#c4b0ff';
+const FONT = 'Bahnschrift, "DIN Alternate", "Segoe UI", system-ui, sans-serif';
+const C_NAV = '#8af0ff', C_AMB = '#ffbf5c', C_RED = '#ff5a4a', C_WHITE = '#eef6ff', C_DIM = 'rgba(200,214,230,0.75)', C_VIO = '#c4b0ff';
 
 type Shape = 'reticle' | 'pro' | 'retro' | 'normal' | 'antinormal' | 'radial' | 'antiradial' | 'box' | 'node' | 'diamond' | 'ring' | 'dot' | 'cross';
 
@@ -22,10 +24,22 @@ function shapeTexture(shape: Shape, col: string): THREE.CanvasTexture {
   const S = 128, c = document.createElement('canvas'); c.width = c.height = S;
   const x = c.getContext('2d')!;
   const m = S / 2;
-  const stroke = () => { x.lineWidth = 9; x.strokeStyle = 'rgba(0,0,0,0.55)'; x.stroke(); x.lineWidth = 4.5; x.strokeStyle = col; x.stroke(); };
+  // luz proyectada: halo oscuro difuso (contraste sobre fondos claros), resplandor del color y trazo nítido encima
+  const stroke = () => {
+    x.save(); x.lineCap = 'round'; x.lineJoin = 'round';
+    x.shadowColor = 'rgba(0,0,0,0.8)'; x.shadowBlur = 8; x.lineWidth = 10; x.strokeStyle = 'rgba(0,0,0,0.42)'; x.stroke();
+    x.shadowColor = col; x.shadowBlur = 12; x.lineWidth = 6; x.strokeStyle = col; x.globalAlpha = 0.5; x.stroke();
+    x.shadowBlur = 0; x.globalAlpha = 1; x.lineWidth = 4.6; x.stroke();
+    x.restore();
+  };
   x.beginPath();
   switch (shape) {
-    case 'reticle': x.moveTo(m - 46, m); x.lineTo(m - 14, m); x.moveTo(m + 14, m); x.lineTo(m + 46, m); x.moveTo(m, m + 14); x.lineTo(m, m + 34); x.arc(m, m, 3, 0, 7); break;
+    case 'reticle':
+      // mira de proa: alas con caída, hueco central y punto (la cruz no tapa lo que se apunta)
+      x.moveTo(m - 50, m); x.lineTo(m - 18, m); x.lineTo(m - 11, m + 8);
+      x.moveTo(m + 50, m); x.lineTo(m + 18, m); x.lineTo(m + 11, m + 8);
+      x.moveTo(m, m - 12); x.lineTo(m, m - 26);
+      x.moveTo(m + 2.5, m); x.arc(m, m, 2.5, 0, 7); break;
     case 'pro': x.arc(m, m, 22, 0, 7); x.moveTo(m, m - 22); x.lineTo(m, m - 40); x.moveTo(m - 22, m); x.lineTo(m - 40, m); x.moveTo(m + 22, m); x.lineTo(m + 40, m); break;
     case 'retro': x.arc(m, m, 22, 0, 7); x.moveTo(m - 15, m - 15); x.lineTo(m + 15, m + 15); x.moveTo(m + 15, m - 15); x.lineTo(m - 15, m + 15); break;
     case 'normal': case 'antinormal': x.moveTo(m, m - 26); x.lineTo(m + 24, m + 18); x.lineTo(m - 24, m + 18); x.closePath(); if (shape === 'normal') x.moveTo(m + 4, m + 2), x.arc(m, m + 2, 4, 0, 7); break;
@@ -64,19 +78,26 @@ class TextSprite {
       this.last = key; this.lastUp = nowS;
       const x = this.x;
       const lh = this.h / Math.max(1, lines.length);
-      const font = (l: { size?: number }) => `600 ${Math.round(lh * 0.72 * (l.size ?? 1))}px "Segoe UI", system-ui, sans-serif`;
+      const font = (l: { size?: number }) => `600 ${Math.round(lh * 0.72 * (l.size ?? 1))}px ${FONT}`;
       let wMax = 64;
-      for (const l of lines) { x.font = font(l); wMax = Math.max(wMax, x.measureText(l.t).width + 16); }
+      x.letterSpacing = '1px';
+      for (const l of lines) { x.font = font(l); wMax = Math.max(wMax, x.measureText(l.t).width + 28); }
       // ancho en pasos de 128 px: los números que cambian no obligan a recrear la textura en la GPU a cada rato
       const W = Math.min(4096, Math.ceil(wMax / 128) * 128);
       if (this.c.width !== W) { this.c.width = W; this.tex.dispose(); this.tex = new THREE.CanvasTexture(this.c); this.tex.colorSpace = THREE.SRGBColorSpace; (this.sprite.material as THREE.SpriteMaterial).map = this.tex; (this.sprite.material as THREE.SpriteMaterial).needsUpdate = true; }
       x.clearRect(0, 0, W, this.h);
+      x.letterSpacing = '1px';   // el cambio de tamaño del lienzo reinicia el estado del contexto
       lines.forEach((l, i) => {
         x.font = font(l);
         x.textAlign = align; x.textBaseline = 'middle';
-        const px = align === 'center' ? W / 2 : 6;
-        x.lineWidth = 5; x.strokeStyle = 'rgba(0,0,0,0.6)'; x.strokeText(l.t, px, lh * (i + 0.5));
-        x.fillStyle = l.c; x.fillText(l.t, px, lh * (i + 0.5));
+        const px = align === 'center' ? W / 2 : 8, py = lh * (i + 0.5);
+        // símbolo proyectado: sombra difusa (legible sobre un planeta iluminado), resplandor del color y letra nítida
+        x.save();
+        x.shadowColor = 'rgba(0,0,0,0.9)'; x.shadowBlur = 10; x.fillStyle = 'rgba(0,0,0,0.5)'; x.fillText(l.t, px, py + 1); x.fillText(l.t, px, py + 1);
+        x.shadowBlur = 0; x.lineJoin = 'round'; x.lineWidth = Math.max(3, lh * 0.09); x.strokeStyle = 'rgba(0,0,0,0.55)'; x.strokeText(l.t, px, py);
+        x.shadowColor = l.c; x.shadowBlur = 9; x.globalAlpha = 0.5; x.fillStyle = l.c; x.fillText(l.t, px, py);
+        x.restore();
+        x.fillStyle = l.c; x.fillText(l.t, px, py);
       });
       this.tex.needsUpdate = true;
       this.aspect = W / this.h;
@@ -88,6 +109,178 @@ class TextSprite {
   height(h: number) { this.hgt = h; this.sprite.scale.set(h * this.aspect, h, 1); }
 }
 
+/** Datos de vuelo que dibuja el bloque central del HUD. */
+interface DeckData {
+  /** Cabeceo y alabeo respecto del horizonte local de la referencia (grados); null sin referencia. */
+  att: { pitch: number; roll: number; hdg: number; hdgSign: number; ref: string } | null;
+  speed: string; speedSub: string; speedF: number;
+  thrReq: number; thrApp: number; rcs: boolean;
+  close: string | null;
+}
+
+/**
+ * Bloque central del HUD (colimado, centrado en la proa): cinta de rumbo, escalera de cabeceo conforme al horizonte
+ * de la referencia, arco de empuje a la izquierda y de velocidad a la derecha. Un solo lienzo, redibujado a ≤ 20 Hz
+ * sólo si cambió algo. Trazo con contorno oscuro (se lee sobre un planeta iluminado) y resplandor del color.
+ */
+class FlightDeck {
+  sprite: THREE.Sprite;
+  private c: HTMLCanvasElement; private x: CanvasRenderingContext2D; private tex: THREE.CanvasTexture;
+  private key = ''; private lastUp = -1;
+  /** Tamaño angular (unidades de tangente) y resolución del lienzo. */
+  static TW = 0.74; static TH = 0.46; static PW = 1280; static PH = 796;
+  constructor() {
+    this.c = document.createElement('canvas'); this.c.width = FlightDeck.PW; this.c.height = FlightDeck.PH;
+    this.x = this.c.getContext('2d')!;
+    this.tex = new THREE.CanvasTexture(this.c); this.tex.colorSpace = THREE.SRGBColorSpace;
+    this.sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.tex, sizeAttenuation: false, depthWrite: false, depthTest: true, transparent: true, toneMapped: false }));
+    this.sprite.layers.set(HUD_LAYER); this.sprite.renderOrder = 19;
+    this.sprite.scale.set(FlightDeck.TW, FlightDeck.TH, 1);
+  }
+
+  draw(d: DeckData) {
+    const r1 = (v: number, k: number) => Math.round(v * k);
+    const key = d.att ? `${r1(d.att.pitch, 10)}|${r1(d.att.roll, 5)}|${r1(d.att.hdg, 5)}|${d.att.hdgSign}|${d.att.ref}` : '-';
+    const k2 = `${key}|${d.speed}|${d.speedSub}|${r1(d.speedF, 100)}|${r1(d.thrReq, 100)}|${r1(d.thrApp, 100)}|${d.rcs}|${d.close}`;
+    const nowS = performance.now() / 1000;
+    if (k2 === this.key || nowS - this.lastUp < 0.05) return;
+    this.key = k2; this.lastUp = nowS;
+    const x = this.x, W = this.c.width, H = this.c.height, cx = W / 2, cy = H / 2;
+    const K = W / FlightDeck.TW;        // píxeles por unidad de tangente (conforme con el mundo en el centro)
+    const D = Math.PI / 180;
+    x.clearRect(0, 0, W, H);
+    x.lineCap = 'round'; x.lineJoin = 'round';
+    // tinte del combinador: un velo oscuro muy suave detrás de la simbología (contraste sobre un planeta iluminado)
+    {
+      x.save(); x.translate(cx, cy); x.scale(1, 0.62);
+      const tg = x.createRadialGradient(0, 0, 0, 0, 0, W * 0.36);
+      tg.addColorStop(0, 'rgba(0,6,10,0.2)'); tg.addColorStop(0.7, 'rgba(0,6,10,0.12)'); tg.addColorStop(1, 'rgba(0,6,10,0)');
+      x.fillStyle = tg; x.fillRect(-W / 2, -H, W, 2 * H); x.restore();
+    }
+    // trazado en tres pasadas: contorno oscuro, resplandor y línea nítida
+    const ink = (path: Path2D, col: string, w: number, alpha = 1) => {
+      x.save(); x.globalAlpha = alpha;
+      x.strokeStyle = 'rgba(0,0,0,0.55)'; x.lineWidth = w + 7; x.stroke(path);
+      x.shadowColor = col; x.shadowBlur = 14; x.strokeStyle = col; x.lineWidth = w; x.stroke(path);
+      x.shadowBlur = 0; x.stroke(path);
+      x.restore();
+    };
+    const text = (t: string, px: number, py: number, size: number, col: string, align: CanvasTextAlign = 'center', weight = 600, alpha = 1) => {
+      x.save(); x.globalAlpha = alpha;
+      x.font = `${weight} ${Math.round(size)}px ${FONT}`; x.textAlign = align; x.textBaseline = 'middle'; x.letterSpacing = `${Math.round(size * 0.06)}px`;
+      x.lineWidth = Math.max(4, size * 0.24); x.strokeStyle = 'rgba(0,0,0,0.62)'; x.strokeText(t, px, py);
+      x.shadowColor = col; x.shadowBlur = 10; x.fillStyle = col; x.fillText(t, px, py);
+      x.shadowBlur = 0; x.fillText(t, px, py);
+      x.restore();
+    };
+    const panel = (px: number, py: number, w: number, h: number, col: string) => {
+      x.save();
+      x.fillStyle = 'rgba(2,8,12,0.55)'; x.beginPath(); x.roundRect(px, py, w, h, 4); x.fill();
+      const p = new Path2D(); p.roundRect(px, py, w, h, 4);
+      x.restore();
+      ink(p, col, 3.6, 0.9);
+    };
+
+    // ── escalera de cabeceo (rota con el alabeo) ──
+    if (d.att) {
+      const a = d.att;
+      x.save();
+      x.beginPath(); x.rect(cx - 330, 132, 660, H - 250); x.clip();          // ventana de la escalera
+      x.translate(cx, cy); x.rotate(-a.roll * D);
+      const solid = new Path2D(), dashed = new Path2D();
+      const labels: [string, number, number][] = [];
+      const p0 = Math.ceil((a.pitch - 16) / 5) * 5;
+      for (let p = p0; p <= a.pitch + 16; p += 5) {
+        if (p < -90 || p > 90) continue;
+        const dp = (p - a.pitch) * D;
+        if (Math.abs(dp) > 0.5) continue;
+        const y = -Math.tan(dp) * K;
+        if (p === 0) {
+          // horizonte: línea larga con hueco central (la retícula queda libre)
+          solid.moveTo(-320, y); solid.lineTo(-100, y); solid.moveTo(100, y); solid.lineTo(320, y);
+          continue;
+        }
+        const major = p % 10 === 0, w0 = 84, w1 = major ? 188 : 140;
+        const tick = (p > 0 ? 1 : -1) * 14;          // patas hacia el horizonte
+        const path = p > 0 ? solid : dashed;
+        path.moveTo(-w1, y + tick); path.lineTo(-w1, y); path.lineTo(-w0, y);
+        path.moveTo(w1, y + tick); path.lineTo(w1, y); path.lineTo(w0, y);
+        if (major) labels.push([String(Math.abs(p)), y, p]);
+      }
+      ink(solid, C_NAV, 5.5, 0.95);
+      x.setLineDash([20, 14]); ink(dashed, C_NAV, 5.5, 0.9); x.setLineDash([]);
+      for (const [t, y] of labels) { text(t, -212, y, 38, C_NAV, 'right', 700); text(t, 212, y, 38, C_NAV, 'left', 700); }
+      x.restore();
+
+      // ── cinta de rumbo (arriba) ──
+      const tw = 620, ty = 64, ppd = 10.5;
+      const tape = new Path2D();
+      tape.moveTo(cx - tw / 2, ty + 30); tape.lineTo(cx + tw / 2, ty + 30);
+      const names: Record<number, string> = { 0: 'PRO', 90: 'NOR', 180: 'RET', 270: 'A-NOR' };
+      const h0 = Math.floor((a.hdg - 32) / 5) * 5;
+      x.save(); x.beginPath(); x.rect(cx - tw / 2 - 2, 0, tw + 4, H); x.clip();
+      for (let h = h0; h <= a.hdg + 32; h += 5) {
+        const px = cx + a.hdgSign * (h - a.hdg) * ppd;
+        if (Math.abs(px - cx) > tw / 2) continue;
+        const hh = ((h % 360) + 360) % 360;
+        const big = hh % 10 === 0;
+        tape.moveTo(px, ty + 30); tape.lineTo(px, ty + 30 - (big ? 20 : 11));
+        if (big && Math.abs(px - cx) > (names[hh] ? 112 : 92)) text(names[hh] ?? String(hh).padStart(3, '0'), px, ty - 6, names[hh] ? 32 : 30, names[hh] ? C_WHITE : C_NAV, 'center', 700, 0.95);
+      }
+      x.restore();
+      ink(tape, C_NAV, 4.4, 0.9);
+      // ventana del rumbo actual con el índice
+      panel(cx - 60, ty - 34, 120, 56, C_NAV);
+      text(String(Math.round(((a.hdg % 360) + 360) % 360)).padStart(3, '0'), cx, ty - 5, 44, C_WHITE, 'center', 700);
+      const idx = new Path2D(); idx.moveTo(cx - 12, ty + 38); idx.lineTo(cx, ty + 26); idx.lineTo(cx + 12, ty + 38);
+      ink(idx, C_NAV, 4.4);
+      text(`REF ${a.ref.toUpperCase()}`, cx + tw / 2, ty + 58, 28, C_NAV, 'right', 700, 0.9);
+      text(`CAB ${a.pitch >= 0 ? '+' : '−'}${Math.abs(a.pitch).toFixed(0).padStart(2, '0')}°`, cx - tw / 2, ty + 58, 28, C_NAV, 'left', 700, 0.9);
+    }
+
+    // ── arcos laterales: empuje (izquierda) y velocidad (derecha) ──
+    const R = 352, A0 = 26 * D;           // semiapertura del arco
+    // ángulos matemáticos (y hacia arriba): derecha 0, izquierda π; t creciente = hacia arriba
+    const angL = (t: number) => Math.PI + A0 - 2 * A0 * t;
+    const angR = (t: number) => -A0 + 2 * A0 * t;
+    const drawArc = (angF: (t: number) => number, f: number, col: string, mark: number | null) => {
+      const rail = new Path2D();
+      for (let i = 0; i <= 24; i++) {
+        const an = -angF(i / 24), r1 = R + (i % 6 === 0 ? 18 : 9);
+        rail.moveTo(cx + Math.cos(an) * R, cy + Math.sin(an) * R);
+        rail.lineTo(cx + Math.cos(an) * r1, cy + Math.sin(an) * r1);
+      }
+      const spine = new Path2D(); spine.arc(cx, cy, R, -angF(0), -angF(1), angF(1) > angF(0));
+      rail.addPath(spine);
+      ink(rail, C_NAV, 3.4, 0.7);
+      const lit = new Path2D(); const nSeg = 30, fc = Math.max(0, Math.min(1, f));
+      for (let i = 0; i < Math.ceil(nSeg * fc - 1e-6); i++) {
+        const t0 = i / nSeg + 0.006, t1 = Math.min(fc, (i + 1) / nSeg) - 0.006;
+        if (t1 <= t0) continue;
+        const a0 = -angF(t0), a1 = -angF(t1);
+        lit.moveTo(cx + Math.cos(a0) * (R - 13), cy + Math.sin(a0) * (R - 13));
+        lit.arc(cx, cy, R - 13, a0, a1, a1 < a0);
+      }
+      x.lineCap = 'butt'; ink(lit, col, 14, 0.95); x.lineCap = 'round';
+      if (mark !== null) {
+        const am = -angF(Math.max(0, Math.min(1, mark))), ux = Math.cos(am), uy = Math.sin(am);
+        const m = new Path2D(); m.moveTo(cx + ux * (R - 28), cy + uy * (R - 28)); m.lineTo(cx + ux * (R + 6), cy + uy * (R + 6));
+        ink(m, C_WHITE, 5.5);
+      }
+    };
+    drawArc(angL, d.thrApp, C_WHITE, d.thrReq);
+    drawArc(angR, d.speedF, C_NAV, null);
+    const yLo = cy + Math.sin(A0) * R + 44;
+    text('EMPUJE', cx - R * Math.cos(A0) - 4, yLo, 26, C_NAV, 'center', 700, 0.85);
+    text(`${Math.round(d.thrApp * 100)} %${d.rcs ? ' · RCS' : ''}`, cx - R * Math.cos(A0) - 4, yLo + 36, 36, d.thrApp > 0 ? C_WHITE : C_NAV, 'center', 700);
+    text('VELOCIDAD', cx + R * Math.cos(A0) + 4, yLo, 26, C_NAV, 'center', 700, 0.85);
+    text(d.speed, cx + R * Math.cos(A0) + 4, yLo + 36, 36, C_WHITE, 'center', 700);
+    text(d.speedSub, cx + R * Math.cos(A0) + 4, yLo + 70, 24, C_NAV, 'center', 700, 0.85);
+    if (d.close) text(d.close, cx, H - 30, 32, C_AMB, 'center', 700);
+    this.tex.needsUpdate = true;
+  }
+}
+
 export class HudLayer {
   group = new THREE.Group();
   private camRight = new THREE.Vector3(1, 0, 0); private camUp = new THREE.Vector3(0, 1, 0);
@@ -97,6 +290,7 @@ export class HudLayer {
   private tex = new Map<string, THREE.CanvasTexture>();
   private pool: THREE.Sprite[] = []; private used = 0;
   private texts: TextSprite[] = []; private usedT = 0;
+  private deck = new FlightDeck();
 
   constructor() {
     this.group.name = 'hud';
@@ -105,6 +299,7 @@ export class HudLayer {
     this.horizon = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x7fe7ff, transparent: true, opacity: 0.32, depthWrite: false, toneMapped: false }));
     this.horizon.frustumCulled = false; this.horizon.layers.set(HUD_LAYER); this.horizon.renderOrder = 19;
     this.group.add(this.horizon);
+    this.group.add(this.deck.sprite);
   }
 
   /** Coloca un objeto en una dirección desplazada en el plano de la pantalla (unidades de tangente). */
@@ -146,6 +341,7 @@ export class HudLayer {
     this.used = 0; this.usedT = 0;
     if (camQ) { this.camRight.set(1, 0, 0).applyQuaternion(camQ); this.camUp.set(0, 1, 0).applyQuaternion(camQ); }
     this.horizon.visible = false;
+    this.deck.sprite.visible = false;
     const s = sim.ship;
     if (visible && s.systemId !== 'transito') this.build(sim, eye, technical, fovDeg);
     else if (visible) {
@@ -160,9 +356,9 @@ export class HudLayer {
    * Horizonte local de la referencia (plano perpendicular a la vertical del cuerpo) con rumbo medido desde el
    * prógrado horizontal: 0° PRO, 90° NOR (normal a la órbita), 180° RET, 270° A-NOR. Da orientación sin ocupar el centro.
    */
-  private drawHorizon(sim: Simulation, eye: THREE.Vector3, fwd: Vec3, est: { r: Vec3; v: Vec3 }, ref: { p: Vec3; v: Vec3; name: string }) {
+  private drawHorizon(sim: Simulation, eye: THREE.Vector3, fwd: Vec3, est: { r: Vec3; v: Vec3 }, ref: { p: Vec3; v: Vec3; name: string }): DeckData['att'] {
     const R = sub(est.r, ref.p), Vr = sub(est.v, ref.v);
-    if (len(R) < 1) return;
+    if (len(R) < 1) return null;
     const up = norm(R);
     let P = sub(Vr, scale(up, dot(Vr, up)));
     if (len(P) < 1e-3) P = cross(up, Math.abs(up.z) < 0.9 ? v3(0, 0, 1) : v3(1, 0, 0));
@@ -189,13 +385,15 @@ export class HudLayer {
       const t = this.text(); t.set([{ t: names[a] ?? String(a).padStart(3, '0'), c: names[a] ? C_NAV : 'rgba(127,231,255,0.7)', size: names[a] ? 1 : 0.85 }], 'center'); t.height(0.027);
       this.place(t.sprite, eye, dir);
     }
-    // lectura bajo la retícula
+    // actitud para el bloque central: cabeceo, rumbo (con el sentido en que crece en pantalla) y alabeo
     const pitch = Math.asin(Math.max(-1, Math.min(1, dot(fwd, up)))) / D;
-    let hdg = Math.atan2(dot(fwd, A), dot(fwd, P)) / D; if (hdg < 0) hdg += 360;
-    const t = this.text();
-    t.set([{ t: `CAB ${pitch >= 0 ? '+' : ''}${pitch.toFixed(0)}° · RUMBO ${Math.round(hdg).toString().padStart(3, '0')}° · ${ref.name}`, c: 'rgba(127,231,255,0.8)', size: 0.9 }], 'center'); t.height(0.027);
-    this.placeOff(t.sprite, eye, fwd, 0, -0.07);
-    void sim;
+    const psi = Math.atan2(dot(fwd, A), dot(fwd, P));
+    let hdg = psi / D; if (hdg < 0) hdg += 360;
+    const q = sim.ship.q;
+    const dH = qRotateInv(q, v3(-Math.sin(psi) * P.x + Math.cos(psi) * A.x, -Math.sin(psi) * P.y + Math.cos(psi) * A.y, -Math.sin(psi) * P.z + Math.cos(psi) * A.z));
+    const upB = qRotateInv(q, up);                         // marco nave: x proa, y izquierda, z techo
+    const roll = Math.hypot(upB.y, upB.z) > 0.05 ? -Math.atan2(-upB.y, upB.z) / D : 0;
+    return { pitch, roll, hdg, hdgSign: -dH.y >= 0 ? 1 : -1, ref: ref.name };
   }
 
   private build(sim: Simulation, eye: THREE.Vector3, technical: boolean, fovDeg: number) {
@@ -204,7 +402,7 @@ export class HudLayer {
     void radPerUnit; void fovDeg;
     const fwd = qRotate(s.q, v3(1, 0, 0));
     // retícula de proa
-    const ret = this.sprite('reticle', C_NAV); this.place(ret, eye, fwd); ret.scale.set(0.07, 0.07, 1);
+    const ret = this.sprite('reticle', C_NAV); this.place(ret, eye, fwd); ret.scale.set(0.1, 0.1, 1);
     if (sim.obs) {
       const fov = INSTRUMENTS[sim.obs.inst].fovDeg * Math.PI / 180;
       const ring = this.sprite('ring', C_VIO); this.place(ring, eye, fwd); const k = Math.max(0.03, Math.tan(fov / 2) * 2 * 128 / 112); ring.scale.set(k, k, 1);
@@ -213,7 +411,7 @@ export class HudLayer {
     }
     const est = sim.shipEst();
     const ref = sim.reference();
-    if (ref) this.drawHorizon(sim, eye, fwd, est, ref);
+    const att = ref ? this.drawHorizon(sim, eye, fwd, est, ref) : null;
     // dirección del movimiento (respecto de la referencia; con un objetivo cercano, respecto del objetivo)
     const nav = sim.navCtx;
     let vMove: Vec3 | null = null, moveLbl = '';
@@ -221,24 +419,36 @@ export class HudLayer {
     else if (ref) { vMove = sub(est.v, ref.v); moveLbl = ref.name; }
     if (vMove && len(vMove) > 1e-3) {
       const d = norm(vMove);
-      const p = this.sprite('pro', C_NAV); this.place(p, eye, d); p.scale.set(0.05, 0.05, 1);
-      const r = this.sprite('retro', C_NAV); this.place(r, eye, scale(d, -1)); r.scale.set(0.05, 0.05, 1);
-      const t = this.text();
-      t.set([{ t: `${fmtSpeed(len(vMove))}${moveLbl === 'obj' ? ' rel. objetivo' : ''}`, c: C_NAV }]); t.height(0.032);
-      this.placeOff(t.sprite, eye, d, 0.032, -0.03);
+      const p = this.sprite('pro', C_NAV); this.place(p, eye, d); p.scale.set(0.06, 0.06, 1);
+      const r = this.sprite('retro', C_NAV); this.place(r, eye, scale(d, -1)); r.scale.set(0.055, 0.055, 1);
+    }
+    // bloque central: cinta de rumbo, escalera de cabeceo y arcos de empuje y velocidad
+    {
+      const v = vMove ? len(vMove) : 0;
+      const act = sim.lastAct;
+      const near = nav?.target && sim.targetId && stationDef(sim.targetId) && len(nav.target.rRel) < 3000 && !s.docked;
+      const cl = near ? dot(scale(nav!.target!.vRel, -1), norm(nav!.target!.rRel)) : 0;
+      this.deck.draw({
+        att, speed: fmtSpeed(v), speedSub: moveLbl === 'obj' ? 'REL. OBJETIVO' : moveLbl ? `REL. ${moveLbl.toUpperCase()}` : '',
+        speedF: v > 0.1 ? Math.min(1, Math.log10(v / 0.1) / 6) : 0,
+        thrReq: sim.pilot.throttle, thrApp: act ? Math.min(1, act.thrustMain / SHIP.main.thrust) : 0, rcs: !!act && act.mdotRcs > 1e-5,
+        close: near ? `CIERRE ${cl >= 0 ? '▼' : '▲'} ${fmtSpeed(Math.abs(cl))}` : null,
+      });
+      this.place(this.deck.sprite, eye, fwd); this.deck.sprite.visible = true;
     }
     // marcador del objetivo
-    if (sim.targetId && nav?.target) {
+    // (acoplada al propio objetivo, el marcador no dice nada: está a 0 m, detrás de la cabina)
+    if (sim.targetId && nav?.target && s.docked !== sim.targetId) {
       const tr = sim.kb.tracks.get(sim.targetId)!;
       const dir = norm(nav.target.rRel);
       const d = len(nav.target.rRel);
-      const b = this.sprite('box', C_AMB); this.place(b, eye, dir); b.scale.set(0.055, 0.055, 1);
+      const b = this.sprite('box', C_AMB); this.place(b, eye, dir); b.scale.set(0.064, 0.064, 1);
       const pr = sim.kb.predict(sim.targetId, sim.t);
       if (pr && d > 500 && pr.sigma / d > 0.01) { const r = this.sprite('ring', C_AMB); this.place(r, eye, dir); const k = Math.min(1.5, 2 * pr.sigma / d * 128 / 112); r.scale.set(k, k, 1); (r.material as THREE.SpriteMaterial).opacity = 0.6; }
       const t = this.text(); this.place(t.sprite, eye, dir);
       const cl = dot(scale(nav.target.vRel, -1), dir);
-      t.set([{ t: tr.name, c: C_AMB }, { t: `${fmtKm(d)} · ${cl >= 0 ? '▼' : '▲'}${fmtSpeed(Math.abs(cl))}`, c: C_WHITE, size: 0.85 }]); t.height(0.05);
-      this.placeOff(t.sprite, eye, dir, 0.036, 0);
+      t.set([{ t: tr.name.toUpperCase(), c: C_AMB }, { t: `${fmtKm(d)} · ${cl >= 0 ? '▼' : '▲'}${fmtSpeed(Math.abs(cl))}`, c: C_WHITE, size: 0.85 }]); t.height(0.058);
+      this.placeOff(t.sprite, eye, dir, 0.042, 0);
       // fuera del campo: flecha en el borde de la retícula señalando hacia el objetivo
       const off = Math.acos(Math.max(-1, Math.min(1, dot(dir, fwd))));
       if (off > 0.45) {

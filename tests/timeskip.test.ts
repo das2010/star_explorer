@@ -7,7 +7,7 @@ import { Simulation } from '../src/sim/simulation.ts';
 import { engageAi } from '../src/sim/aipilot.ts';
 import { skipTarget } from '../src/sim/timeskip.ts';
 import { orbitSummary } from '../src/physics/kepler.ts';
-import { sub, add, scale } from '../src/core/vec3.ts';
+import { sub, add, scale, v3 } from '../src/core/vec3.ts';
 import { DAY } from '../src/core/units.ts';
 import type { Catalog } from '../src/universe/universe.ts';
 
@@ -88,6 +88,11 @@ test('El salto se niega con motivo (trayectoria abierta, encendido antes) y avis
   sim.ap.burn = { active: true, dvRemaining: { x: 1, y: 0, z: 0 }, tStart: sim.t + 5 * DAY, label: 'prueba' };
   assert.match(sim.skipBlocker(sim.t + 30 * DAY) ?? '', /encendido/);
   sim.ap.burn = null;
+  // sin asistente de actitud y girando: el salto (que sostiene la actitud sobre rieles) le borraría el momento angular
+  sim.ap.point = 'off'; sim.ship.w = v3(0, 0, 0.01);
+  assert.match(sim.skipBlocker(sim.t + 30 * DAY) ?? '', /gira sin asistente/);
+  sim.ap.point = 'hold';
+  assert.equal(sim.skipBlocker(sim.t + 30 * DAY), null);
   const m = sim.u.sys('sol').stateOf('luna', sim.t);
   sim.ship.v = add(m.v, scale(sub(sim.ship.v, m.v), 2));   // al doble de la velocidad orbital: escape
   assert.match(sim.skipBlocker(sim.t + 30 * DAY) ?? '', /no es una órbita cerrada/);
