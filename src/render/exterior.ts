@@ -1036,7 +1036,7 @@ export function buildShipExterior(): ShipExterior {
     add(strut(V3(0, 0, 0), V3(0, s * 0.1, 0), 0.12, M.alu), root);
     wings.push({ root, seg1, seg2, s });
   }
-  let radDeploy = 0;
+  let radDeploy = 0, firstUpdate = true;
 
   // ── 6 · RCS: 4 cuádruples a proa (bajo las ventanas laterales y sobre la cabina) y 4 en la celosía ──
   const rcsNozzles: { p: V; d: V }[] = [];
@@ -1060,6 +1060,9 @@ export function buildShipExterior(): ShipExterior {
     // desgaste: regueros, raspones y bordes más sucios
     for (let k = 0; k < 40; k++) { const x0 = r() * S, y0 = r() * S, l = 8 + r() * 40; x.strokeStyle = `rgba(120,92,60,${0.08 + r() * 0.2})`; x.lineWidth = 0.6 + r(); x.beginPath(); x.moveTo(x0, y0); x.lineTo(x0 + (r() - 0.5) * 6, y0 + l); x.stroke(); }
     const eg = x.createRadialGradient(S / 2, S / 2, S * 0.3, S / 2, S / 2, S * 0.75); eg.addColorStop(0, 'rgba(90,80,70,0)'); eg.addColorStop(1, 'rgba(90,80,70,0.35)'); x.fillStyle = eg; x.fillRect(0, 0, S, S);
+    // hollín de hidracina alrededor de la tobera (en el centro de cada cara): anillo quemado y regueros hacia afuera
+    { const sg = x.createRadialGradient(S / 2, S / 2, S * 0.08, S / 2, S / 2, S * 0.46); sg.addColorStop(0, 'rgba(38,28,18,0.85)'); sg.addColorStop(0.35, 'rgba(70,52,34,0.45)'); sg.addColorStop(1, 'rgba(90,70,50,0)'); x.fillStyle = sg; x.fillRect(0, 0, S, S);
+      for (let k = 0; k < 46; k++) { const a = r() * Math.PI * 2, r0 = S * 0.12, l = S * (0.12 + r() * 0.3); x.strokeStyle = `rgba(40,30,20,${0.12 + r() * 0.25})`; x.lineWidth = 1 + r() * 3; x.beginPath(); x.moveTo(S / 2 + Math.cos(a) * r0, S / 2 + Math.sin(a) * r0); x.lineTo(S / 2 + Math.cos(a) * (r0 + l), S / 2 + Math.sin(a) * (r0 + l)); x.stroke(); } }
     // tornillos en las esquinas y a media arista
     for (const [px, py] of [[14, 14], [S - 14, 14], [14, S - 14], [S - 14, S - 14], [S / 2, 10], [S / 2, S - 10], [10, S / 2], [S - 10, S / 2]]) {
       x.fillStyle = '#6c6e72'; x.beginPath(); x.arc(px, py, 5, 0, 7); x.fill();
@@ -1729,6 +1732,8 @@ export function buildShipExterior(): ShipExterior {
       { const k = sim.warp.phase === 'transit' ? 0.4 : 1;
         lookU.fill.value.setRGB(0.038 * k, 0.041 * k, 0.052 * k); lookU.rim.value.setRGB(0.2 * k, 0.24 * k, 0.34 * k); }
       // radiadores: despliegue en ~10 s siguiendo el estado real (acordeón: el segundo segmento se abre sobre el primero)
+      // (la primera vez que se dibuja el exterior toma el estado tal cual: no se ve un despliegue que ya ocurrió)
+      if (firstUpdate) { radDeploy = s.radDeployed ? 1 : 0; firstUpdate = false; }
       radDeploy += ((s.radDeployed ? 1 : 0) - radDeploy) * Math.min(1, dt * 0.45);
       const d1 = THREE.MathUtils.smoothstep(radDeploy, 0, 0.6), d2 = THREE.MathUtils.smoothstep(radDeploy, 0.4, 1);
       for (const w of wings) {
@@ -1752,13 +1757,13 @@ export function buildShipExterior(): ShipExterior {
       M.throatCu.emissive.setRGB(0.85 * Math.pow(nozzleHeat, 2.2), 0.28 * Math.pow(nozzleHeat, 2.8), 0.07 * Math.pow(nozzleHeat, 3.5));
       { const on = thr > 0.001 ? 0.4 + 0.6 * thr : 0, cool = Math.max(0, nozzleHeat - on);
         M.coreFace.emissive.setRGB(3.2 * on + 0.9 * cool, 2.6 * on + 0.18 * cool * cool, 1.8 * on + 0.02 * cool); }
-      const tv = thr > 0.001 ? 0.35 + 0.65 * thr : 0;          // a empuje mínimo la pluma igual se ve
+      const tv = thr > 0.001 ? 0.55 + 0.45 * thr : 0;          // a empuje mínimo la pluma igual se ve (el caudal mínimo del NTR es alto)
       // la pluma se alarga con el caudal; el brillo de cada capa sigue al empuje (el hilo caliente, más que lineal)
       const stretch = 0.7 + 0.5 * thr;
       plumeLayers.forEach((pl, i) => {
         pl.m.visible = tv > 0;
         if (!pl.m.visible) return;
-        pl.mat.uniforms.uT.value = tv * [0.36, 0.6, 0.8][i] * (i === 2 ? 0.6 + 0.4 * thr : 1) * (0.96 + 0.04 * Math.sin(now * 37 + i));
+        pl.mat.uniforms.uT.value = tv * [0.5, 0.85, 1.0][i] * (i === 2 ? 0.6 + 0.4 * thr : 1) * (0.96 + 0.04 * Math.sin(now * 37 + i));
         pl.mat.uniforms.uTime.value = now; pl.mat.uniforms.uLen.value = stretch;
         pl.m.scale.set(1, stretch, 1); pl.m.position.x = EXIT_X - pl.L / 2 * stretch;
       });

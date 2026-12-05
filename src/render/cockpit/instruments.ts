@@ -17,7 +17,7 @@ import { INSTRUMENTS } from '../../sensors/instruments.ts';
 import { stationDef } from '../../universe/stations.ts';
 
 // Paleta: ámbar = principal, blanco = esencial, cian = navegación, rojo = emergencia, violeta = pliegue (ficción).
-export const COL = { bg: '#050604', amber: '#ffb347', amberDim: '#9c7538', amberFaint: '#3a2c16', white: '#eef2f5', grey: '#8e969c', cyan: '#59d8ff', cyanDim: '#245e70', red: '#ff4a3d', violet: '#b69bff', green: '#8be3a0' };
+export const COL = { bg: '#050604', amber: '#ffb347', amberDim: '#b88c4c', amberFaint: '#3a2c16', white: '#eef2f5', grey: '#a4acb3', cyan: '#59d8ff', cyanDim: '#3e8aa3', red: '#ff4a3d', violet: '#b69bff', green: '#8be3a0' };
 // Una sola familia para todas las pantallas (rótulos y valores): DIN de pantalla, cifras tabulares, nítida a tamaño chico.
 const SANS = 'Bahnschrift, "DIN Alternate", "Segoe UI", system-ui, sans-serif';
 const MONO = SANS;
@@ -151,6 +151,9 @@ function finish(scr: Screen, k = 1) {
   x.globalAlpha = 0.16 * k; x.drawImage(lv[1], 0, 0, W, H);
   x.globalAlpha = 0.26 * k; x.drawImage(lv[2], 0, 0, W, H);
   x.restore();
+  // estructura de píxeles del panel (rejilla oscura de 3 px con las columnas de subpíxel apenas teñidas): de lejos se
+  // promedia en el mipmap y no se ve; de cerca, la pantalla se lee como una matriz real y no como una calcomanía
+  x.save(); x.fillStyle = pixelPattern(x); x.fillRect(0, 0, W, H); x.restore();
   // viñeta elíptica: la retroiluminación cae un poco hacia los bordes
   x.save();
   x.translate(W / 2, H / 2); x.scale(W / 2, H / 2);
@@ -158,6 +161,20 @@ function finish(scr: Screen, k = 1) {
   vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,0.5)');
   x.fillStyle = vg; x.fillRect(-1, -1, 2, 2);
   x.restore();
+}
+
+let pixCanvas: HTMLCanvasElement | null = null;
+function pixelPattern(x: Ctx): CanvasPattern | string {
+  if (!pixCanvas) {
+    const c = document.createElement('canvas'); c.width = 3; c.height = 3;
+    const g = c.getContext('2d')!;
+    g.fillStyle = 'rgba(255,40,30,0.018)'; g.fillRect(0, 0, 1, 2);
+    g.fillStyle = 'rgba(40,255,60,0.012)'; g.fillRect(1, 0, 1, 2);
+    g.fillStyle = 'rgba(40,90,255,0.02)'; g.fillRect(2, 0, 1, 2);
+    g.fillStyle = 'rgba(0,0,0,0.16)'; g.fillRect(0, 2, 3, 1);
+    pixCanvas = c;
+  }
+  return x.createPattern(pixCanvas, 'repeat') ?? 'rgba(0,0,0,0)';
 }
 
 function fitText(x: Ctx, s: string, maxW: number): string {
@@ -220,6 +237,35 @@ export function drawTarget(scr: Screen, sim: Simulation) {
   const nav = sim.navCtx;
   if (!tr || !nav?.target || s.systemId === 'transito') {
     const x = frame(scr, 'OBJETIVO');
+    // sin objetivo pero con contactos en el modelo: los más cercanos, para elegir uno (Tab o clic en el cielo)
+    if (s.systemId !== 'transito' && sim.kb.tracks.size) {
+      const est = sim.shipEst();
+      const near: { name: string; d: number; st: string }[] = [];
+      for (const t of sim.kb.tracks.values()) {
+        if (t.systemId !== s.systemId) continue;
+        const p = sim.kb.predict(t.id, sim.t);
+        if (p) near.push({ name: t.name, d: len(sub(p.r, est.r)), st: t.status });
+      }
+      near.sort((a, b) => a.d - b.d);
+      if (near.length) {
+        const L = W * 0.035, Rr = W * 0.965;
+        txt(x, 'SIN OBJETIVO', L, H * 0.27, H * 0.095, COL.amber, 'left', SANS, 700);
+        txt(x, 'Tab o clic sobre él en el cielo', Rr, H * 0.27, H * 0.06, COL.grey, 'right', SANS, 500);
+        label(x, 'CONTACTOS MÁS CERCANOS', L, H * 0.375, H * 0.052);
+        x.fillStyle = 'rgba(255,190,110,0.16)'; x.fillRect(L, H * 0.395, Rr - L, 1.5);
+        near.slice(0, 5).forEach((c, i) => {
+          const y = H * (0.49 + i * 0.105);
+          const col = c.st === 'observado' ? COL.white : COL.violet;
+          x.fillStyle = col; x.beginPath(); x.moveTo(L + H * 0.02, y - H * 0.055); x.lineTo(L + H * 0.04, y - H * 0.035); x.lineTo(L + H * 0.02, y - H * 0.015); x.lineTo(L, y - H * 0.035); x.closePath();
+          if (c.st === 'observado') x.fill(); else { x.strokeStyle = col; x.lineWidth = 1.5; x.stroke(); }
+          x.font = `500 ${Math.round(H * 0.068)}px ${SANS}`;
+          txt(x, fitText(x, c.name, W * 0.5), L + H * 0.07, y, H * 0.068, i === 0 ? COL.white : '#d6dade', 'left', SANS, 500);
+          value(x, fmtKm(c.d), Rr, y, H * 0.072, i === 0 ? COL.white : '#d6dade', W * 0.36);
+          if (i < 4) { x.fillStyle = 'rgba(255,190,110,0.07)'; x.fillRect(L, y + H * 0.028, Rr - L, 1); }
+        });
+        return;
+      }
+    }
     // retícula vacía de fondo: la pantalla "espera" un objetivo
     const cx = W / 2, cy = H * 0.56, r = H * 0.3;
     x.strokeStyle = rgba(COL.amber, 0.12); x.lineWidth = 2;
@@ -404,7 +450,7 @@ export function drawTactical(scr: Screen, sim: Simulation, view: TacticalView) {
     x.beginPath(); x.ellipse(cx, cy, rr * 1.35, rr * 0.55, 0, 0, 7); x.stroke();
     // rótulo en el extremo derecho del anillo, sólo si no se pisa con el anterior
     const lx = cx + rr * 1.35 + 4;
-    if (lx - lastLx > H * 0.24 && lx < W * 0.88) { txt(x, fmtKm(range * f), lx, cy + H * 0.02, H * 0.055, '#3f93ab', 'left', SANS, 600); lastLx = lx; }
+    if (lx - lastLx > H * 0.24 && lx < W * 0.88) { txt(x, fmtKm(range * f), lx, cy + H * 0.02, H * 0.055, '#5fb0c8', 'left', SANS, 600); lastLx = lx; }
   }
   // trayectoria prevista alrededor de la referencia (Kepler del modelo)
   if (ref && ref.mu > 0) {
@@ -625,17 +671,40 @@ export function drawMission(scr: Screen, sim: Simulation, nowReal: number, lastM
   const step = STEPS[m.idx];
   if (guideText && !m.finished) {
     x.fillStyle = COL.cyan; x.fillRect(0, H * 0.18, Math.max(4, W * 0.006), H * 0.64);
-    x.font = `600 ${Math.round(H * 0.44)}px ${SANS}`;
-    txt(x, fitText(x, '▸ ' + guideText, W * 0.86), W * 0.02, H * 0.68, H * 0.44, COL.cyan, 'left', SANS, 600);
+    marquee(x, '▸ ' + guideText, W * 0.02, W * 0.86, H * 0.68, H * 0.44, COL.cyan, nowReal, W);
     txt(x, '[4]', W * 0.98, H * 0.68, H * 0.42, COL.amberDim, 'right', SANS, 600);
     return;
   }
   const t = m.free ? `VIAJE LIBRE DESDE ${m.free.toUpperCase()} · destino + piloto IA (Y)` : m.finished ? 'EXPEDICIÓN COMPLETADA' : step.title.replace(/^\d+ · /, `${m.idx + 1}/${STEPS.length} · `);
   x.fillStyle = COL.amber; x.fillRect(0, H * 0.18, Math.max(4, W * 0.006), H * 0.64);
-  x.font = `600 ${Math.round(H * 0.46)}px ${SANS}`;
-  txt(x, fitText(x, t, W * 0.8), W * 0.02, H * 0.68, H * 0.46, COL.amber, 'left', SANS, 600);
+  marquee(x, t, W * 0.02, W * 0.86, H * 0.68, H * 0.46, COL.amber, nowReal, W);
   txt(x, '[4]', W * 0.98, H * 0.68, H * 0.42, COL.amberDim, 'right', SANS, 600);
 }
+
+/**
+ * Texto de una línea que no se trunca: si no entra en `maxW`, se desplaza de ida y vuelta (pausa al principio y al
+ * final) dentro de una ventana recortada con los bordes fundidos, como el rótulo de un anunciador de mensajes.
+ */
+function marquee(x: Ctx, s: string, x0: number, maxW: number, y: number, size: number, col: string, now: number, W: number) {
+  // primero se achica un poco (hasta el 80 %); recién si igual no entra, se desplaza
+  let tw = 0;
+  for (let k = 1; k >= 0.79; k -= 0.035) { x.font = `600 ${Math.round(size * k)}px ${SANS}`; tw = x.measureText(s).width; if (tw <= maxW) { size *= k; break; } if (k - 0.035 < 0.79) size *= k; }
+  if (tw <= maxW) { txt(x, s, x0, y, size, col, 'left', SANS, 600); return; }
+  const over = tw - maxW, speed = W * 0.07, hold = 2.2;
+  const run = over / speed, cyc = 2 * hold + 2 * run;
+  const t = now % cyc;
+  const k = t < hold ? 0 : t < hold + run ? (t - hold) / run : t < 2 * hold + run ? 1 : 1 - (t - 2 * hold - run) / run;
+  const e = k * k * (3 - 2 * k);
+  x.save();
+  x.beginPath(); x.rect(x0 - 2, 0, maxW + 4, scrH(x)); x.clip();
+  txt(x, s, x0 - over * e, y, size, col, 'left', SANS, 600);
+  // bordes fundidos hacia el negro del panel (sólo donde hay texto oculto)
+  const fade = Math.min(maxW * 0.06, size * 1.4);
+  if (e > 0.01) { const g = x.createLinearGradient(x0, 0, x0 + fade, 0); g.addColorStop(0, '#050605'); g.addColorStop(1, 'rgba(5,6,5,0)'); x.fillStyle = g; x.fillRect(x0 - 2, 0, fade + 2, scrH(x)); }
+  if (e < 0.99) { const g = x.createLinearGradient(x0 + maxW - fade, 0, x0 + maxW, 0); g.addColorStop(0, 'rgba(5,6,5,0)'); g.addColorStop(1, '#050605'); x.fillStyle = g; x.fillRect(x0 + maxW - fade, 0, fade + 2, scrH(x)); }
+  x.restore();
+}
+function scrH(x: Ctx) { return x.canvas.height; }
 
 export function drawChrono(scr: Screen, sim: Simulation) {
   const x = frame(scr, '');
@@ -842,7 +911,7 @@ export function drawAnn(scr: Screen, title: string, state: (id: string) => { on:
     else {
       x.fillStyle = 'rgba(0,0,0,0.7)'; x.fillText(k.label, cx + 1, cy + 2);
       x.save(); x.shadowColor = rgba(k.color, 0.45); x.shadowBlur = 8;
-      x.fillStyle = rgba(k.color, 0.36); x.fillText(k.label, cx, cy); x.restore();
+      x.fillStyle = rgba(k.color, 0.5); x.fillText(k.label, cx, cy); x.restore();
     }
   }
   x.letterSpacing = '0px';

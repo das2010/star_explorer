@@ -2,7 +2,7 @@
 import type { Vec3 } from '../core/vec3.ts';
 import { v3, add, sub, scale, len, dot, norm } from '../core/vec3.ts';
 import type { Quat } from '../core/quat.ts';
-import { qIdentity, qRotate, qRotateInv, qIntegrateBody } from '../core/quat.ts';
+import { qIdentity, qRotate, qRotateInv } from '../core/quat.ts';
 import { SHIP, MAIN_VE, RCS_VE } from './config.ts';
 import type { ShipModel } from './config.ts';
 import { SIGMA_SB, clamp } from '../core/units.ts';
@@ -326,53 +326,90 @@ export function gravityGradientTorque(q: Quat, I: Vec3, src: readonly TidalSourc
 export interface AttitudeOpts {
   /** Cuerpos cuyo gradiente gravitatorio se aplica (torque externo, como el del RCS). */
   tidal?: readonly TidalSource[];
-  /** Giro libre (sin actuadores, a gran aceleración temporal): subpasos según la escala de tiempo más corta del
-   *  movimiento (la rotación o la libración por marea), de 0,05 a 10 s, en vez de 0,05 s fijos. */
+  /** Giro libre (sin actuadores, a gran aceleración temporal): subpasos de 4.º orden según la escala de tiempo más corta
+   *  del movimiento (la rotación más rápida que permite la energía, o la libración por marea), de 0,05 a 10 s, en vez
+   *  de 0,05 s fijos. */
   free?: boolean;
 }
 
 /**
  * Avanza la actitud dt segundos: ecuaciones de Euler con ruedas, I·ω̇ = τ_RCS + τ_marea + τ_ruedas − ω × (I·ω + h_ruedas).
- * Se integra el momento angular total (casco + ruedas) en el marco inercial, que sólo cambia por los torques externos (el
- * RCS y el gradiente gravitatorio; el de las ruedas es interno: pasa momento del rotor al casco), con un paso partido
- * (medio impulso, giro con la ω del punto medio, medio impulso). Así una nave que tumba libre conserva |L| exactamente y su
- * energía de rotación no deriva; el Euler explícito de antes le inventaba un 12 % de energía y un 6 % de momento angular
- * en 4 h de tumbo. La rueda no pasa de su momento máximo (|h| ≤ hMax): el torque que no puede dar no llega al casco.
+ * Se integra el momento angular total (casco + ruedas) en el marco nave, L_b = I·ω + h, que sólo cambia por los torques
+ * externos (el RCS y el gradiente gravitatorio; el de las ruedas es interno: pasa momento del rotor al casco). Cada
+ * subpaso es medio impulso, giro libre y medio impulso. El giro libre es la partición de Lie–Poisson por ejes (Touma y
+ * Wisdom 1994; McLachlan 1993): H = Σ (L_i − h_i)²/2I_i se parte en sus tres términos, y cada uno es una rotación exacta
+ * alrededor de un eje del cuerpo (gira la nave y, en sentido contrario, L_b), en el orden simétrico x½ y½ z y½ x½.
+ * Así |L| se conserva exactamente y la energía no deriva (el error queda acotado): el punto medio de antes inventaba un
+ * 42 % de energía por día en un tumbo cerca del eje intermedio con los subpasos largos del giro libre, y el Euler
+ * explícito de antes de eso, un 12 % en 4 h. En el giro libre, los subpasos se componen a 4.º orden (Yoshida 1990).
+ * La rueda no pasa de su momento máximo (|h| ≤ hMax): el torque que no puede dar no llega al casco.
  */
 export function stepAttitude(s: ShipState, act: Actuation, dt: number, opts: AttitudeOpts = {}) {
-  const I = inertia(s);
+  const I = inertia(s), Ix = I.x, Iy = I.y, Iz = I.z;
   const hMax = SHIP.wheels.hMax;
   const tidal = opts.tidal && opts.tidal.length ? opts.tidal : undefined;
+  let qw = s.q.w, qx = s.q.x, qy = s.q.y, qz = s.q.z;
+  let hx = s.hw.x, hy = s.hw.y, hz = s.hw.z;
+  let Lx = Ix * s.w.x + hx, Ly = Iy * s.w.y + hy, Lz = Iz * s.w.z + hz;
   let hs = 0.05;
   if (opts.free) {
+    // la rotación más rápida que permite la energía del casco (en un tumbo, ω pasa de un eje a otro: con la ω inicial
+    // los subpasos quedaban largos cuando el giro se volcaba hacia el eje de menor inercia) y la libración por marea
     let tid = 0;
     for (const c of tidal ?? []) { const r = len(c.r0); tid += c.mu / (r * r * r); }
-    const rate = len(s.w) + Math.sqrt(3 * tid);
-    hs = clamp(0.05 / Math.max(rate, 1e-12), 0.05, 10);
+    const ke2 = (Lx - hx) ** 2 / Ix + (Ly - hy) ** 2 / Iy + (Lz - hz) ** 2 / Iz;
+    const rate = Math.sqrt(ke2 / Math.min(Ix, Iy, Iz)) + Math.sqrt(3 * tid);
+    hs = clamp(0.5 / Math.max(rate, 1e-12), 0.05, 10);
   }
   const n = Math.min(20_000, Math.max(1, Math.ceil(dt / hs)));
   const h = dt / n;
-  let q = s.q, hw = s.hw;
-  let L = qRotate(q, add(v3(I.x * s.w.x, I.y * s.w.y, I.z * s.w.z), hw));
-  const omega = (qq: Quat, hh: Vec3): Vec3 => {
-    const Lb = qRotateInv(qq, L);
-    return v3((Lb.x - hh.x) / I.x, (Lb.y - hh.y) / I.y, (Lb.z - hh.z) / I.z);
-  };
+  const tw = act.torqueWheel, tr = act.torqueRcs;
   // medio paso de actuadores: torques externos (RCS, marea) al total; el de las ruedas mueve h_ruedas (con su tope)
-  const kick = (qq: Quat, hk: number, f: number) => {
-    const ext = tidal ? add(act.torqueRcs, gravityGradientTorque(qq, I, tidal, f)) : act.torqueRcs;
-    L = add(L, scale(qRotate(qq, ext), hk));
-    const hn = v3(hw.x - act.torqueWheel.x * hk, hw.y - act.torqueWheel.y * hk, hw.z - act.torqueWheel.z * hk);
-    const m = Math.max(hMax, len(hw)), l = len(hn);
-    hw = l > m ? scale(hn, m / l) : hn;
+  const kick = (hk: number, f: number) => {
+    let ex = tr.x, ey = tr.y, ez = tr.z;
+    if (tidal) { const g = gravityGradientTorque({ w: qw, x: qx, y: qy, z: qz }, I, tidal, f); ex += g.x; ey += g.y; ez += g.z; }
+    Lx += ex * hk; Ly += ey * hk; Lz += ez * hk;
+    if (tw.x === 0 && tw.y === 0 && tw.z === 0) return;
+    const nx = hx - tw.x * hk, ny = hy - tw.y * hk, nz = hz - tw.z * hk;
+    const m = Math.max(hMax, Math.hypot(hx, hy, hz)), l = Math.hypot(nx, ny, nz), k = l > m ? m / l : 1;
+    hx = nx * k; hy = ny * k; hz = nz * k;
   };
+  // rotaciones exactas alrededor de cada eje del cuerpo: q ← q ⊗ R(e_i, θ) y L_b ← R(e_i, −θ)·L_b, θ = (L_i − h_i)/I_i·τ
+  const rx = (tau: number) => {
+    const th = ((Lx - hx) / Ix) * tau, c = Math.cos(th), sn = Math.sin(th), y = Ly, z = Lz;
+    Ly = c * y + sn * z; Lz = c * z - sn * y;
+    const cw = Math.cos(th / 2), sw = Math.sin(th / 2), w = qw, x = qx, yy = qy, zz = qz;
+    qw = w * cw - x * sw; qx = w * sw + x * cw; qy = yy * cw + zz * sw; qz = zz * cw - yy * sw;
+  };
+  const ry = (tau: number) => {
+    const th = ((Ly - hy) / Iy) * tau, c = Math.cos(th), sn = Math.sin(th), x = Lx, z = Lz;
+    Lx = c * x - sn * z; Lz = sn * x + c * z;
+    const cw = Math.cos(th / 2), sw = Math.sin(th / 2), w = qw, xx = qx, yy = qy, zz = qz;
+    qw = w * cw - yy * sw; qx = xx * cw - zz * sw; qy = w * sw + yy * cw; qz = xx * sw + zz * cw;
+  };
+  const rz = (tau: number) => {
+    const th = ((Lz - hz) / Iz) * tau, c = Math.cos(th), sn = Math.sin(th), x = Lx, y = Ly;
+    Lx = c * x + sn * y; Ly = c * y - sn * x;
+    const cw = Math.cos(th / 2), sw = Math.sin(th / 2), w = qw, xx = qx, yy = qy, zz = qz;
+    qw = w * cw - zz * sw; qx = xx * cw + yy * sw; qy = yy * cw - xx * sw; qz = w * sw + zz * cw;
+  };
+  const leap = (tau: number, fa: number, fb: number) => {
+    kick(tau / 2, fa);
+    rx(tau / 2); ry(tau / 2); rz(tau); ry(tau / 2); rx(tau / 2);
+    const l = Math.hypot(qw, qx, qy, qz); qw /= l; qx /= l; qy /= l; qz /= l;
+    kick(tau / 2, fb);
+  };
+  const W1 = 1 / (2 - Math.cbrt(2)), W0 = 1 - 2 * W1;
   for (let k = 0; k < n; k++) {
-    kick(q, h / 2, k / n);
-    const qm = qIntegrateBody(q, omega(q, hw), h / 2);
-    q = qIntegrateBody(q, omega(qm, hw), h);
-    kick(q, h / 2, (k + 1) / n);
+    const f0 = k / n, f1 = (k + 1) / n;
+    if (!opts.free) leap(h, f0, f1);
+    else {
+      const fa = f0 + W1 / n, fb = fa + W0 / n;
+      leap(W1 * h, f0, fa); leap(W0 * h, fa, fb); leap(W1 * h, fb, f1);
+    }
   }
-  s.hw = hw; s.q = q; s.w = omega(q, hw);
+  s.hw = v3(hx, hy, hz); s.q = { w: qw, x: qx, y: qy, z: qz };
+  s.w = v3((Lx - hx) / Ix, (Ly - hy) / Iy, (Lz - hz) / Iz);
 }
 
 /**
@@ -393,19 +430,43 @@ export function desatOnRails(s: ShipState, dt: number): { torqueRcs: Vec3; torqu
 }
 
 /**
- * Actitud sostenida sobre rieles (aceleración temporal > ×100 con un asistente de apuntado: aproximación declarada): la
- * orientación la fija el asistente y las ruedas absorben el torque externo medio del paso (el gradiente gravitatorio,
- * marco nave) para sostenerla; lo que pase del 80 % lo desatura el RCS. Si las ruedas se saturan, se recortan en el tope.
+ * Actitud sostenida sobre rieles (aceleración temporal > ×100 con un asistente de apuntado ya convergido: aproximación
+ * declarada). El asistente fija la orientación qT y la velocidad angular ωT (marco nave; en las actitudes LVLH, el giro
+ * del marco orbital) y las ruedas guardan todo el momento angular que sobra: h = qT⁻¹·L − I·ωT, con L el momento total
+ * (inercial) que ya incluye el torque externo del paso. Así nada se crea ni se borra: el giro residual del casco al
+ * entrar en rieles y el gradiente gravitatorio pasan a las ruedas, y en una actitud LVLH el momento guardado gira en el
+ * marco nave (el término giroscópico ω × h). Antes el casco quedaba quieto sin cargar las ruedas (se borraba su
+ * momento angular gratis) y el gradiente se sumaba a h en el marco nave aunque la nave girara. Lo que pase del 80 % del
+ * máximo lo desatura el RCS a su ritmo, cobrando la hidracina; sin ruedas, el RCS sostiene todo. Si ni así alcanza
+ * (ruedas saturadas, sin RCS o sin hidracina), el sobrante queda en el casco, que empieza a girar: `held` = false.
  */
-export function holdOnRails(s: ShipState, tauExtBody: Vec3, dt: number): { torqueRcs: Vec3; torqueWheel: Vec3; mdotRcs: number } {
-  if (!ok(s, 'wheels')) return { torqueRcs: v3(), torqueWheel: v3(), mdotRcs: 0 };
-  const hMax = SHIP.wheels.hMax;
-  let hw = add(s.hw, scale(tauExtBody, dt));
-  const l = len(hw);
-  if (l > hMax) hw = scale(hw, hMax / l);
-  s.hw = hw;
-  const ds = desatOnRails(s, dt);
-  return { torqueRcs: ds.torqueRcs, torqueWheel: sub(ds.torqueWheel, tauExtBody), mdotRcs: ds.mdotRcs };
+export function holdOnRails(s: ShipState, L: Vec3, qT: Quat, wT: Vec3, dt: number): { torqueRcs: Vec3; torqueWheel: Vec3; mdotRcs: number; held: boolean } {
+  const I = inertia(s), W = SHIP.wheels, R = SHIP.rcs;
+  const wOk = ok(s, 'wheels'), rOk = ok(s, 'rcs') && s.n2h4 > 0;
+  const hw0 = s.hw;
+  let hw = sub(qRotateInv(qT, L), v3(I.x * wT.x, I.y * wT.y, I.z * wT.z));
+  const cap = wOk ? W.hMax : 0, lim = wOk ? 0.8 * W.hMax : 0;
+  let tr = v3(), mdot = 0;
+  const hl = len(hw);
+  if (rOk && dt > 0 && hl > lim) {
+    const u = scale(hw, 1 / hl);
+    // kg de hidracina por N·m·s devuelto (torque/brazo = empuje de un par) y ritmo: el de la desaturación o, sin ruedas,
+    // el del RCS entero
+    const per = (Math.abs(u.x) / R.armRoll + Math.abs(u.y) / R.armPitchYaw + Math.abs(u.z) / R.armPitchYaw) / RCS_VE;
+    const rate = wOk ? desatTorque() : 2 * R.thrust * Math.min(R.armRoll, R.armPitchYaw) * health(s, 'rcs');
+    const d = Math.max(0, Math.min(hl - lim, rate * dt, s.n2h4 / per));
+    hw = scale(hw, (hl - d) / hl);
+    tr = scale(u, -d / dt); mdot = (d * per) / dt;
+  }
+  let w = wT, held = true;
+  const l2 = len(hw);
+  if (l2 > cap * (1 + 1e-12) + 1e-9) {
+    const k = cap / l2, ex = scale(hw, 1 - k);
+    hw = scale(hw, k); w = add(wT, v3(ex.x / I.x, ex.y / I.y, ex.z / I.z));
+    held = len(sub(w, wT)) < 1e-5;   // un sobrante ínfimo (el redondeo, el error de la navegación) no cuenta como perderla
+  }
+  s.q = qT; s.w = w; s.hw = hw;
+  return { torqueRcs: tr, torqueWheel: dt > 0 ? scale(sub(hw, hw0), -1 / dt) : v3(), mdotRcs: mdot, held };
 }
 
 /** Aceleración propia en el marco inercial producida por la actuación (sin gravedad). */

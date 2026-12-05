@@ -56,10 +56,10 @@ const qq = new T.Quaternion().setFromRotationMatrix(new T.Matrix4().makeBasis(f,
 sim.ship.q = { x: qq.x, y: qq.y, z: qq.z, w: qq.w }; sim.ship.w = { x: 0, y: 0, z: 0 }; sim.ap.point = 'hold'; sim.ap.holdQ = null;
 S.external = true; S.extYaw = Math.PI + (P.yaw ?? 0.42); S.extPitch = P.pitch ?? 0.3; S.extDist = P.dist ?? 150;
 sim.flags.inTidal = true;   // ya adentro de la zona de marea: sin la alarma de entrada en el cuadro
-D.frames(30, 50);
+D.frames(6, 50);
 // mapas máximos: esperar a que lleguen (hasta 25 s)
 for (let i = 0; i < 100 && (globalThis.__ultraPending?.() ?? 0) > 0; i++) { await wait(250); D.frames(1, 16); }
-D.frames(30, 50);
+D.frames(4, 50);
 // aserción: la Tierra tiene que ocupar más del 20 % del cuadro (rayos de una grilla contra la esfera)
 {
   const cam = S.camera, m = S.planetVis.get('sol-d').mesh, c = m.getWorldPosition(new T.Vector3()), r = m.getWorldScale(new T.Vector3()).x;

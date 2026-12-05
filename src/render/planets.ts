@@ -226,7 +226,7 @@ vec3 craters(vec3 p, float freq, float density, float rayK, inout vec3 grad){
     if (fract(sin(dot(i + o, vec3(269.5, 183.3, 246.1))) * 43758.5453) > density) continue;
     vec3 r = hash3(i + o);
     float rx2 = r.x * r.x;
-    float rad = 0.07 + 0.43 * rx2 * rx2;                   // ley de potencias: muchísimos chicos, muy pocos grandes
+    float rad = 0.04 + 0.46 * rx2 * r.x;                   // ley de potencias (radios de 0,04 a 0,5 de celda): muchos chicos, pocos grandes
     float age = 0.2 + 0.8 * r.z * r.z;                     // 1 = fresco y nítido · 0,2 = viejo, erosionado y relleno
     vec3 d3 = f - o - r;
     float dl = length(d3);
@@ -538,8 +538,11 @@ void main(){
     vec3 gB = vec3(0.0);
     vec3 c0 = craters(sp + 13.0, 1.7, 0.3 * uCraters, 0.0, gB);   // cuencas enormes y viejas (relajadas: poco hondas)
     g1 += gB * 0.3;
-    vec3 c1 = craters(sp, 4.0, 0.3 * uCraters, 1.0, g1), c2 = craters(sp + 3.0, 11.0, min(0.75, 0.4 * uCraters * creg), 0.6, g1), c3 = craters(sp + 7.0, 30.0, min(0.95, 0.7 * uCraters * creg), 0.0, g1);
+    vec3 c1 = craters(sp, 4.0, 0.3 * uCraters, 1.0, g1), c2 = craters(sp + 3.0, 11.0, min(0.8, 0.5 * uCraters * creg), 0.6, g1), c3 = craters(sp + 7.0, 30.0, min(0.95, 0.7 * uCraters * creg), 0.0, g1);
     c1.x += c0.x * 0.3 * 4.0 / 1.7;   // (se suma en las unidades de c1: luego se divide por 4)
+    // una octava intermedia (las escalas 11 y 30 dejaban un hueco en la distribución de tamaños: todos parecían iguales)
+    vec3 c2b = craters(sp + 17.0, 19.0, min(0.9, 0.62 * uCraters * creg), 0.0, g1);
+    c2.x += c2b.x * 11.0 / 19.0; c2.y += c2b.y * 0.6;
     // llanuras de lava antigua (como los mares lunares) en las regiones bajas de los mundos rocosos sin aire espeso:
     // más oscuras y lisas (rellenaron y borraron buena parte de los cráteres), con borde irregular
     float mare = uKind == 0 && uOcean <= 0.0 && uGlow <= 0.0 ? smoothstep(0.12, 0.3, fbm(sp * 1.15 + 3.7, 5) - big * 0.35) * min(1.0, uCraters) : 0.0;

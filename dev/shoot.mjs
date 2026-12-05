@@ -55,7 +55,7 @@ const proc = spawn(CHROME, [`--remote-debugging-port=${PORT}`, `--user-data-dir=
 const cleanup = () => { unlock(); try { proc.kill(); } catch { /* ya cerrado */ } setTimeout(() => { try { rmSync(profile, { recursive: true, force: true }); } catch { /* bloqueado */ } }, 500); };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const die = (m) => { console.error(m); cleanup(); process.exit(1); };
-setTimeout(() => die('Tiempo agotado (300 s).'), 300_000).unref();
+const TMO = +(process.env.SHOOT_TIMEOUT ?? 300); setTimeout(() => die(`Tiempo agotado (${TMO} s).`), TMO * 1000).unref();
 const T0 = Date.now(); const tick = (m) => { if (process.env.SHOOT_VERBOSE) console.error(`${((Date.now() - T0) / 1000).toFixed(1)} s · ${m}`); };
 
 let target;

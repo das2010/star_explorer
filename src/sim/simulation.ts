@@ -4,7 +4,7 @@ import type { Vec3 } from '../core/vec3.ts';
 import { qSlerp } from '../core/quat.ts';
 import type { Quat } from '../core/quat.ts';
 import { v3, add, sub, scale, len, norm, dot, cross } from '../core/vec3.ts';
-import { qRotate, qLookAt } from '../core/quat.ts';
+import { qRotate, qLookAt, qErrorBody } from '../core/quat.ts';
 import { Rng } from '../core/rng.ts';
 import { C, G, DEG, HOUR, LY } from '../core/units.ts';
 import { Universe } from '../universe/universe.ts';
@@ -25,7 +25,7 @@ import { newWarpState, formationBlockers, beginFormation, stepFormation, resolve
 import { WARP, SHIP, selectShip } from '../ship/config.ts';
 import type { ShipModel } from '../ship/config.ts';
 import type { AutopilotState, NavContext } from '../ship/autopilot.ts';
-import { newAutopilot, autopilotControls, consumeBurn, burnDuration } from '../ship/autopilot.ts';
+import { newAutopilot, autopilotControls, consumeBurn, burnDuration, pointTarget } from '../ship/autopilot.ts';
 import type { KnowledgeBase } from '../nav/knowledge.ts';
 import { buildPriors, addSolEphemerides } from './priors.ts';
 import { STATIONS, stationDef } from '../universe/stations.ts';
@@ -368,6 +368,54 @@ export class Simulation {
 
   /** Tope de la aceleración temporal y su motivo, para decírselo al piloto cuando pide más. */
   warpLimit(): { idx: number; why: string } {
+    // por encima de ×100 la actitud va sobre rieles: el asistente tiene que haber convergido de verdad (si no, el giro que
+    // le falta se integra entero a ×100, con las ruedas y el RCS)
+    const b = this.warpLimitBase(), X100 = WARP_LEVELS.indexOf(100);
+    if (b.idx > X100) { const un = this.attitudeUnsettled(); if (un) return { idx: X100, why: un }; }
+    return b;
+  }
+
+  /**
+   * ¿La actitud ya está donde la quiere el asistente? null si sí (o sin asistente: el giro libre se integra a cualquier
+   * aceleración temporal); si no, el motivo. Umbrales: 2° de error y 0,06 °/s respecto del giro del blanco (lo que queda
+   * pasa a las ruedas al entrar en rieles: ≤ 5000 N·m·s en la Golondrina, un quinto de su máximo).
+   */
+  attitudeUnsettled(): string | null {
+    const s = this.ship;
+    if (s.docked || this.ap.point === 'off') return null;
+    const tg = this.railsTarget(this.t);
+    if (!tg) return 'el asistente de actitud todavía está anulando la rotación';
+    const dw = len(sub(s.w, tg.w)), err = len(qErrorBody(s.q, tg.q));
+    if (dw > 1e-3 || err > 2 * DEG) return `el asistente de actitud todavía no convergió (${(err / DEG).toFixed(1)}° de error, ${(dw / DEG).toFixed(2)} °/s de giro)`;
+    return null;
+  }
+
+  /**
+   * Actitud que sostiene el asistente a la hora t, sobre rieles: orientación y velocidad angular (marco nave), con la
+   * navegación estimada a esa hora (no la del principio del cuadro: a ×1000 un cuadro de 10 FPS son 100 s, y la actitud
+   * LVLH atrasada creaba un torque de gradiente que no existe y que dependía de los FPS). El giro del blanco sale de la
+   * misma orientación 1 s después, con la navegación extrapolada (Kepler local). Anular la rotación: la orientación de
+   * ahora, quieta. null si el asistente no fija una todavía («mantener» mientras anula la rotación).
+   */
+  private railsTarget(t: number): { q: Quat; w: Vec3 } | null {
+    const s = this.ship;
+    if (this.ap.point === 'killrot') return { q: s.q, w: v3() };
+    const tS = this.t;
+    this.t = t;
+    try {
+      const nav = this.computeNav();
+      if (this.ap.burn?.active && len(this.ap.burn.dvRemaining) > 1e-6) nav.nodeDir = norm(this.ap.burn.dvRemaining);
+      const q = pointTarget(this.ap, nav);
+      if (!q) return this.ap.point === 'hold' ? null : { q: s.q, w: v3() };
+      const ref = this.reference(), r = nav.rRelRef, v = nav.vRelRef, e = 1, lr = len(r);
+      const a = ref && ref.mu > 0 && lr > 0 ? scale(r, -ref.mu / lr ** 3) : v3();
+      const nav2: NavContext = { ...nav, rRelRef: add(r, scale(v, e)), vRelRef: add(v, scale(a, e)), target: nav.target ? { ...nav.target, rRel: add(nav.target.rRel, scale(nav.target.vRel, e)) } : null };
+      const q2 = pointTarget(this.ap, nav2) ?? q;
+      return { q, w: scale(qErrorBody(q, q2), 1 / e) };
+    } finally { this.t = tS; }
+  }
+
+  private warpLimitBase(): { idx: number; why: string } {
     // topes: ×10 para pilotar a mano con el RCS, acoplar y formar el campo de pliegue; ×1000 para el viaje normal
     // (encendidos del motor principal, órbitas bajas y cercanías de una estación); sin tope en el crucero lejos de todo
     const X10 = WARP_LEVELS.indexOf(10), X1000 = WARP_LEVELS.indexOf(1000);
@@ -406,6 +454,8 @@ export class Simulation {
     // sobre rieles la actitud la sostiene un asistente (y la rotación se anula); sin asistente, la nave que gira perdería
     // su momento angular en el salto sin que nada lo quite: ≈ 0,006 °/s es una vuelta cada 17 h
     if (!s.docked && this.ap.point === 'off' && len(s.w) > 1e-4) return 'la nave gira sin asistente de actitud (activá mantener o anular rotación)';
+    const un = this.attitudeUnsettled();
+    if (un) return un;
     if (this.ap.burn?.active && this.ap.burn.tStart < tEnd + 600) return 'hay un encendido programado antes';
     if (this.dockCapture) return 'el acople todavía no terminó';
     if (s.tankRelease) return 'se están soltando tanques vacíos';
@@ -520,6 +570,9 @@ export class Simulation {
         this.kb.ship.err = add(this.kb.ship.err, scale(this.kb.ship.errV, dtR));
         this.kb.ship.sigR += this.kb.ship.sigV * dtR;
         this.t = tR;
+        // el asistente sigue apuntando donde pide (prógrado, radial…) a la hora nueva, con el giro de su blanco
+        const tg = this.ap.point !== 'off' ? this.railsTarget(this.t) : null;
+        if (tg) { s.q = tg.q; s.w = tg.w; }
       }
       const rest = this.t - tS - ds;
       // del LH₂ se extrapola la ebullición: un encendido que caiga en la muestra (una maniobra del aerofrenado) no se repite
@@ -557,6 +610,8 @@ export class Simulation {
     } else this.lastWarpLimit = '';
   }
   private lastWarpLimit = '';
+  /** Sobre rieles, la actitud ya no se pudo sostener (para avisarlo una vez). */
+  private railsLost = false;
 
   advance(realDt: number) {
     realDt = Math.min(realDt, 0.1);
@@ -682,22 +737,28 @@ export class Simulation {
       const tidal = s.systemId !== 'transito' ? this.tidalSources(this.u.sys(s.systemId), rStart, s.r, t0, t0 + h) : undefined;
       if (!rails) stepAttitude(s, act, h, { tidal });
       else {
-        const want = this.ap.point;
+        // aproximación declarada: a gran aceleración temporal, un asistente de apuntado convergido (warpLimit lo exige)
+        // sostiene su actitud a la hora del final del paso, y el momento angular que sobra va a las ruedas (holdOnRails)
+        const tg = this.ap.point === 'off' ? null : this.railsTarget(t0 + h);
         let ex: { torqueRcs: Vec3; torqueWheel: Vec3; mdotRcs: number };
-        if (want === 'off') {
-          // sin asistente, la nave sigue girando libre (con la marea): antes la actitud quedaba congelada por encima de
-          // ×100 y retomaba el giro al bajar la aceleración temporal
+        if (!tg) {
+          // sin asistente (o sin una orientación fijada todavía), la nave sigue girando libre (con la marea): antes la
+          // actitud quedaba congelada por encima de ×100 y retomaba el giro al bajar la aceleración temporal
           ex = desatOnRails(s, h);
           stepAttitude(s, { ...act, torqueRcs: v3(), torqueWheel: v3() }, h, { tidal, free: true });
         } else {
-          // aproximación declarada: a gran aceleración temporal, los asistentes de actitud se consideran convergidos; las
-          // ruedas absorben el gradiente gravitatorio para sostener la orientación
-          if (want !== 'hold' && want !== 'killrot') {
-            const d = this.pointDirection(nav);
-            if (d) s.q = qLookAt(d, v3(0, 0, 1));
+          const I = inertia(s);
+          let L = qRotate(s.q, add(v3(I.x * s.w.x, I.y * s.w.y, I.z * s.w.z), s.hw));
+          // gradiente gravitatorio del paso (inercial), trapecio entre la actitud de partida y la del final, cada una con
+          // su posición: en una actitud LVLH de equilibrio, nulo en los dos extremos
+          if (tidal) {
+            const a = qRotate(s.q, gravityGradientTorque(s.q, I, tidal, 0)), b = qRotate(tg.q, gravityGradientTorque(tg.q, I, tidal, 1));
+            L = add(L, scale(add(a, b), h / 2));
           }
-          s.w = v3();
-          ex = holdOnRails(s, gravityGradientTorque(s.q, inertia(s), tidal, 0.5), h);
+          const held = holdOnRails(s, L, tg.q, tg.w, h);
+          ex = held;
+          if (!held.held && !this.railsLost) this.say('alarma', 'Ruedas saturadas y el RCS no alcanza a desaturarlas: la nave ya no sostiene la actitud y empieza a girar.');
+          this.railsLost = !held.held;
         }
         act = { ...act, torqueRcs: add(act.torqueRcs, ex.torqueRcs), torqueWheel: add(act.torqueWheel, ex.torqueWheel), mdotRcs: act.mdotRcs + ex.mdotRcs };
         this.lastAct = act;

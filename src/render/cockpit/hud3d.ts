@@ -154,13 +154,14 @@ class FlightDeck {
     {
       x.save(); x.translate(cx, cy); x.scale(1, 0.62);
       const tg = x.createRadialGradient(0, 0, 0, 0, 0, W * 0.36);
-      tg.addColorStop(0, 'rgba(0,6,10,0.2)'); tg.addColorStop(0.7, 'rgba(0,6,10,0.12)'); tg.addColorStop(1, 'rgba(0,6,10,0)');
+      tg.addColorStop(0, 'rgba(0,6,10,0.26)'); tg.addColorStop(0.7, 'rgba(0,6,10,0.16)'); tg.addColorStop(1, 'rgba(0,6,10,0)');
       x.fillStyle = tg; x.fillRect(-W / 2, -H, W, 2 * H); x.restore();
     }
     // trazado en tres pasadas: contorno oscuro, resplandor y línea nítida
     const ink = (path: Path2D, col: string, w: number, alpha = 1) => {
       x.save(); x.globalAlpha = alpha;
-      x.strokeStyle = 'rgba(0,0,0,0.55)'; x.lineWidth = w + 7; x.stroke(path);
+      x.shadowColor = 'rgba(0,0,0,0.85)'; x.shadowBlur = 10; x.strokeStyle = 'rgba(0,0,0,0.6)'; x.lineWidth = w + 10; x.stroke(path);
+      x.shadowBlur = 0; x.strokeStyle = 'rgba(0,0,0,0.5)'; x.lineWidth = w + 5; x.stroke(path);
       x.shadowColor = col; x.shadowBlur = 14; x.strokeStyle = col; x.lineWidth = w; x.stroke(path);
       x.shadowBlur = 0; x.stroke(path);
       x.restore();
@@ -168,7 +169,8 @@ class FlightDeck {
     const text = (t: string, px: number, py: number, size: number, col: string, align: CanvasTextAlign = 'center', weight = 600, alpha = 1) => {
       x.save(); x.globalAlpha = alpha;
       x.font = `${weight} ${Math.round(size)}px ${FONT}`; x.textAlign = align; x.textBaseline = 'middle'; x.letterSpacing = `${Math.round(size * 0.06)}px`;
-      x.lineWidth = Math.max(4, size * 0.24); x.strokeStyle = 'rgba(0,0,0,0.62)'; x.strokeText(t, px, py);
+      x.shadowColor = 'rgba(0,0,0,0.9)'; x.shadowBlur = 12; x.lineWidth = Math.max(6, size * 0.3); x.strokeStyle = 'rgba(0,0,0,0.6)'; x.strokeText(t, px, py);
+      x.shadowBlur = 0; x.lineWidth = Math.max(3, size * 0.14); x.strokeStyle = 'rgba(0,0,0,0.75)'; x.strokeText(t, px, py);
       x.shadowColor = col; x.shadowBlur = 10; x.fillStyle = col; x.fillText(t, px, py);
       x.shadowBlur = 0; x.fillText(t, px, py);
       x.restore();
@@ -209,7 +211,7 @@ class FlightDeck {
       }
       ink(solid, C_NAV, 5.5, 0.95);
       x.setLineDash([20, 14]); ink(dashed, C_NAV, 5.5, 0.9); x.setLineDash([]);
-      for (const [t, y] of labels) { text(t, -212, y, 38, C_NAV, 'right', 700); text(t, 212, y, 38, C_NAV, 'left', 700); }
+      for (const [t, y] of labels) { text(t, -212, y, 41, C_NAV, 'right', 700); text(t, 212, y, 41, C_NAV, 'left', 700); }
       x.restore();
 
       // ── cinta de rumbo (arriba) ──
@@ -234,8 +236,8 @@ class FlightDeck {
       text(String(Math.round(((a.hdg % 360) + 360) % 360)).padStart(3, '0'), cx, ty - 5, 44, C_WHITE, 'center', 700);
       const idx = new Path2D(); idx.moveTo(cx - 12, ty + 38); idx.lineTo(cx, ty + 26); idx.lineTo(cx + 12, ty + 38);
       ink(idx, C_NAV, 4.4);
-      text(`REF ${a.ref.toUpperCase()}`, cx + tw / 2, ty + 58, 28, C_NAV, 'right', 700, 0.9);
-      text(`CAB ${a.pitch >= 0 ? '+' : '−'}${Math.abs(a.pitch).toFixed(0).padStart(2, '0')}°`, cx - tw / 2, ty + 58, 28, C_NAV, 'left', 700, 0.9);
+      text(`REF ${a.ref.toUpperCase()}`, cx + tw / 2, ty + 60, 31, C_NAV, 'right', 700, 1);
+      text(`CAB ${a.pitch >= 0 ? '+' : '−'}${Math.abs(a.pitch).toFixed(0).padStart(2, '0')}°`, cx - tw / 2, ty + 60, 31, C_NAV, 'left', 700, 1);
     }
 
     // ── arcos laterales: empuje (izquierda) y velocidad (derecha) ──
@@ -271,13 +273,131 @@ class FlightDeck {
     drawArc(angL, d.thrApp, C_WHITE, d.thrReq);
     drawArc(angR, d.speedF, C_NAV, null);
     const yLo = cy + Math.sin(A0) * R + 44;
-    text('EMPUJE', cx - R * Math.cos(A0) - 4, yLo, 26, C_NAV, 'center', 700, 0.85);
+    text('EMPUJE', cx - R * Math.cos(A0) - 4, yLo, 28, C_NAV, 'center', 700, 1);
     text(`${Math.round(d.thrApp * 100)} %${d.rcs ? ' · RCS' : ''}`, cx - R * Math.cos(A0) - 4, yLo + 36, 36, d.thrApp > 0 ? C_WHITE : C_NAV, 'center', 700);
-    text('VELOCIDAD', cx + R * Math.cos(A0) + 4, yLo, 26, C_NAV, 'center', 700, 0.85);
+    text('VELOCIDAD', cx + R * Math.cos(A0) + 4, yLo, 28, C_NAV, 'center', 700, 1);
     text(d.speed, cx + R * Math.cos(A0) + 4, yLo + 36, 36, C_WHITE, 'center', 700);
-    text(d.speedSub, cx + R * Math.cos(A0) + 4, yLo + 70, 24, C_NAV, 'center', 700, 0.85);
+    text(d.speedSub, cx + R * Math.cos(A0) + 4, yLo + 70, 26, C_NAV, 'center', 700, 1);
     if (d.close) text(d.close, cx, H - 30, 32, C_AMB, 'center', 700);
     this.tex.needsUpdate = true;
+  }
+}
+
+/** Textura radial para el cuerpo del holograma: velo oscuro de contraste o resplandor del borde. */
+function radialTex(stops: [number, string][]): THREE.CanvasTexture {
+  const S = 256, c = document.createElement('canvas'); c.width = c.height = S;
+  const x = c.getContext('2d')!;
+  const g = x.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
+  for (const [o, col] of stops) g.addColorStop(o, col);
+  x.fillStyle = g; x.fillRect(0, 0, S, S);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/**
+ * Escáner holográfico 3D (colimado, fijo a la nave, debajo del bloque central): un disco en perspectiva en el plano
+ * horizontal de la nave con los contactos del MODELO como puntos sobre tallos (arriba o abajo del plano), a escala
+ * logarítmica (10³, 10⁶ y 10⁹ km en los anillos). Geometría real en el mundo, no un dibujo plano: se ve con volumen y se
+ * mueve con la nave. Barato: un puñado de líneas y puntos con mezcla aditiva.
+ */
+class HoloScanner {
+  group = new THREE.Group();
+  static MAXC = 48;
+  private stalkPos = new Float32Array(HoloScanner.MAXC * 6); private stalkCol = new Float32Array(HoloScanner.MAXC * 6);
+  private dotPos = new Float32Array(HoloScanner.MAXC * 3); private dotCol = new Float32Array(HoloScanner.MAXC * 3);
+  private footPos = new Float32Array(HoloScanner.MAXC * 3);
+  private stalks: THREE.LineSegments; private dots: THREE.Points; private feet: THREE.Points;
+  private tmpM = new THREE.Matrix4(); private tmpC = new THREE.Color();
+
+  constructor() {
+    const add = (o: THREE.Object3D, order: number) => { o.layers.set(HUD_LAYER); o.renderOrder = order; o.frustumCulled = false; this.group.add(o); };
+    const lineMat = (op: number) => new THREE.LineBasicMaterial({ color: C_NAV, transparent: true, opacity: op, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+    // velo oscuro (contraste sobre un planeta iluminado) y cuerpo del holograma: resplandor que crece hacia el borde
+    const veil = new THREE.Mesh(new THREE.CircleGeometry(1.12, 72), new THREE.MeshBasicMaterial({ map: radialTex([[0, 'rgba(0,8,14,0.34)'], [0.8, 'rgba(0,8,14,0.26)'], [1, 'rgba(0,8,14,0)']]), transparent: true, depthWrite: false, toneMapped: false }));
+    add(veil, 17);
+    const body = new THREE.Mesh(new THREE.CircleGeometry(1, 72), new THREE.MeshBasicMaterial({ map: radialTex([[0, 'rgba(138,240,255,0.05)'], [0.7, 'rgba(138,240,255,0.07)'], [0.95, 'rgba(138,240,255,0.2)'], [1, 'rgba(138,240,255,0)']]), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
+    add(body, 18);
+    // anillos, marcas del borde, radios y cuña del campo visual del parabrisas
+    const bright: number[] = [], dim: number[] = [];
+    const ring = (r: number, out: number[], n = 120) => { for (let i = 0; i < n; i++) { const a0 = i / n * Math.PI * 2, a1 = (i + 1) / n * Math.PI * 2; out.push(Math.cos(a0) * r, Math.sin(a0) * r, 0, Math.cos(a1) * r, Math.sin(a1) * r, 0); } };
+    ring(1, bright); ring(0.667, dim); ring(0.333, dim); ring(0.04, bright, 24);
+    for (let a = 0; a < 360; a += 10) {
+      const c = Math.cos(a * Math.PI / 180), sn = Math.sin(a * Math.PI / 180), k = a % 30 === 0 ? 0.9 : 0.95;
+      (a % 30 === 0 ? bright : dim).push(c * k, sn * k, 0, c, sn, 0);
+    }
+    for (let a = 0; a < 360; a += 45) { const c = Math.cos(a * Math.PI / 180), sn = Math.sin(a * Math.PI / 180); dim.push(c * 0.06, sn * 0.06, 0, c * 0.88, sn * 0.88, 0); }
+    // proa hacia +Y local (adelante): cuña de ±35° y flecha en el borde
+    for (const a of [55, 125]) { const c = Math.cos(a * Math.PI / 180), sn = Math.sin(a * Math.PI / 180); bright.push(c * 0.06, sn * 0.06, 0, c, sn, 0); }
+    bright.push(0, 1.02, 0, -0.05, 1.1, 0, 0, 1.02, 0, 0.05, 1.1, 0);
+    // la propia nave en el centro (flecha)
+    bright.push(0, 0.07, 0, 0.045, -0.05, 0, 0.045, -0.05, 0, 0, -0.02, 0, 0, -0.02, 0, -0.045, -0.05, 0, -0.045, -0.05, 0, 0, 0.07, 0);
+    const mk = (arr: number[], op: number) => { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3)); return new THREE.LineSegments(g, lineMat(op)); };
+    add(mk(dim, 0.32), 19); add(mk(bright, 0.85), 19);
+    // tallos y contactos (dinámicos)
+    const sg = new THREE.BufferGeometry();
+    sg.setAttribute('position', new THREE.BufferAttribute(this.stalkPos, 3)); sg.setAttribute('color', new THREE.BufferAttribute(this.stalkCol, 3));
+    this.stalks = new THREE.LineSegments(sg, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
+    add(this.stalks, 19);
+    const dotTex = radialTex([[0, 'rgba(255,255,255,1)'], [0.35, 'rgba(255,255,255,0.95)'], [0.55, 'rgba(255,255,255,0.35)'], [1, 'rgba(255,255,255,0)']]);
+    const dg = new THREE.BufferGeometry();
+    dg.setAttribute('position', new THREE.BufferAttribute(this.dotPos, 3)); dg.setAttribute('color', new THREE.BufferAttribute(this.dotCol, 3));
+    this.dots = new THREE.Points(dg, new THREE.PointsMaterial({ size: 11, sizeAttenuation: false, vertexColors: true, map: dotTex, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
+    add(this.dots, 20);
+    const fg = new THREE.BufferGeometry();
+    fg.setAttribute('position', new THREE.BufferAttribute(this.footPos, 3)); fg.setAttribute('color', new THREE.BufferAttribute(this.dotCol, 3));
+    this.feet = new THREE.Points(fg, new THREE.PointsMaterial({ size: 5, sizeAttenuation: false, vertexColors: true, map: dotTex, transparent: true, opacity: 0.6, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
+    add(this.feet, 20);
+  }
+
+  /** Radio normalizado (0..1) a escala logarítmica: 10³ km → 1/3, 10⁶ km → 2/3, 10⁹ km → 1. */
+  static rad(d: number) { return Math.min(1, Math.log10(1 + d / 1e3) / 9); }
+
+  update(sim: Simulation, eye: THREE.Vector3, est: { r: Vec3 }) {
+    const s = sim.ship, q = s.q;
+    const fwd = qRotate(q, v3(1, 0, 0)), up = qRotate(q, v3(0, 0, 1)), right = qRotate(q, v3(0, -1, 0));
+    // el disco se inclina hacia el piloto (más legible que visto de canto) y vive debajo del bloque central
+    const tilt = 0.24, c = Math.cos(tilt), sn = Math.sin(tilt);
+    const ly = new THREE.Vector3(fwd.x * c + up.x * sn, fwd.y * c + up.y * sn, fwd.z * c + up.z * sn);
+    const lz = new THREE.Vector3(up.x * c - fwd.x * sn, up.y * c - fwd.y * sn, up.z * c - fwd.z * sn);
+    const lx = new THREE.Vector3(right.x, right.y, right.z);
+    const dir = new THREE.Vector3(fwd.x - up.x * 0.272, fwd.y - up.y * 0.272, fwd.z - up.z * 0.272).normalize();
+    const R = DIST * 0.142;
+    this.group.position.copy(eye).addScaledVector(dir, DIST);
+    this.tmpM.makeBasis(lx, ly, lz);
+    this.group.quaternion.setFromRotationMatrix(this.tmpM);
+    this.group.scale.set(R, R, R);
+    // contactos del modelo (el objetivo primero)
+    const list: { b: Vec3; d: number; col: string }[] = [];
+    for (const tr of sim.kb.tracks.values()) {
+      if (tr.systemId !== s.systemId) continue;
+      const p = sim.kb.predict(tr.id, sim.t);
+      if (!p) continue;
+      const rel = sub(p.r, est.r), d = len(rel);
+      if (d < 1) continue;
+      const it = { b: qRotateInv(q, scale(rel, 1 / d)), d, col: tr.id === sim.targetId ? C_AMB : tr.status === 'observado' ? C_WHITE : C_VIO };
+      if (tr.id === sim.targetId) list.unshift(it); else list.push(it);
+    }
+    let n = 0;
+    for (const it of list) {
+      if (n >= HoloScanner.MAXC) break;
+      const r = HoloScanner.rad(it.d);
+      // marco local: x derecha (= −y de la nave), y adelante (x de la nave), z arriba
+      const px = -it.b.y * r, py = it.b.x * r, pz = it.b.z * r;
+      this.tmpC.set(it.col);
+      const k = n * 3, k2 = n * 6;
+      this.dotPos[k] = px; this.dotPos[k + 1] = py; this.dotPos[k + 2] = pz;
+      this.footPos[k] = px; this.footPos[k + 1] = py; this.footPos[k + 2] = 0;
+      this.dotCol[k] = this.tmpC.r; this.dotCol[k + 1] = this.tmpC.g; this.dotCol[k + 2] = this.tmpC.b;
+      this.stalkPos.set([px, py, 0, px, py, pz], k2);
+      this.stalkCol.set([this.tmpC.r * 0.45, this.tmpC.g * 0.45, this.tmpC.b * 0.45, this.tmpC.r, this.tmpC.g, this.tmpC.b], k2);
+      n++;
+    }
+    for (const o of [this.stalks, this.dots, this.feet]) {
+      const g = o.geometry; g.setDrawRange(0, o === this.stalks ? n * 2 : n);
+      (g.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      (g.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+    }
+    return { center: this.group.position, lx, ly, R };
   }
 }
 
@@ -291,6 +411,7 @@ export class HudLayer {
   private pool: THREE.Sprite[] = []; private used = 0;
   private texts: TextSprite[] = []; private usedT = 0;
   private deck = new FlightDeck();
+  private scanner = new HoloScanner();
 
   constructor() {
     this.group.name = 'hud';
@@ -300,6 +421,7 @@ export class HudLayer {
     this.horizon.frustumCulled = false; this.horizon.layers.set(HUD_LAYER); this.horizon.renderOrder = 19;
     this.group.add(this.horizon);
     this.group.add(this.deck.sprite);
+    this.group.add(this.scanner.group);
   }
 
   /** Coloca un objeto en una dirección desplazada en el plano de la pantalla (unidades de tangente). */
@@ -342,6 +464,7 @@ export class HudLayer {
     if (camQ) { this.camRight.set(1, 0, 0).applyQuaternion(camQ); this.camUp.set(0, 1, 0).applyQuaternion(camQ); }
     this.horizon.visible = false;
     this.deck.sprite.visible = false;
+    this.scanner.group.visible = false;
     const s = sim.ship;
     if (visible && s.systemId !== 'transito') this.build(sim, eye, technical, fovDeg);
     else if (visible) {
@@ -435,6 +558,16 @@ export class HudLayer {
         close: near ? `CIERRE ${cl >= 0 ? '▼' : '▲'} ${fmtSpeed(Math.abs(cl))}` : null,
       });
       this.place(this.deck.sprite, eye, fwd); this.deck.sprite.visible = true;
+    }
+    // escáner holográfico 3D debajo del bloque central, con los rótulos de escala de sus anillos
+    {
+      const sc = this.scanner.update(sim, eye, est); this.scanner.group.visible = true;
+      const RING_LBL: [number, string][] = [[0.333, '10³ km'], [0.667, '10⁶ km'], [1, '10⁹ km']];
+      for (const [r, lbl] of RING_LBL) {
+        const t = this.text();
+        t.set([{ t: lbl, c: 'rgba(138,240,255,0.85)', size: 0.8 }]); t.height(0.022); t.sprite.center.set(0, 0.5);
+        t.sprite.position.copy(sc.center).addScaledVector(sc.lx, sc.R * (r * 0.94 + 0.03)).addScaledVector(sc.ly, -sc.R * r * 0.34);
+      }
     }
     // marcador del objetivo
     // (acoplada al propio objetivo, el marcador no dice nada: está a 0 m, detrás de la cabina)

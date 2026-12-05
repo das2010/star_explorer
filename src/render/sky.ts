@@ -554,11 +554,12 @@ void main(){
   float s = max(0.7, uScale);
   // energía de la estrella (en "píxeles de brillo 1"): pendiente comprimida respecto de la física (×10^-0,4·0,5 por
   // magnitud en vez de ×10^-0,4) para las débiles (la pantalla no tiene el rango del ojo, y así siguen viéndose), que se
-  // vuelve algo más que la física entre las brillantes (m < 6): las pocas de primera magnitud dominan el campo y hay
-  // una escala continua de brillos, del grano fino a los puntos de atención. La adaptación del ojo (uBright) las apaga
-  // menos que al
-  // fondo difuso (y casi nada a las brillantes: el ojo las sigue viendo junto a una nave iluminada).
-  float lg = -0.2 * (mag - 8.0) - 0.22 * max(0.0, 6.0 - mag);
+  // vuelve la física entre las brillantes (m < 6,5: el segundo término SUMA, la pendiente pasa a 0,4 por magnitud):
+  // las pocas de primera magnitud dominan el campo y hay una escala continua de brillos, del grano fino a los puntos
+  // de atención. (Antes ese término restaba: arriba de m ≈ 3,5 todas las estrellas tenían el mismo brillo y faltaba la
+  // jerarquía de magnitudes.) La adaptación del ojo (uBright) las apaga menos que al fondo difuso (y casi nada a las
+  // brillantes: el ojo las sigue viendo junto a una nave iluminada).
+  float lg = -0.2 * (mag - 8.0) + 0.2 * max(0.0, 6.5 - mag);
   float ub = pow(uBright, mix(0.45, 0.25, smoothstep(5.0, 1.0, mag)));
   vE = 0.45 * pow(10.0, lg) * ub * s * s;
   vC = color;
@@ -568,7 +569,7 @@ void main(){
   vRho = 1.9 * s;             // escala del ala exponencial
   // puntas de difracción (la misma estrella de 6 puntas que el posproceso le pone al sol), sólo en las más brillantes
   // (unas pocas por cuadro: un destello leve, no una lluvia de cruces)
-  vSpk = smoothstep(90.0, 320.0, vE);
+  vSpk = smoothstep(150.0, 600.0, vE);
   // radio hasta donde la PSF aporta más de 1/400
   float pc = vE * 0.8 / (6.2832 * vSig * vSig);
   float rc = vSig * sqrt(2.0 * log(max(1.0, pc * 400.0)));
@@ -605,7 +606,7 @@ void main(){
       float w = 0.42 * vSig + al * 0.01;
       spk += exp(-0.5 * pe * pe / (w * w)) * pow(1.0 + al / (3.0 * vSig), -1.5);
     }
-    spk *= vE * 0.004 * vSpk;
+    spk *= vE * 0.003 * vSpk;
     I += spk;
   }
   // sin corte duro en el borde del cuadro del punto

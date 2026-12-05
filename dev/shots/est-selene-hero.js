@@ -40,7 +40,7 @@ window.__hero = (o) => {
   Object.assign(S.extS, { yaw: S.extYaw, pitch: S.extPitch, dist: S.extDist }); S.extS.target.copy(tl);
   return { dt: window.__heroDt, score: +best.score.toFixed(3), pn: best.pn, sv: best.sv, roll: best.roll, off: best.off, sunIn: best.sunIn, sunP: +sun.angleTo(toP).toFixed(2) };
 };
-window.__heroOpts = { id: 'selene', planet: 'luna', center: [0, 0, -14], dist: 150, C: [-0.08, -0.18], P: [0.74, 0.66], mirror: true, offMin: 0.3, offMax: 1.1, sunV: 1.75, wSun: 0.5, sunOk: false, sunP: 2.25, dtStep: 90, nSteps: 420 };
+window.__heroOpts = { id: 'selene', planet: 'luna', center: [0, 0, -14], dist: 150, C: [-0.08, -0.18], P: [0.74, 0.66], mirror: true, offMin: 0.3, offMax: 1.1, sunV: 1.75, wSun: 0.5, sunOk: false, sunP: 1.8, dtStep: 90, nSteps: 420 };
 // la hora de la toma: el reloj se corre (a lo sumo una órbita) hasta que, visto desde la estación, el sol y el planeta
 // queden a sunP: con el sol de costado y algo detrás de la cámara, el planeta del fondo se ve en fase gibosa
 window.__heroTime = (o) => {

@@ -536,7 +536,7 @@ export function foilPBR(seed: number, gold: boolean, quilt = 256) {
     const k = bk * tn * (1 - 0.14 * cr);
     let cR = base[0] * k, cG = base[1] * k * (gold ? 1 - 0.15 * cr : 1), cB = base[2] * k * (gold ? 1 - 0.35 * cr : 1);
     // lámina casi especular: refleja el sol y el cielo nítidos (los pliegues, más ásperos, cortan los reflejos)
-    let rough = 0.16 + 0.24 * cr + 0.08 * (1 - tn), metal = 1;
+    let rough = 0.16 + 0.24 * cr + 0.08 * (1 - tn), metal = 0.8 - 0.1 * cr;
     if (tape) { const st = ds > 3 && ds < 5 && ((x + y) % 9) < 4; if (st) { cR = cG = cB = 0.05; rough = 0.8; metal = 0; } else { cR = gold ? 0.72 : 0.7; cG = gold ? 0.5 : 0.71; cB = gold ? 0.22 : 0.72; rough = 0.42; metal = 0.85; } }
     ci.data[o * 4] = toSRGB(cR); ci.data[o * 4 + 1] = toSRGB(cG); ci.data[o * 4 + 2] = toSRGB(cB); ci.data[o * 4 + 3] = 255;
     oi.data[o * 4] = 255; oi.data[o * 4 + 1] = Math.min(1, rough) * 255; oi.data[o * 4 + 2] = metal * 255; oi.data[o * 4 + 3] = 255;
@@ -835,7 +835,9 @@ export function mliWrinklePBR(seed: number) {
     const i = y * W + x, d = seamD(x, y), tape = d < TAPE, c = Math.min(1, cr[i]);
     const tn = fbm(tint, x / W * 8, y / H * 8, 2), fn = fine(x / W * 64, y / H * 64);
     const k = 0.8 + 0.1 * tn - 0.12 * c;
-    let rough = 0.2 + 0.18 * fn + 0.24 * c, metal = 1, cR = k, cG = k * 1.005, cB = k * 1.02;
+    // metalicidad 0,72: a la escala de la imagen, la lámina estrujada dispersa parte del sol como un difusor (en las
+    // fotos de órbita las sombras se leen nítidas sobre el MLI); el resto queda como reflejo especular del entorno
+    let rough = 0.2 + 0.18 * fn + 0.24 * c, metal = 0.72 - 0.12 * c, cR = k, cG = k * 1.005, cB = k * 1.02;
     if (tape) { const st = Math.abs(d - TAPE * 0.5) < 1.2 && ((x + y) % 10) < 5; cR = cG = cB = st ? 0.06 : 0.7; rough = st ? 0.85 : 0.24; metal = st ? 0 : 1; }
     ci.data[i * 4] = toSRGB(cR); ci.data[i * 4 + 1] = toSRGB(cG); ci.data[i * 4 + 2] = toSRGB(cB); ci.data[i * 4 + 3] = 255;
     oi.data[i * 4] = 255; oi.data[i * 4 + 1] = Math.min(1, rough) * 255; oi.data[i * 4 + 2] = metal * 255; oi.data[i * 4 + 3] = 255;

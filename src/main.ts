@@ -6,6 +6,7 @@ import { Simulation } from './sim/simulation.ts';
 import { orbitRadiusFor } from './sim/orbiter.ts';
 import { PERF } from './render/perf.ts';
 import { setUltraMaps } from './render/planets.ts';
+import { preloadGame } from './render/preload.ts';
 import { STATIONS } from './universe/stations.ts';
 import { CockpitScene } from './render/scene.ts';
 import { Cockpit } from './render/cockpit/cockpit.ts';
@@ -517,15 +518,35 @@ for (const m of ['golondrina', 'albatros'] as const) document.getElementById(`sh
   for (const k of ['golondrina', 'albatros']) document.getElementById(`sh-${k}`)!.classList.toggle('on', k === m);
   pickStart(startAt);   // las dos naves parten de cualquier lado (la Albatros tiene pliegue)
 };
-const begin = (assisted: boolean) => {
+// ── pantalla de carga: texturas, salas y sombreadores se preparan al tomar el mando (no la primera vez que hacen falta) ──
+const loadEl = document.createElement('div');
+loadEl.style.cssText = 'position:fixed;inset:0;z-index:1000;display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#05070a;color:#d8d2c2;font:500 14px system-ui,sans-serif;letter-spacing:.12em';
+loadEl.innerHTML = '<div>PREPARANDO LA NAVE</div><div style="width:300px;height:3px;background:#1c2128;border-radius:2px;overflow:hidden"><div style="height:100%;width:0;background:#ffcf7a;transition:width .25s"></div></div><div style="font-size:12px;color:#8a8576;letter-spacing:.04em;min-height:1.4em"></div>';
+document.body.appendChild(loadEl);
+let preloaded = false;
+/** Precarga (una sola vez por página) y luego arranca la partida. */
+async function prepareThen(go: () => void) {
+  if (!preloaded) {
+    preloaded = true;
+    const bar = loadEl.children[1].firstElementChild as HTMLElement, sub = loadEl.children[2] as HTMLElement;
+    loadEl.style.display = 'flex';
+    try { await preloadGame(scene, () => sim, s => { bar.style.width = `${Math.round(s.k * 100)}%`; sub.textContent = s.label; }); }
+    catch (e) { console.warn('precarga', e); }
+    loadEl.style.display = 'none';
+  }
+  go();
+}
+const begin = (assisted: boolean, preload = true) => {
   // la partida por omisión ya está creada (Umbral); otra estación de partida crea una nueva
   if (startAt === 'cuerpo') {
     // viaje libre: desde el sistema solar (la casa es Selene), con la nave trasladada a la órbita del cuerpo elegido
     sim = new Simulation(catalog, 7703, 'selene', shipAt); panels.sim = sim;
     sim.startInOrbit((document.getElementById('st-body') as HTMLSelectElement).value);
   } else if (startAt !== sim.homeId || shipAt !== (sim.ship.model ?? 'golondrina')) { sim = new Simulation(catalog, 7703, startAt, shipAt); panels.sim = sim; }
-  sim.settings.assisted = assisted; intro.style.display = 'none'; started = true;
-  audio.start(); cockpit.boot(performance.now() / 1000); panels.render(true);
+  sim.settings.assisted = assisted; intro.style.display = 'none';
+  audio.start();   // dentro del clic: el navegador sólo deja activar el audio con un gesto del usuario
+  const go = () => { started = true; cockpit.boot(performance.now() / 1000); panels.render(true); };
+  if (preload) void prepareThen(go); else go();
 };
 document.getElementById('start-a')!.onclick = () => begin(true);
 document.getElementById('start-e')!.onclick = () => begin(false);
@@ -541,9 +562,13 @@ const ago = (ms: number) => { const m = Math.round((Date.now() - ms) / 60000); r
 function resumeFrom(json: string, what: string) {
   try { sim = Simulation.load(json, catalog); } catch { sim.say('aviso', 'No se pudo leer la expedición guardada.'); return; }
   sim.warpIdx = 0;   // se retoma en tiempo real: la aceleración guardada sorprendería al volver
-  panels.sim = sim; intro.style.display = 'none'; started = true; lastSaveMs = performance.now();
-  audio.start(); cockpit.boot(performance.now() / 1000); panels.render(true);
-  sim.say('info', `Expedición restaurada (${what}).`);
+  panels.sim = sim; intro.style.display = 'none';
+  audio.start();
+  void prepareThen(() => {
+    started = true; lastSaveMs = performance.now();
+    cockpit.boot(performance.now() / 1000); panels.render(true);
+    sim.say('info', `Expedición restaurada (${what}).`);
+  });
 }
 {
   const row = document.getElementById('resume-row')!;
@@ -704,7 +729,7 @@ if (import.meta.env.DEV) Object.assign(window, {
       shipAt = o.ship ?? 'golondrina';
       if (o.body) { startAt = 'cuerpo'; (document.getElementById('st-body') as HTMLSelectElement).value = o.body; }
       else startAt = o.at ?? 'umbral';
-      begin(o.assisted ?? true);
+      begin(o.assisted ?? true, false);   // las capturas arrancan al instante (sin pantalla de carga)
     },
     frames(n: number, dtMs = 33) { last = Math.max(last, performance.now() - dtMs); for (let i = 0; i < n; i++) frame(last + dtMs); },
   },
@@ -730,7 +755,7 @@ requestAnimationFrame(loop);
 // verificación en desarrollo: escenas de prueba reproducibles (nave libre cerca de Ceniza, mirando una dirección galáctica)
 if (import.meta.env.DEV) Object.assign(window, {
   __testScene: (dir: [number, number, number] = [1, 0, 0], opts: { docked?: boolean } = {}) => {
-    if (!started) (document.getElementById('start-a') as HTMLButtonElement).click();
+    if (!started) begin(true, false);
     if (!opts.docked && sim.ship.docked) { panels.runAction('raddeploy'); sim.undock(); }
     const c = sim.u.sys('hr7703').stateOf('ceniza', sim.t);
     if (!opts.docked) { sim.ship.r = { x: c.r.x + 40e6, y: c.r.y + 150e6, z: c.r.z + 20e6 }; sim.ship.v = { ...c.v }; }

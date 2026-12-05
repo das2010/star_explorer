@@ -161,7 +161,7 @@ canvas.map { width: 100%; background: #04070b; border: 1px solid var(--line); bo
 .console.dim.looked { filter: none; box-shadow: inset 0 0 0 1px #4a3a22, inset 0 0 60px rgba(0,0,0,.75), var(--bezel), 0 0 0 13px rgba(255,179,71,.28), 0 0 60px 14px rgba(255,170,60,.12); }
 .console.dim * { pointer-events: none; }
 .console.dim { pointer-events: auto; cursor: pointer; }
-.console.focused { filter: none; box-shadow: inset 0 0 0 1px #3d3020, inset 0 0 0 2px #070604, inset 0 0 60px rgba(0,0,0,.7), var(--bezel), 0 0 150px 56px rgba(255,150,50,.12); }
+.console.focused { filter: none; box-shadow: inset 0 0 0 1px #3d3020, inset 0 0 0 2px #070604, inset 0 0 60px rgba(0,0,0,.7), var(--bezel), 0 0 70px 18px rgba(255,160,60,.14), 0 0 260px 110px rgba(255,140,40,.13); }
 .console.off { opacity: .06; }
 .con-head { position: relative; display: flex; align-items: center; gap: 10px; padding: 7px 12px 7px 14px; border-bottom: 1px solid rgba(255,179,71,.35);
   background: linear-gradient(180deg, rgba(255,179,71,.14), rgba(255,179,71,.04)); box-shadow: 0 1px 0 rgba(0,0,0,.6); }
@@ -174,7 +174,12 @@ canvas.map { width: 100%; background: #04070b; border: 1px solid var(--line); bo
 .con-key { font: 600 12px var(--hud); color: #8a7650; border: 1px solid #3a3020; border-radius: 2px; padding: 0 5px; }
 .con-body { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 10px 14px 34px; scrollbar-width: thin; scrollbar-color: #5a4422 transparent;
   /* lo que sigue más abajo se funde en el borde en lugar de quedar cortado */
-  -webkit-mask-image: linear-gradient(180deg, #000 calc(100% - 30px), transparent); mask-image: linear-gradient(180deg, #000 calc(100% - 30px), transparent); }
+  -webkit-mask-image: linear-gradient(180deg, #000 calc(100% - var(--fade)), rgba(0,0,0,.35) calc(100% - var(--fade) * .35), transparent);
+  mask-image: linear-gradient(180deg, #000 calc(100% - var(--fade)), rgba(0,0,0,.35) calc(100% - var(--fade) * .35), transparent);
+  /* al llegar al final del desplazamiento el fundido desaparece: la última fila nunca queda tapada a medias */
+  animation: conFade linear both; animation-timeline: scroll(self); }
+@property --fade { syntax: '<length>'; inherits: false; initial-value: 22px; }
+@keyframes conFade { 0%, 92% { --fade: 22px; } 100% { --fade: 0px; } }
 .console .kv, .console .num, .console input, .console select, .console .logbox { font-family: var(--hud); }
 .console .kv > *, .console .note, .console p { text-wrap: pretty; }
 .console .num { white-space: nowrap; }
@@ -210,6 +215,8 @@ canvas.map { width: 100%; background: #04070b; border: 1px solid var(--line); bo
   box-shadow: inset 3px 0 0 #ffb347, 0 0 18px rgba(255,160,60,.15), 0 6px 18px rgba(0,0,0,.45); text-shadow: 0 0 8px rgba(255,170,60,.4); }
 #view > button:hover { border-color: #ffb347 !important; color: #fff !important; }
 #view:has(.console.focused) > button { display: none !important; }
+/* en la cabina va arriba del parabrisas, bajo el marco superior: abajo vive el escáner holográfico del HUD */
+#view > button[style*="bottom: calc"] { bottom: auto !important; top: 12.5% !important; }
 
 /* guía del modo Asistido: la consola que pide el paso actual pulsa en cian */
 @keyframes guidePulse { 0%, 100% { box-shadow: inset 0 0 0 1px #1d1a12, var(--bezel), 0 0 0 13px rgba(89,216,255,.35), 0 0 18px 13px rgba(89,216,255,.18); } 50% { box-shadow: inset 0 0 0 1px #1d1a12, var(--bezel), 0 0 0 15px rgba(89,216,255,.9), 0 0 36px 15px rgba(89,216,255,.5); } }

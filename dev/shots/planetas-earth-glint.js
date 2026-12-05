@@ -34,6 +34,6 @@ const qq = new T.Quaternion().setFromRotationMatrix(new T.Matrix4().makeBasis(f,
 sim.ship.q = { x: qq.x, y: qq.y, z: qq.z, w: qq.w }; sim.ship.w = { x: 0, y: 0, z: 0 }; sim.ap.point = 'hold'; sim.ap.holdQ = null;
 D.cockpit.masterActive = false; D.cockpit.view.recenter();
 sim.flags.inTidal = true;   // ya adentro de la zona de marea: sin la alarma de entrada en el cuadro
-D.frames(30, 50);
+D.frames(6, 50);
 for (let i = 0; i < 80 && (globalThis.__ultraPending?.() ?? 0) > 0; i++) { await wait(250); D.frames(1, 16); }
-D.frames(20, 50);
+D.frames(4, 50);

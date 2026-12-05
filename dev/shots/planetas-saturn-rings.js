@@ -18,4 +18,4 @@ const yv = new T.Vector3().crossVectors(pole, f).normalize().multiplyScalar(sg),
 const q = new T.Quaternion().setFromRotationMatrix(new T.Matrix4().makeBasis(f, yv, zv));
 sim.ship.q = { x: q.x, y: q.y, z: q.z, w: q.w }; sim.ship.w = { x: 0, y: 0, z: 0 }; sim.ap.point = 'hold'; sim.ap.holdQ = null;
 S.external = true; S.extYaw = Math.PI - 0.38; S.extPitch = 0.22; S.extDist = 42;
-D.frames(60, 50);
+D.frames(12, 50);

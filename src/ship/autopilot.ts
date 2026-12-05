@@ -74,6 +74,38 @@ function killRotation(s: ShipState): Vec3 {
   return v3(k(s.w.x, I.x, tauMax.x, ff.x), k(s.w.y, I.y, tauMax.y, ff.y), k(s.w.z, I.z, tauMax.z, ff.z));
 }
 
+/** Dirección inercial a la que apunta la proa en cada asistente de apuntado (null si no tiene o no hay referencia). */
+function pointDir(ap: AutopilotState, nav: NavContext): Vec3 | null {
+  switch (ap.point) {
+    case 'prograde': return nav.vRelRef;
+    case 'retrograde': return scale(nav.vRelRef, -1);
+    case 'normal': return cross(nav.rRelRef, nav.vRelRef);
+    case 'antinormal': return scale(cross(nav.rRelRef, nav.vRelRef), -1);
+    case 'radialout': return nav.rRelRef;
+    case 'radialin': return scale(nav.rRelRef, -1);
+    case 'target': return nav.target ? nav.target.rRel : null;
+    case 'antitarget': return nav.target ? scale(nav.target.rRel, -1) : null;
+    case 'node': return nav.nodeDir;
+    case 'custom': return ap.customDir;
+    case 'sombra': return nav.starDir ? scale(nav.starDir, -1) : null;
+    default: return null;
+  }
+}
+
+/**
+ * Orientación que persigue el asistente de apuntado (la misma que `autopilotControls`, sin la alineación fina del
+ * acople): la proa a la dirección pedida y +Z hacia la normal de la órbita; en «mantener», la orientación fijada. null si
+ * el asistente no fija una orientación (anular la rotación, manual, sin referencia o «mantener» sin fijar todavía).
+ */
+export function pointTarget(ap: AutopilotState, nav: NavContext): Quat | null {
+  const dir = pointDir(ap, nav);
+  if (dir && len(dir) > 1e-9) {
+    const up = norm(cross(nav.rRelRef, nav.vRelRef));
+    return qLookAt(norm(dir), len(up) > 0.1 ? up : v3(0, 0, 1));
+  }
+  return ap.point === 'hold' ? ap.holdQ : null;
+}
+
 /** Combina la entrada del piloto con los asistentes. El piloto siempre puede intervenir. */
 export function autopilotControls(ap: AutopilotState, s: ShipState, pilot: Controls, nav: NavContext, t: number, dt: number): Controls {
   const out: Controls = { rot: { ...pilot.rot }, trans: { ...pilot.trans }, throttle: pilot.throttle };
@@ -81,21 +113,8 @@ export function autopilotControls(ap: AutopilotState, s: ShipState, pilot: Contr
   let status = '';
 
   // ── actitud ──
-  let dir: Vec3 | null = null;
+  let dir = pointDir(ap, nav);
   const up = norm(cross(nav.rRelRef, nav.vRelRef));
-  switch (ap.point) {
-    case 'prograde': dir = nav.vRelRef; break;
-    case 'retrograde': dir = scale(nav.vRelRef, -1); break;
-    case 'normal': dir = cross(nav.rRelRef, nav.vRelRef); break;
-    case 'antinormal': dir = scale(cross(nav.rRelRef, nav.vRelRef), -1); break;
-    case 'radialout': dir = nav.rRelRef; break;
-    case 'radialin': dir = scale(nav.rRelRef, -1); break;
-    case 'target': dir = nav.target ? nav.target.rRel : null; break;
-    case 'antitarget': dir = nav.target ? scale(nav.target.rRel, -1) : null; break;
-    case 'node': dir = nav.nodeDir; break;
-    case 'custom': dir = ap.customDir; break;
-    case 'sombra': dir = nav.starDir ? scale(nav.starDir, -1) : null; break;
-  }
   if (pilotRot) {
     ap.holdQ = null;
     status = 'Piloto en control de rotación';

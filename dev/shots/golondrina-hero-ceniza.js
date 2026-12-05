@@ -2,8 +2,8 @@
 // su limbo abajo, el sol de costado y algo por detrás (sombras propias y contraluz), el motor a bajo empuje y el RCS
 // pulsando. Se puede usar solo o como --eval de exterior-golondrina (parámetros en window.__hero).
 {
-  const P = Object.assign({ alt: 900e3, sunEl: 30, az: 118, yaw: 2.32, pitch: 0.2, dist: 34, roll: -0.2, thr: 0.22, tx: 0, ty: 3.2, tz: -1.2, rcs: true }, window.__hero || {});
-  D.start({ at: 'umbral' });
+  const P = Object.assign({ alt: 320e3, sunEl: 30, az: 150, yaw: 2.32, pitch: 0.34, dist: 40, roll: -0.2, thr: 0.3, tx: -6, ty: 0, tz: -2.6, rcs: true }, window.__hero || {});
+  if (!window.__heroNoStart) D.start({ at: 'umbral' });
   const sim = D.sim, T = D.THREE, S = D.scene;
   if (sim.ship.docked) { D.panels.runAction('raddeploy'); sim.undock(); }
   const sys = sim.u.sys(sim.ship.systemId);
@@ -19,8 +19,8 @@
   const q = new T.Quaternion().setFromRotationMatrix(new T.Matrix4().makeBasis(f, yv, zv));
   sim.ship.q = { x: q.x, y: q.y, z: q.z, w: q.w }; sim.ship.w = { x: 0, y: 0, z: 0 }; sim.ap.point = 'hold'; sim.ap.holdQ = null;
   S.external = true; S.extYaw = P.yaw; S.extPitch = P.pitch; S.extDist = P.dist; S.extTarget.set(P.tx, P.ty, P.tz);
-  D.frames(60, 50);
+  D.frames(10, 50);
   sim.pilot.throttle = P.thr;
   if (P.rcs) for (const code of ['KeyJ', 'KeyI']) window.dispatchEvent(new KeyboardEvent('keydown', { code }));
-  D.frames(20, 50);
+  D.frames(10, 50);
 }
