@@ -19,7 +19,9 @@ export const COCKPIT_LAYER = 1;
 const NIGHT_RED = new THREE.Color(0xff3020), FLOOD_DAY = new THREE.Color(0xdfe7f2), DOME_DAY = new THREE.Color(0xd8e4ff), PANEL_DAY = new THREE.Color(0xffd7b0);
 const ENV_NIGHT = new THREE.Color(1, 0.32, 0.26), ENV_DAY = new THREE.Color(1, 1, 1), MAP_DAY = new THREE.Color(0xffe2c4);
 /** Escalas de las luces interiores: pantallas (por unidad de luminancia media del contenido), parabrisas (por unidad de radiancia del cuerpo que lo llena) y luz de lectura del techo. */
-const MFD_K = 1.6, WIN_K = 1.5, MAP_K = 1.3;
+const MFD_K = 1.6, WIN_K = 2.1, MAP_K = 1.3;
+/** Brillo del derrame de luz de cada pantalla sobre su marco y la consola. */
+const SPILL_K = 0.55;
 /** Marco de la nave (x proa, y babor, z arriba) → marco del mapa de entorno (Y arriba, Z estribor). */
 const ENV_BASIS = new THREE.Matrix4().set(1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1);
 import { CabinDust } from './glass.ts';
@@ -427,7 +429,15 @@ export class Cockpit {
       if (lum > 1e-5) { const m = Math.max(r, gg, b); L.screenGlow[0].color.setRGB(r / m, gg / m, b / m); }
       const want = MFD_K * lum * this.screenBright;
       L.screenGlow[0].intensity += (want - L.screenGlow[0].intensity) * Math.min(1, dt * 6);
+      // derrame de cada pantalla sobre su marco y la consola: su color medio, con el brillo de lo que muestra
+      M.spills.forEach((sp, i) => {
+        const c = this.scrCol[i], scr = scrArr[i];
+        const k = scr.power * this.screenBright * Math.min(1, 0.18 + 4 * c.lum) * SPILL_K;
+        for (const m of sp.mats) m.color.copy(c.c).multiplyScalar(k);
+      });
     }
+    // tira de luz de cortesía: sigue a la luz de lectura (mismo color; de noche, roja y tenue)
+    { const k = Math.min(1.2, L.map.intensity / MAP_K); for (const m of M.courtesy) m.color.copy(L.map.color).multiplyScalar(k); }
     {
       // fracción del parabrisas que ocupa el disco iluminado (ángulo sólido del disco / del parabrisas ≈ 1,4 sr) y si
       // está delante (eje del parabrisas visto desde los ojos ≈ proa, 2° abajo)
@@ -451,7 +461,7 @@ export class Cockpit {
     M.glassFx.dust.opacity = this.glassFx ? 0.012 + 0.26 * glare : 0;
     // manchas: apenas visibles con la luz de la cabina, marcadas a contraluz
     const cabinLight = 0.5 * scrArr[1].power + 0.5 * Math.min(1, (L.flood[0]?.intensity ?? 0) * 5);
-    M.glassFx.smudge.opacity = this.glassFx ? 0.035 + 0.045 * cabinLight + 0.32 * glare : 0;
+    M.glassFx.smudge.opacity = this.glassFx ? 0.05 + 0.05 * cabinLight + 0.32 * glare : 0;
     // reflejos: espejos reales del tablero, o el reflejo difuso fijo si están apagados
     const mirrors = M.glassFx.mirrors;
     for (const m of mirrors) { m.visible = !external && this.reflections >= 2; (m.material as THREE.ShaderMaterial).uniforms.uStrength.value = 2.4; }

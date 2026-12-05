@@ -181,6 +181,39 @@ export function grilleTexture() {
   }, 'grille', 1);
 }
 
+/** Chapa perforada con agujeros hexagonales (tapas de los parantes, rejillas acústicas): color con el fondo oscuro de
+ *  cada agujero y su canto iluminado arriba, y relieve (normales) del chaflán de cada perforación. Celda = 64 px. */
+function hexPerforated() {
+  const W = 512, cw = 32, H = Math.round(18 * cw * Math.sqrt(3) / 2), ch = H / 18;   // 16 × 18 celdas en tresbolillo: periódica
+  const centers: [number, number][] = [];
+  for (let j = -1; j * ch < H + ch; j++) for (let i = -1; i * cw < W + cw; i++) centers.push([i * cw + (j % 2 ? cw / 2 : 0), j * ch]);
+  const R = cw * 0.36;
+  const hexPath = (x: CanvasRenderingContext2D, cx: number, cy: number, r: number) => { x.beginPath(); for (let k = 0; k < 6; k++) { const a = Math.PI / 6 + k * Math.PI / 3; x.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r); } x.closePath(); };
+  const col = canvasTex(W, H, (x, rng) => {
+    x.fillStyle = '#4a4f57'; x.fillRect(0, 0, W, H);
+    for (let i = 0; i < 4000; i++) { const k = (rng.next() - 0.5) * 16; x.fillStyle = `rgba(${74 + k},${79 + k},${87 + k},0.4)`; x.fillRect(rng.next() * W, rng.next() * H, 1.5, 1.5); }
+    for (const [cx, cy] of centers) {
+      // chaflán claro (canto iluminado desde arriba) y fondo casi negro (se ve la espuma acústica detrás)
+      x.fillStyle = 'rgba(150,156,166,0.55)'; hexPath(x, cx, cy - 0.8, R + 1.6); x.fill();
+      x.fillStyle = '#101113'; hexPath(x, cx, cy, R); x.fill();
+      x.fillStyle = 'rgba(40,42,46,0.9)'; hexPath(x, cx, cy + 1.2, R * 0.55); x.fill();
+    }
+  }, 'hexperf', 1);
+  col.colorSpace = THREE.SRGBColorSpace;
+  // relieve: agujero hundido con chaflán (rampa de 3 px)
+  const h = new Float32Array(W * H).fill(1);
+  for (const [cx, cy] of centers) {
+    for (let y = Math.floor(cy - R - 4); y <= cy + R + 4; y++) for (let xx = Math.floor(cx - R - 4); xx <= cx + R + 4; xx++) {
+      if (xx < 0 || y < 0 || xx >= W || y >= H) continue;
+      const dx = Math.abs(xx - cx), dy = Math.abs(y - cy);
+      const d = Math.max(dx, dx / 2 + dy * Math.sqrt(3) / 2) / (R * Math.sqrt(3) / 2);   // distancia hexagonal normalizada (1 = borde; vértice arriba)
+      const v = THREE.MathUtils.clamp((d - 1) * R * 0.33 + 0.5, 0, 1);
+      h[y * W + xx] = Math.min(h[y * W + xx], v);
+    }
+  }
+  return { col, normal: normalMap(W, H, h, 3.2) };
+}
+
 /** Variación de tono de baja frecuencia (lotes de material, sol y uso): manchas grandes y suaves sobre un color base. */
 function mottle(seed: string, rgb: [number, number, number], amp = 10, repeat = 1) {
   return canvasTex(512, 512, (x, rng) => {
@@ -351,6 +384,8 @@ export interface CockpitMaterials {
   leather: THREE.MeshStandardMaterial;
   /** Sello de caucho entre vidrio y marco: negro mate, sin el reflejo del entorno (el cuerpo de los vidrios lo teñía de beige). */
   seal: THREE.MeshStandardMaterial;
+  /** Chapa perforada hexagonal (tapas de los parantes, rejillas acústicas). UV en metros × 8 (celda ≈ 1 cm). */
+  perf: THREE.MeshStandardMaterial;
   /** Entorno reflejado por los metales (uniformes compartidos que actualiza la cabina). */
   env: CabinEnv;
   /** Aplica el entorno de la cabina a otro material (piezas creadas fuera de este módulo). */
@@ -402,5 +437,7 @@ export function makeMaterials(): CockpitMaterials {
   const stripeYellow = withEnv(new THREE.MeshStandardMaterial({ map: canvasTex(128, 32, x => { for (let i = -4; i < 20; i++) { x.fillStyle = i % 2 ? '#1a1a1a' : '#c29a2e'; x.beginPath(); x.moveTo(i * 12, 32); x.lineTo(i * 12 + 12, 32); x.lineTo(i * 12 + 28, 0); x.lineTo(i * 12 + 16, 0); x.fill(); } }, 'stripe', 1), roughness: 0.7, metalness: 0.1 }), 0.6);
   (stripeYellow.map as THREE.Texture).colorSpace = THREE.SRGBColorSpace;
   const redGuard = withEnv(new THREE.MeshStandardMaterial({ color: 0x8a1c17, roughness: 0.3, metalness: 0.1, transparent: true, opacity: 0.85 }), 1.0);
-  return { metal, frame, metalDark, composite, matteBlack, aluminum, rubber, fabric, bezel, glass, bolt, grille, cable, stripeYellow, redGuard, panel, leather, seal, env, withEnv };
+  const hp = hexPerforated();
+  const perf = withEnv(new THREE.MeshStandardMaterial({ map: hp.col, normalMap: hp.normal, normalScale: new THREE.Vector2(0.8, 0.8), roughness: 1, roughnessMap: wearRoughness('perfR', 0.5, 40), metalness: 0.55 }), 1.0);
+  return { metal, frame, metalDark, composite, matteBlack, aluminum, rubber, fabric, bezel, glass, bolt, grille, cable, stripeYellow, redGuard, panel, leather, seal, perf, env, withEnv };
 }

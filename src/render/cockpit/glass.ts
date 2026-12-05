@@ -68,6 +68,23 @@ export function glassSmudgeTexture(): THREE.CanvasTexture {
     x.beginPath(); x.arc(dx, dy, r, 0, Math.PI * 2); x.stroke();
     if (r > 5) soft(dx, dy, r, 0.04);
   }
+  // micro-rayas: surcos capilares del paño y del polvo abrasivo (rectos o apenas curvos, en familias paralelas);
+  // casi invisibles salvo cuando una luz fuerte las roza
+  for (let fam = 0; fam < 9; fam++) {
+    const fx = rnd() * W, fy = H * (0.35 + rnd() * 0.65), ang = (rnd() - 0.5) * 1.2, n = 6 + Math.floor(rnd() * 14);
+    for (let k = 0; k < n; k++) {
+      const px = fx + (rnd() - 0.5) * 220, py = fy + (rnd() - 0.5) * 120, L = 40 + rnd() * 260, a = ang + (rnd() - 0.5) * 0.12, bend = (rnd() - 0.5) * 18;
+      x.strokeStyle = `rgba(255,252,246,${0.06 + rnd() * 0.1})`; x.lineWidth = 0.45 + rnd() * 0.4;
+      x.beginPath(); x.moveTo(px, py);
+      x.quadraticCurveTo(px + Math.cos(a) * L / 2 - Math.sin(a) * bend, py + Math.sin(a) * L / 2 + Math.cos(a) * bend, px + Math.cos(a) * L, py + Math.sin(a) * L);
+      x.stroke();
+    }
+  }
+  for (let i = 0; i < 160; i++) {   // rayas sueltas cortas
+    const px = rnd() * W, py = rnd() * H, L = 6 + rnd() * 40, a = rnd() * Math.PI;
+    x.strokeStyle = `rgba(255,252,246,${0.05 + rnd() * 0.08})`; x.lineWidth = 0.5;
+    x.beginPath(); x.moveTo(px, py); x.lineTo(px + Math.cos(a) * L, py + Math.sin(a) * L); x.stroke();
+  }
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
   return t;
 }

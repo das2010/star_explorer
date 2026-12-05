@@ -74,7 +74,12 @@ void main(){
     float ws = 1.0 - smoothstep(0.1, 0.35, pxs);
     float net = 1.0 - granules(q * sgs + uSeed * 2.0 + vec3(0.0, 0.0, uEvo * 0.004));
     float sg = fbm(q * sgs * 1.2 + uSeed * 3.0 + vec3(0.0, uEvo * 0.003, 0.0));
-    I *= 1.0 + uGran * ((g - 0.62) * w + 2.4 * (sg * 0.35 + (net - 0.45) * 0.5 * ws));
+    // mesogranulación: el moteado intermedio que queda cuando los gránulos ya no se resuelven (lo que da al disco visto
+    // a unos pocos grados su textura de plasma, sin ruido de muestreo: se apaga con menos de ≈ 3 px por mota)
+    float msc = uGranScale * 0.42;
+    float wm = (1.0 - smoothstep(0.12, 0.35, length(fwidth(q * msc)))) * (1.0 - 0.7 * w);
+    float meso = fbm(q * msc + uSeed * 5.0 + vec3(uEvo * 0.02, 0.0, 0.0));
+    I *= 1.0 + uGran * ((g - 0.62) * w + 2.4 * (sg * 0.35 + (net - 0.45) * 0.5 * ws) + 2.2 * meso * wm);
   }
   // bandas de nubes de las enanas marrones
   if (uBands > 0.0) {
@@ -84,6 +89,9 @@ void main(){
   }
   // manchas en grupos, en los cinturones de actividad de los dos hemisferios, con fáculas alrededor
   float fac = 0.0;
+  // (los ruidos de borde se calculan una vez fuera de los lazos: dentro, el compilador de D3D los desenrollaba 72 veces
+  // y la compilación del sombreador tardaba tanto que el navegador podía perder el contexto de WebGL)
+  float facN = uSpots > 0.0 ? fbm(q * 40.0) : 0.0, penN = uSpots > 0.0 ? fbm(q * 120.0) : 0.0;
   for (int k = 0; k < 18; k++) {
     if (float(k) >= uSpots) break;
     vec3 h = hash3(vec3(float(k), uSeed, 4.0));
@@ -93,14 +101,14 @@ void main(){
     float big = uSpotSize * (0.35 + 0.9 * pow(hash3(vec3(float(k), uSeed, 8.0)).x, 2.0));
     float dg = acos(clamp(dot(q, c), -1.0, 1.0));
     if (dg > big * 4.0) continue;
-    fac = max(fac, (1.0 - smoothstep(big * 1.2, big * 3.8, dg)) * (0.6 + 0.4 * fbm(q * 40.0 + float(k))));
+    fac = max(fac, (1.0 - smoothstep(big * 1.2, big * 3.8, dg)) * (0.6 + 0.4 * facN * (h.y < 0.5 ? 1.0 : -1.0)));
     // grupo: la mancha principal y dos menores detrás (en longitud), como los grupos bipolares
     for (int j = 0; j < 3; j++) {
       float off = float(j) * big * 1.6;
       vec3 cj = normalize(vec3(cos(slat) * cos(slon - off), sin(slat), cos(slat) * sin(slon - off)));
       float rj = big * (j == 0 ? 1.0 : 0.55 - 0.15 * float(j));
       float d = acos(clamp(dot(q, cj), -1.0, 1.0));
-      float pen = 1.0 - smoothstep(rj * 0.85, rj, d + 0.06 * rj * fbm(q * 120.0));
+      float pen = 1.0 - smoothstep(rj * 0.85, rj, d + 0.06 * rj * penN);
       float umb = 1.0 - smoothstep(rj * 0.38, rj * 0.48, d);
       I *= 1.0 - pen * 0.32 - umb * 0.5;
       tint = mix(tint, vec3(1.1, 0.85, 0.7), umb * 0.6);
@@ -108,12 +116,14 @@ void main(){
   }
   // fáculas: más claras hacia el limbo (se ven donde el disco ya está oscurecido)
   I *= 1.0 + fac * uFaculae * pow(1.0 - mu, 1.5) * 0.6;
-  // oscurecimiento del limbo, más fuerte en el azul que en el rojo
-  vec3 u = uLimb * vec3(0.78, 1.0, 1.25);
-  vec3 limb = 1.0 - u * (1.0 - pow(mu, 0.55)) - 0.15 * u * (1.0 - mu) * (1.0 - mu);
+  // oscurecimiento del limbo, más fuerte en el azul que en el rojo (el borde se ve más rojo y oscuro): en el Sol el
+  // borde queda en ≈ 45 % del centro en el rojo, ≈ 33 % en el verde y ≈ 20 % en el azul (Neckel y Labs); nunca negro
+  vec3 edge = max(vec3(0.05), 1.0 - (uLimb / 0.62) * vec3(0.55, 0.67, 0.8));
+  // (ley casi lineal en μ, como la observada: el degradé cruza todo el disco, no sólo el borde)
+  vec3 limb = edge + (1.0 - edge) * pow(mu, 0.8);
   // color fotográfico: el de cuerpo negro saturado (las fotos del Sol con filtro lo muestran amarillo anaranjado; a
   // simple vista sería casi blanco y no tendría detalle)
-  vec3 base = uColor; float lm = dot(base, vec3(0.3, 0.55, 0.15)); base = max(vec3(0.0), lm + (base - lm) * 3.5);
+  vec3 base = uColor; float lm = dot(base, vec3(0.3, 0.55, 0.15)); base = max(vec3(0.0), lm + (base - lm) * 4.5);
   vec3 col = base * tint * max(vec3(0.0), limb) * I * uBright;
   gl_FragColor = vec4(col, 1.0);
   #include <tonemapping_fragment>
@@ -166,7 +176,8 @@ export function buildStar(b: BodyDef): StarVisual {
       const g = sphereLod(1, px, 112); if (mesh.geometry !== g) mesh.geometry = g;
       // disco grande en pantalla (muy cerca): exposición para el disco, que no se queme a un círculo blanco y se vean el
       // limbo, la red de supergranulación y las manchas; de lejos sigue siendo lo más brillante del cuadro
-      uniforms.uBright.value = bright0 * (1 - 0.925 * THREE.MathUtils.smoothstep(px, 20, 100));
+      // (el centro casi blanco amarillento, el limbo naranja oscuro: el degradé entero dentro del rango de la pantalla)
+      uniforms.uBright.value = bright0 * (1 - 0.88 * THREE.MathUtils.smoothstep(px, 20, 100));
     },
   };
 }

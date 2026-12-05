@@ -151,7 +151,7 @@ vec4 emission(vec3 d, float lmc, float f3){
   ha += 0.9 * neb(eblob(d, 85.4, -0.9, 1.5, 1.3, 0.0));                                                        // Norteamérica y Pelícano
   ha += 0.6 * neb(eblob(d, 79.5, 1.0, 4.5, 2.8, 0.0));                                                         // Cisne X / Sadr
   ha += 0.45 * neb(eblob(d, 99.3, 3.7, 1.6, 1.6, 0.0));                                                        // IC 1396
-  ha += 0.35 * neb(eblob(d, 134.7, 0.9, 0.8, 0.7, 0.0)) + 0.3 * neb(eblob(d, 137.6, 1.1, 0.8, 0.7, 0.0));        // Corazón y Alma
+  ha += 0.2 * neb(eblob(d, 134.7, 0.9, 0.8, 0.7, 30.0)) + 0.16 * neb(eblob(d, 137.6, 1.1, 1.0, 0.6, -20.0));     // Corazón y Alma
   ha += 0.24 * neb(eblobC(d, pdir(258.0, -2.0, 1400.0), 15.0, 13.0, 0.0)) * NR;                                // Gum (sólo filamentos)
   ha += 0.22 * neb(ringC(d, pdir(263.9, -3.3, 900.0), 3.8, 0.9)) * NR;                                         // resto de Vela
   ha += 0.15 * neb(eblobC(d, pdir(6.0, 23.6, 450.0), 5.0, 5.0, 0.0));                                          // Sh2-27 (ζ Oph)
@@ -262,7 +262,7 @@ vec3 galaxy(vec3 d, out float dens, out float trans){
   // fondo: luz integrada de estrellas débiles de todo el cielo
   // (un piso apenas visible, nunca negro puro: varía en grande con la latitud y con un ruido de muy baja frecuencia)
   // (≈ 0,4 % de luminancia de pantalla: lo justo para que el negro tenga profundidad y no quede aplastado a cero)
-  col += vec3(0.82, 0.86, 1.0) * 0.024 * (1.0 + 0.9 * exp(-ab / 22.0)) * (0.7 + 0.3 * snoise(d * 1.6 + 2.0) + 0.1 * n1 + 0.05 * n2);
+  col += vec3(0.82, 0.86, 1.0) * 0.034 * (1.0 + 0.9 * exp(-ab / 22.0)) * (0.7 + 0.3 * snoise(d * 1.6 + 2.0) + 0.1 * n1 + 0.05 * n2);
 
   // ── nebulosas ──
   // Primero con el ruido neutro (barato): casi todo el cielo no tiene nebulosas y se salta el fBm. Donde hay, dos
@@ -290,6 +290,20 @@ vec3 galaxy(vec3 d, out float dens, out float trans){
     em = emission(normalize(d + 0.008 * qf), lmc, f3);
   }
   float ha = em.x, oiii = em.y, refl = em.z, ant = em.w;
+  // Hα difuso del disco (el «WIM» de los mapas de Hα de todo el cielo): una red tenue de filamentos, arcos y velos a lo
+  // largo del plano, más rica hacia el centro y en los brazos cercanos (Cisne, Carina, Perseo–Casiopea). Las regiones
+  // HII de arriba quedan como los nudos brillantes de esa misma red, no como manchas sueltas sobre el negro. Barato
+  // (dos ruidos de crestas, sólo cerca del plano): el fBm de las nebulosas cubriendo toda la banda hacía demasiado
+  // pesado el horneado para una GPU integrada.
+  if (ab < 22.0) {
+    float lwK = 0.3 + 0.7 * gx(l, 55.0) + 0.7 * gx(l - 80.0, 22.0) + 0.5 * gx(l + 72.0, 28.0) + 0.35 * gx(l - 130.0, 25.0) + 0.25 * gx(abs(l) - 165.0, 22.0);
+    float s1 = snoise(w2 * 12.0 + 21.0), s2 = snoise(w2 * 29.0 + 43.0);
+    float r1 = 1.0 - abs(s1), r2 = 1.0 - abs(s2);
+    float fil1 = r1 * r1 * r1 * r1, fil2 = r2 * r2 * r2 * r2 * r2;
+    float cov = smoothstep(0.38, 0.75, 0.5 + 0.35 * n1 + 0.25 * snoise(w * 6.0 + 9.0));   // zonas con gas y zonas vacías
+    float web = lwK * (gx(bm - 0.8 * f2, 2.4) + 0.35 * gx(bm, 7.5));
+    ha += web * cov * (0.05 + 0.32 * fil1 * (0.45 + 0.55 * r2) + 0.18 * fil2 * r1);
+  }
   #ifdef SKY_DBG
   dens = 0.0; trans = 1.0;
   return vec3(0.5 + 0.5 * NN, 0.5 + 0.5 * NNf, NR * NRf);   // depuración: los campos de ruido de las nebulosas
@@ -298,8 +312,8 @@ vec3 galaxy(vec3 d, out float dens, out float trans){
   // la Vía Láctea las recortan (así quedan ancladas a la banda y no flotan encima)
   vec3 Ts = exp(-tau * 0.6 * vec3(0.78, 1.0, 1.28));
   // Hα + [SII] rojo profundo en el gas difuso, rosado a magenta (Hβ, algo de reflexión azul) en los filamentos brillantes
-  vec3 cHa = mix(vec3(1.0, 0.17, 0.25), vec3(1.0, 0.32, 0.62), smoothstep(0.3, 0.75, NR * NRf));
-  col += (ha * 1.6 * cHa + oiii * vec3(0.16, 0.80, 0.88) + refl * vec3(0.38, 0.58, 1.0) + ant * vec3(1.0, 0.78, 0.42)) * 0.48 * Ts;
+  vec3 cHa = mix(vec3(1.0, 0.2, 0.3), vec3(1.0, 0.42, 0.66), smoothstep(0.3, 0.75, NR * NRf));
+  col += (ha * 1.6 * cHa + oiii * vec3(0.16, 0.80, 0.88) + refl * vec3(0.38, 0.58, 1.0) + ant * vec3(1.0, 0.78, 0.42)) * 0.55 * Ts;
   // algo más de saturación (como una foto de exposición larga): el bulbo dorado, el polvo pardo, los brazos azulados
   float lc = dot(col, vec3(0.3, 0.55, 0.15));
   return max(vec3(0.0), lc + (col - lc) * 1.25);
@@ -429,8 +443,8 @@ export class SkyBackground {
    *  decenas de ms en una GPU integrada, y con la GPU compartida puede disparar el reinicio del controlador). */
   private job: { rt: THREE.WebGLCubeRenderTarget; scene: THREE.Scene; box: THREE.Mesh; mat: THREE.ShaderMaterial; cam: THREE.CubeCamera; step: number } | null = null;
   /** Franjas por cara y franjas por cuadro. */
-  private static readonly BAND_PX = 256;
-  private static readonly PER_FRAME = 2;
+  private static readonly BAND_PX = 64;
+  private static readonly PER_FRAME = 4;
   /** Hornea el cubo si hace falta: 2048 px por cara (≈ 23 px/°, el detalle de la pantalla) desde la calidad Alta, 1024 en
    *  Media y Baja (≈ 11 px/°, la mitad de memoria y de horneado para una GPU integrada); y otra
    *  vez si el observador se movió más de 2 años luz (paralaje de las nubes cercanas). Mientras tanto sigue a la vista
@@ -538,17 +552,23 @@ void main(){
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   gl_Position = projectionMatrix * mv;
   float s = max(0.7, uScale);
-  vSig = 0.58 * s;            // núcleo de la PSF
-  vRho = 1.9 * s;             // escala del ala exponencial
-  // energía de la estrella (en "píxeles de brillo 1"): pendiente comprimida respecto de la física (×10^-0,4·0,48 por
+  // energía de la estrella (en "píxeles de brillo 1"): pendiente comprimida respecto de la física (×10^-0,4·0,5 por
   // magnitud en vez de ×10^-0,4) para las débiles (la pantalla no tiene el rango del ojo, y así siguen viéndose), que se
-  // vuelve la física entre las brillantes (m < 3,5): las pocas de primera magnitud dominan el campo. La adaptación del
-  // ojo (uBright) las apaga menos que al fondo difuso.
-  float lg = -0.19 * (mag - 8.0) - 0.21 * max(0.0, 3.5 - mag);
-  vE = 0.36 * pow(10.0, lg) * pow(uBright, 0.7) * s * s;
+  // vuelve algo más que la física entre las brillantes (m < 6): las pocas de primera magnitud dominan el campo y hay
+  // una escala continua de brillos, del grano fino a los puntos de atención. La adaptación del ojo (uBright) las apaga
+  // menos que al
+  // fondo difuso (y casi nada a las brillantes: el ojo las sigue viendo junto a una nave iluminada).
+  float lg = -0.2 * (mag - 8.0) - 0.22 * max(0.0, 6.0 - mag);
+  float ub = pow(uBright, mix(0.45, 0.25, smoothstep(5.0, 1.0, mag)));
+  vE = 0.45 * pow(10.0, lg) * ub * s * s;
   vC = color;
+  // núcleo de la PSF: se ensancha apenas con el brillo (la saturación de la placa: las brillantes se ven como discos
+  // chicos y suaves de 3–5 px, las débiles como un punto de 1 px)
+  vSig = 0.58 * s * (1.0 + 0.11 * log2(max(1.0, vE / (2.0 * s * s))));
+  vRho = 1.9 * s;             // escala del ala exponencial
   // puntas de difracción (la misma estrella de 6 puntas que el posproceso le pone al sol), sólo en las más brillantes
-  vSpk = smoothstep(14.0, 60.0, vE);
+  // (unas pocas por cuadro: un destello leve, no una lluvia de cruces)
+  vSpk = smoothstep(90.0, 320.0, vE);
   // radio hasta donde la PSF aporta más de 1/400
   float pc = vE * 0.8 / (6.2832 * vSig * vSig);
   float rc = vSig * sqrt(2.0 * log(max(1.0, pc * 400.0)));
@@ -601,7 +621,7 @@ void main(){
 function starColor(teff: number): [number, number, number] {
   const [r, g, b] = blackbodyRGB(teff);
   const lm = 0.3 * r + 0.59 * g + 0.11 * b;
-  const k = 2.2;   // las fotos de exposición larga (y el ojo con las brillantes) muestran azules y naranjas claros
+  const k = 3.0;   // las fotos de exposición larga (y el ojo con las brillantes) muestran azules y naranjas claros
   const c = [lm + (r - lm) * k, lm + (g - lm) * k, lm + (b - lm) * k].map(v => Math.max(0.02, v));
   const l2 = 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
   return [c[0] / l2, c[1] / l2, c[2] / l2];
@@ -880,7 +900,7 @@ void main(){
   vec3 col = vec3(0.0);
   // corona K: cae con ≈ r^-3 desde el limbo, con serpentinas (streamers) radiales; sólo fuera del disco
   float rd = r / max(uDisk, 1e-5);
-  if (uCorona > 0.0 && rd > 1.0) {
+  if (uCorona > 0.0 && rd > 0.985) {
     float a = ang / 6.2832 + 0.5;
     // cascos anchos y plumas finas, apenas curvados lejos del limbo (el campo magnético se abre con la distancia)
     float tw = 0.015 * (rd - 1.0);
@@ -889,7 +909,11 @@ void main(){
     float st = 0.3 + 0.9 * big * big + 0.55 * fine;
     st = mix(st, pow(st, 2.5) * 1.6, smoothstep(1.1, 3.5, rd));   // las serpentinas se separan lejos del limbo
     float k = pow(rd, -3.0) * st + 0.06 * pow(rd, -2.0) * (0.6 + 0.4 * big);
-    col += uColor * mix(vec3(1.0), vec3(1.0, 0.95, 1.06), 0.5) * k * uCorona * smoothstep(1.0, 1.04, rd);
+    // corona interior y luz dispersa junto al limbo: un anillo brillante y angosto que abraza el disco (lo que en las
+    // fotos separa el disco del negro y lo hace «arder»), más cálido que la corona exterior
+    // (empieza un pelo adentro del limbo: tapa el borde poligonal de la esfera y no deja una rendija oscura)
+    float glow = 0.9 * exp(-max(0.0, rd - 1.0) * 9.0) * (0.75 + 0.25 * big) * smoothstep(0.985, 1.0, rd);
+    col += uColor * mix(vec3(1.0), vec3(1.0, 0.95, 1.06), 0.5) * (k * smoothstep(1.0, 1.04, rd) + glow) * uCorona;
   }
   // destello (dispersión en el ojo y en la óptica): núcleo brillante, ala ancha y rayos finos fijos en la pantalla
   if (uGlare > 0.0) {

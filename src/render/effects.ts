@@ -108,6 +108,8 @@ export interface PostQuality {
   sharpen?: number;
   /** Oclusión ambiental en pantalla: muestras por píxel (0 = apagada). Media 8, Alta 12, Ultra 16. */
   aoSamples?: number;
+  /** Aberración cromática lateral del objetivo (Alta y Ultra; 2 lecturas más por píxel). */
+  ca?: boolean;
 }
 
 // ── Oclusión ambiental (SSAO) ────────────────────────────────────────────────────
@@ -248,7 +250,9 @@ vec3 acesInv(vec3 y){
 const DOWN0_F = /* glsl */`
 uniform sampler2D tSrc; uniform vec2 uTexel; uniform vec2 uThresh; varying vec2 vUv;
 ${SRGB}
-vec3 S(vec2 o){ return acesInv(toLin(texture2D(tSrc, vUv + o * uTexel).rgb)); }
+// (con techo: un blanco quemado vale ~24 en la inversa, pero un casco blanco al sol no es una lámpara; así una superficie
+// grande casi saturada no envuelve la imagen en un halo lechoso, y las fuentes chicas siguen brillando)
+vec3 S(vec2 o){ return min(acesInv(toLin(texture2D(tSrc, vUv + o * uTexel).rgb)), vec3(14.0)); }
 vec3 karis(vec3 a, vec3 b, vec3 c, vec3 d){
   float wa = 1.0 / (1.0 + luma(a)), wb = 1.0 / (1.0 + luma(b)), wc = 1.0 / (1.0 + luma(c)), wd = 1.0 / (1.0 + luma(d));
   return (a * wa + b * wb + c * wc + d * wd) / (wa + wb + wc + wd);
@@ -312,7 +316,7 @@ uniform sampler2D tSrc; uniform sampler2D tBloom; uniform sampler2D tVis;
 uniform vec2 uTexel; uniform float uAspect; uniform float uBloomK; uniform float uTime;
 uniform vec4 uSun; uniform vec3 uSunCol; uniform float uSunDisc; uniform float uSpikeAng;
 uniform float uVig; uniform float uSat; uniform float uGlareK; uniform float uToe; uniform float uSharp;
-uniform sampler2D tAO; uniform float uAOK; uniform float uGrade;
+uniform sampler2D tAO; uniform float uAOK; uniform float uGrade; uniform float uCA;
 uniform vec3 uVeil; uniform vec3 uVeilCol;
 varying vec2 vUv;
 ${SRGB}
@@ -341,7 +345,8 @@ vec3 glare(){
   if (k < 1e-3) return vec3(0.0);
   vec2 d = (vUv - uSun.xy) * vec2(uAspect, 1.0);
   float r = length(d), rr = max(r - uSunDisc, 0.0);
-  float g = 0.55 * exp(-rr / 0.012) + 0.05 / (1.0 + rr * rr / (0.07 * 0.07)) + 0.012 / (1.0 + rr * rr / 0.09);
+  // núcleo, aureola (dispersión en el vidrio y en el ojo) y velo amplio que baña el cuadro alrededor del sol
+  float g = 0.55 * exp(-rr / 0.012) + 0.07 / (1.0 + rr * rr / (0.075 * 0.075)) + 0.02 / (1.0 + rr * rr / 0.1);
   vec3 col = vec3(g);
   vec3 sp = vec3(0.0);
   for (int i = 0; i < 3; i++) {
@@ -396,6 +401,17 @@ void main(){
     base = clamp((base + (n + s + w + e) * wgt) / (1.0 + 4.0 * wgt), mn, mx);
   }
   #endif
+  #ifdef CA
+  {
+    // aberración cromática lateral del objetivo: el rojo y el azul se corren en sentidos opuestos, nada en el centro y
+    // ~1 px en las esquinas (crece con el cuadrado de la distancia al eje). Da carácter de lente a los bordes finos
+    // (antenas, marcos, estrellas brillantes) sin ensuciar el centro de la imagen.
+    vec2 dc = vUv - 0.5, da = dc * vec2(uAspect, 1.0);
+    vec2 o = dc * dot(da, da) * uCA;
+    base.r = texture2D(tSrc, vUv - o).r;
+    base.b = texture2D(tSrc, vUv + o).b;
+  }
+  #endif
   vec3 c = toLin(base);
   vec3 add = vec3(0.0);
   #ifdef BLOOM
@@ -439,13 +455,21 @@ void main(){
     c *= ys / max(y, 1e-5);
     y = ys;
   }
-  c = max(mix(vec3(y), c, mix(uSat, 1.0, smoothstep(0.5, 1.0, y))), 0.0);
-  float sh = 1.0 - smoothstep(0.0, 0.14, y), hi = smoothstep(0.25, 1.0, y);
-  c *= mix(vec3(1.0), vec3(0.91, 0.98, 1.10), sh * uGrade);
-  c *= mix(vec3(1.0), vec3(1.06, 1.0, 0.935), hi * uGrade);
-  // viñeteo óptico suave
+  // saturación según el croma (como la «vibrancia» al revés de una LUT de película): los colores apagados (metal, MLI,
+  // la Vía Láctea) suben apenas y los que ya vienen muy saturados (océanos y selvas de un planeta al sol, pantallas,
+  // nebulosas) bajan un poco: la Tierra no se ve de calcomanía y los grises conservan algo de color
+  {
+    float mxc = max(c.r, max(c.g, c.b)), chroma = (mxc - min(c.r, min(c.g, c.b))) / max(mxc, 1e-4);
+    float sat = mix(uSat, 1.0, smoothstep(0.5, 1.0, y)) * (1.0 - uGrade * 0.2 * smoothstep(0.3, 0.85, chroma));
+    c = max(mix(vec3(y), c, sat), 0.0);
+  }
+  // virado partido: sombras hacia el azul petróleo, altas luces hacia el cálido del sol (los medios casi intactos)
+  float sh = 1.0 - smoothstep(0.0, 0.16, y), hi = smoothstep(0.22, 1.0, y);
+  c *= mix(vec3(1.0), vec3(0.88, 0.98, 1.13), sh * uGrade);
+  c *= mix(vec3(1.0), vec3(1.07, 1.0, 0.92), hi * uGrade);
+  // viñeteo óptico (caída natural del objetivo, más marcada hacia las esquinas)
   vec2 q = (vUv - 0.5) * vec2(min(uAspect, 2.2) / 1.7778, 1.0);
-  c *= 1.0 - uVig * pow(clamp(length(q) * 1.3, 0.0, 1.0), 2.4);
+  c *= 1.0 - uVig * pow(clamp(length(q) * 1.3, 0.0, 1.0), 2.2);
   vec3 o = toSrgb(c);
   // tramado triangular (+-1 nivel de 8 bits): sin bandas en los degradados oscuros del cielo y las atmósferas
   vec2 fc = gl_FragCoord.xy + fract(uTime) * vec2(37.0, 17.0);
@@ -470,11 +494,13 @@ export class PostFX {
   toe = 0.004;
   /** Fuerza de la gradación de color (0 = neutra). */
   grade = 1;
+  /** Aberración cromática lateral (0 = apagada; 1 ≈ 1 px de corrimiento en las esquinas). */
+  caK = 1;
   /**
    * Oclusión ambiental de este cuadro: la pide la escena (beginAO → dibuja → endAO) con el radio de muestreo en metros
    * (exterior ~1,6 m: módulos y radios; cabina ~0,22 m: marcos y tablero) y la fuerza. Se apaga sola cada cuadro.
    */
-  ao = { on: false, radius: 1.5, k: 0.8, intensity: 1.6, tanX: 1, tanY: 1 };
+  ao = { on: false, radius: 1.5, k: 0.8, intensity: 1.6, tanX: 1, tanY: 1, reach: 0.07 };
   readonly aoMat = aoNormalMaterial();
   private aoND: THREE.WebGLRenderTarget | null = null;
   private aoA: THREE.WebGLRenderTarget | null = null;
@@ -524,7 +550,7 @@ export class PostFX {
     this.comp = mk(COMP_F, {
       tSrc: { value: null }, tBloom: { value: null }, tVis: { value: this.vis.texture }, uTexel: { value: new THREE.Vector2() },
       uAspect: { value: 1 }, uBloomK: { value: 1 }, uTime: { value: 0 }, uSun: { value: new THREE.Vector4() }, uSunCol: { value: new THREE.Color() },
-      uSunDisc: { value: 0 }, uSpikeAng: { value: 0.27 }, uVig: { value: 0.2 }, uSat: { value: 1.06 },
+      uSunDisc: { value: 0 }, uSpikeAng: { value: 0.27 }, uVig: { value: 0.26 }, uSat: { value: 1.06 }, uCA: { value: 0 },
       uGlareK: { value: this.glareK }, uToe: { value: this.toe }, uSharp: { value: 0 },
       tAO: { value: null }, uAOK: { value: 0 }, uGrade: { value: this.grade },
       uVeil: { value: new THREE.Vector3() }, uVeilCol: { value: new THREE.Color() },
@@ -583,7 +609,7 @@ export class PostFX {
     u.tND.value = nd.texture; (u.uTexel.value as THREE.Vector2).set(1 / nd.width, 1 / nd.height);
     (u.uTan.value as THREE.Vector2).set(a.tanX, a.tanY);
     u.uRadius.value = a.radius; u.uProj.value = nd.height * 0.5 / a.tanY;
-    u.uMaxPx.value = Math.max(12, nd.height * 0.07); u.uK.value = a.intensity;
+    u.uMaxPx.value = Math.max(12, nd.height * a.reach); u.uK.value = a.intensity;
     this.pass(r, this.aoMatAO, A);
     const b = this.aoBlur.uniforms;
     b.tSrc.value = A.texture; (b.uDir.value as THREE.Vector2).set(1 / nd.width, 0);
@@ -704,7 +730,8 @@ export class PostFX {
     // enfoque: el pedido por la calidad (resolución de render < 100 %) más el de la resolución dinámica
     const sharp = Math.min(0.6, (q.sharpen ?? 0) + Math.max(0, 1 - vp) * 0.8), sharpOn = sharp > 0.03 && !q.fxaa;
     const veilOn = q.glare && this.veil.k > 2e-3;
-    const key = `${n > 0}|${glare}|${glare && q.glareFine}|${q.fxaa}|${sharpOn}|${aoOn}|${aoOn && this.aoDebug}|${veilOn}`;
+    const caOn = !!q.ca && this.caK > 0;
+    const key = `${n > 0}|${glare}|${glare && q.glareFine}|${q.fxaa}|${sharpOn}|${aoOn}|${aoOn && this.aoDebug}|${veilOn}|${caOn}`;
     if (key !== this.compKey) {
       this.compKey = key;
       const def: Record<string, string> = {};
@@ -716,6 +743,7 @@ export class PostFX {
       if (q.fxaa) def.FXAA = '';
       if (sharpOn) def.SHARPEN = '';
       if (veilOn) def.VEIL = '';
+      if (caOn) def.CA = '';
       this.comp.defines = def; this.comp.needsUpdate = true;
     }
     const u = this.comp.uniforms;
@@ -728,6 +756,8 @@ export class PostFX {
     u.uSunDisc.value = sun.disc;
     u.uGlareK.value = this.glareK; u.uToe.value = this.toe; u.uSharp.value = sharp;
     u.tAO.value = aoOn ? this.aoB!.texture : null; u.uAOK.value = this.ao.k; u.uGrade.value = this.grade;
+    // ~1,1 px de corrimiento en las esquinas, a cualquier resolución
+    u.uCA.value = this.caK * 2.2 / h;
     (u.uVeil.value as THREE.Vector3).set(this.veil.x, this.veil.y, veilOn ? this.veil.k : 0);
     (u.uVeilCol.value as THREE.Color).copy(this.veil.col);
     this.quad.material = this.comp;

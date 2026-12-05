@@ -80,7 +80,7 @@ function profile(w: number, d: number, ratio: number, groove = false): ProfPt[] 
       // arista: la pintura se gasta y asoma el metal (más claro); las aristas del lado del vidrio, a la sombra del sello
       const edge = Math.sin(Math.PI * t);
       const glassSide = i < 2 ? 0.82 : 1;
-      out.push({ s: s * s * pa[0] + 2 * s * t * p[0] + t * t * pb[0], q: s * s * pa[1] + 2 * s * t * p[1] + t * t * pb[1], ns, nq, tone: glassSide * (1 + 0.45 * edge * (i < 2 ? 0.5 : 1)) * (1 - 0.62 * THREE.MathUtils.smoothstep(Math.abs(ns), 0.7, 0.95)) });   // los flancos (miran al vidrio vecino) llevan la pintura más oscura del canto
+      out.push({ s: s * s * pa[0] + 2 * s * t * p[0] + t * t * pb[0], q: s * s * pa[1] + 2 * s * t * p[1] + t * t * pb[1], ns, nq, tone: glassSide * (1 + 0.45 * edge * (i < 2 ? 0.5 : 1)) * (1 - 0.74 * THREE.MathUtils.smoothstep(Math.abs(ns), 0.7, 0.95)) });   // los flancos (miran al vidrio vecino) llevan la pintura oscura del canal del sello: al sol no forman un filete claro
     }
     if (i === 2 && groove) addGroove();
   }

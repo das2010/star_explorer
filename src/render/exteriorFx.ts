@@ -386,7 +386,8 @@ export function hullPaintPBR() {
       let c: [number, number, number], rough = 0.42 + r() * 0.14, dark = false;
       if (spine) { const v = 0.09 + r() * 0.02; c = [v, v * 1.02, v * 1.08]; rough = 0.62 + r() * 0.1; dark = true; }
       else if (t < 0.14) { const v = 0.36 + r() * 0.06; c = [v, v * 1.01, v * 1.04]; }
-      else { const v = 0.64 + r() * 0.1, w2 = (r() - 0.5) * 0.025; c = [v + w2, v + w2 * 0.3, v - w2 + 0.012]; }
+      // blanco térmico real (albedo ≈ 0,55–0,62 lineal): con el sol de frente no satura y las juntas se siguen leyendo
+      else { const v = 0.52 + r() * 0.09, w2 = (r() - 0.5) * 0.025; c = [v + w2, v + w2 * 0.3, v - w2 + 0.012]; }
       panels.push({ x0, x1, y0: j * rh, y1: (j + 1) * rh, c, rough, dark });
     }
   }
@@ -407,7 +408,7 @@ export function hullPaintPBR() {
       // mugre en la junta y desgaste en los cantos
       const n = nA[(y >> 1) * W2 + (xx >> 1)], wear = d < 16 ? (1 - d / 16) * (n > 0.52 ? (n - 0.52) * 6 : 0) : 0;
       let cr = p.c[0], cg = p.c[1], cb = p.c[2];
-      const grime = (d < 20 ? Math.exp(-d / 5) * 0.4 : 0) + Math.max(-0.04, (nB[(y >> 2) * W4 + (xx >> 2)] - 0.45) * 0.3);   // manchas grandes de uso
+      const grime = (d < 20 ? Math.exp(-d / 5) * 0.4 : 0) + Math.max(-0.05, (nB[(y >> 2) * W4 + (xx >> 2)] - 0.42) * 0.5);   // manchas grandes de uso
       cr *= 1 - grime; cg *= 1 - grime * 1.04; cb *= 1 - grime * 1.12;
       // el fondo de la junta queda en sombra: línea oscura que se sigue leyendo de lejos (con los mipmaps)
       if (d < GW + 0.8) { const k = 0.38 + 0.3 * (d / (GW + 0.8)); cr *= k; cg *= k; cb *= k; }
@@ -807,15 +808,16 @@ function crease(h: Float32Array, W: number, H: number, x0: number, y0: number, a
 export function mliWrinklePBR(seed: number) {
   const W = 1024, H = 2048, r = rng(seed);
   const h = new Float32Array(W * H), cr = new Float32Array(W * H);
-  // pliegues grandes y suaves (sobre todo alrededor del tanque: u)
-  for (let k = 0; k < 46; k++) crease(h, W, H, r() * W, r() * H, (r() - 0.5) * 1.1 + (r() < 0.25 ? Math.PI / 2 : 0), 260 + r() * 700, 28 + r() * 60, (r() < 0.5 ? 1 : -1) * (5 + r() * 7), 1.4);
-  // arrugas medias agudas
-  for (let k = 0; k < 900; k++) {
-    const a = r() * Math.PI, l = 30 + r() * 200, w = 3 + r() * 8, amp = (r() < 0.55 ? 1 : -1) * (1.2 + r() * 2.2);
-    const x0 = r() * W, y0 = r() * H; crease(h, W, H, x0, y0, a, l, w, amp, 1.8); crease(cr, W, H, x0, y0, a, l, w * 0.5, 1, 1);
+  // pliegues grandes y suaves (sobre todo alrededor del tanque: u): la manta de 20 capas es gruesa y forma ondas de
+  // decenas de centímetros, no el arrugado menudo del papel de cocina
+  for (let k = 0; k < 64; k++) crease(h, W, H, r() * W, r() * H, (r() - 0.5) * 1.1 + (r() < 0.25 ? Math.PI / 2 : 0), 320 + r() * 800, 40 + r() * 90, (r() < 0.5 ? 1 : -1) * (7 + r() * 9), 1.3);
+  // arrugas medias: menos, más largas y más anchas (pliegues de 10 a 25 cm)
+  for (let k = 0; k < 340; k++) {
+    const a = r() * Math.PI, l = 70 + r() * 300, w = 6 + r() * 12, amp = (r() < 0.55 ? 1 : -1) * (1.4 + r() * 2.4);
+    const x0 = r() * W, y0 = r() * H; crease(h, W, H, x0, y0, a, l, w, amp, 1.7); crease(cr, W, H, x0, y0, a, l, w * 0.45, 1, 1);
   }
-  // crujido fino
-  for (let k = 0; k < 9000; k++) crease(h, W, H, r() * W, r() * H, r() * Math.PI, 6 + r() * 30, 1.2 + r() * 2, (r() - 0.5) * 1.6, 1.5);
+  // crujido fino: sólo la capa exterior, tenue (de cerca da escala; de lejos no debe leerse)
+  for (let k = 0; k < 2600; k++) crease(h, W, H, r() * W, r() * H, r() * Math.PI, 8 + r() * 34, 1.4 + r() * 2.2, (r() - 0.5) * 0.9, 1.5);
   // puntos de atado cada ≈ 0,6 m con arrugas radiales
   const tacks: [number, number][] = [];
   for (let ty = 0; ty < 8; ty++) for (let tx = 0; tx < 4; tx++) {
@@ -843,7 +845,7 @@ export function mliWrinklePBR(seed: number) {
   for (const [x0, y0] of tacks) { cc.x.fillStyle = '#d8d6cf'; cc.x.beginPath(); cc.x.arc(x0, y0, 5, 0, 7); cc.x.fill(); oc.x.fillStyle = 'rgb(255,200,0)'; oc.x.beginPath(); oc.x.arc(x0, y0, 5, 0, 7); oc.x.fill(); }
   cc.x.font = '700 15px "Segoe UI", Arial, sans-serif'; cc.x.fillStyle = 'rgba(30,34,44,0.85)';
   for (const yy of [H * 0.25, H * 0.75]) cc.x.fillText(`MLI-T${10 + Math.floor(r() * 80)} · 20 CAPAS`, 24, yy);
-  return { map: tex(cc.c), normal: tex(normalCanvas(h, W, H, 0.8), 1, 1, false), orm: tex(oc.c, 1, 1, false) };
+  return { map: tex(cc.c), normal: tex(normalCanvas(h, W, H, 0.62), 1, 1, false), orm: tex(oc.c, 1, 1, false) };
 }
 
 /**
@@ -904,7 +906,7 @@ export function betaClothG() {
     const quilt = dd < 3 ? -2.2 * (1 - dd / 3) : 0.9 * Math.min(1, dd / 26);
     h[i] = weave * 0.5 + quilt;
     const big = fbm(n, x / W * 8, y / H * 8, 3), dirt = fbm(m, x / W * 32, y / H * 32, 2);
-    col[i] = 0.78 + 0.05 * (big - 0.5) - 0.06 * Math.max(0, dirt - 0.55) - (dd < 2 ? 0.05 : 0);
+    col[i] = 0.66 + 0.05 * (big - 0.5) - 0.08 * Math.max(0, dirt - 0.5) - (dd < 2 ? 0.05 : 0);
     ro[i] = 0.86 + 0.06 * (big - 0.5);
   }
   const cc = canvas(W, H), ci = cc.x.createImageData(W, H), oc = canvas(W, H), oi = oc.x.createImageData(W, H);

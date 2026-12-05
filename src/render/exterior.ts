@@ -861,7 +861,24 @@ export function buildShipExterior(): ShipExterior {
 
   // ── 5 · reactor NTR, turbobombas y tobera ──
   // el cuerpo del reactor queda abierto atrás alrededor de la garganta: por ella se ve la cámara y la cara del núcleo
-  const reactor = new THREE.Mesh(new THREE.CylinderGeometry(1.0, 1.05, 1.5, 40, 1, true), M.darkAlu); reactor.rotation.z = Math.PI / 2; reactor.position.x = -14.45; add(reactor);
+  // carcasa del reactor: Inconel con el revenido del calor (pajizo y azul hacia la garganta, a popa), hollín del
+  // contraflujo de la pluma en el borde de popa, regueros y bandas de las abrazaderas (v = 1 a popa)
+  const reactorMat = (() => {
+    const W = 512, H = 256, { c, x } = canvas(W, H), rr = rng(5150), ro = canvas(W, H);
+    x.fillStyle = '#5a5e64'; x.fillRect(0, 0, W, H); ro.x.fillStyle = 'rgb(255,120,190)'; ro.x.fillRect(0, 0, W, H);
+    for (let k = 0; k < 600; k++) { const v = 80 + rr() * 30; x.fillStyle = `rgba(${v},${v + 2},${v + 6},0.25)`; x.fillRect(rr() * W, rr() * H, 1 + rr() * 30, 1); }
+    const gr = x.createLinearGradient(0, 0, 0, H);
+    gr.addColorStop(0, 'rgba(40,46,110,0.55)'); gr.addColorStop(0.18, 'rgba(110,70,120,0.4)'); gr.addColorStop(0.38, 'rgba(176,130,60,0.38)'); gr.addColorStop(0.62, 'rgba(150,120,80,0.1)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+    x.fillStyle = gr; x.fillRect(0, 0, W, H);
+    const sg = x.createLinearGradient(0, 0, 0, H * 0.3); sg.addColorStop(0, 'rgba(14,12,10,0.75)'); sg.addColorStop(1, 'rgba(14,12,10,0)'); x.fillStyle = sg; x.fillRect(0, 0, W, H * 0.3);
+    for (let k = 0; k < 70; k++) { const x0 = rr() * W, l = 20 + rr() * 110; const g2 = x.createLinearGradient(0, 0, 0, l); g2.addColorStop(0, 'rgba(20,16,12,0.45)'); g2.addColorStop(1, 'rgba(20,16,12,0)'); x.fillStyle = g2; x.fillRect(x0, 0, 1.5 + rr() * 4, l); }
+    for (const y of [0.3, 0.72]) { x.fillStyle = 'rgba(30,32,36,0.9)'; x.fillRect(0, H * y, W, 7); x.fillStyle = 'rgba(170,174,180,0.5)'; x.fillRect(0, H * y, W, 1.5); ro.x.fillStyle = 'rgb(255,90,230)'; ro.x.fillRect(0, H * y, W, 7); }
+    for (let k = 0; k < 20; k++) for (const y of [0.3, 0.72]) { x.fillStyle = '#9a9ea4'; x.beginPath(); x.arc((k + 0.5) * W / 20, H * y + 3.5, 2.2, 0, 7); x.fill(); }
+    const sr = ro.x.createLinearGradient(0, 0, 0, H * 0.3); sr.addColorStop(0, 'rgba(255,235,40,0.9)'); sr.addColorStop(1, 'rgba(255,235,40,0)'); ro.x.fillStyle = sr; ro.x.fillRect(0, 0, W, H * 0.3);   // el hollín: áspero y no metálico
+    const t = tex(c), to = tex(ro.c, 1, 1, false);
+    return new THREE.MeshStandardMaterial({ map: t, roughnessMap: to, metalnessMap: to, roughness: 1, metalness: 1 });
+  })();
+  const reactor = new THREE.Mesh(new THREE.CylinderGeometry(1.0, 1.05, 1.5, 40, 1, true), reactorMat); reactor.rotation.z = Math.PI / 2; reactor.position.x = -14.45; add(reactor);
   // tapas: material liso propio (el microrrelieve cepillado del aluminio oscuro se veía en bloques sobre una cara plana)
   { const capMat = new THREE.MeshStandardMaterial({ color: 0x4a4f57, roughness: 0.55, metalness: 0.7 });
     const fc = new THREE.Mesh(new THREE.CircleGeometry(1.05, 40), capMat); fc.rotation.y = Math.PI / 2; fc.position.x = -13.7; add(fc);
@@ -940,20 +957,27 @@ export function buildShipExterior(): ShipExterior {
         float turb = 0.7 + 0.6 * vn(vec2(vUv.x * 22.0, along * 14.0 / uLen - uTime * 9.0)) * vn(vec2(vUv.x * 9.0 + 3.0, along * 5.0 / uLen - uTime * 4.0));
         float a; vec3 col;
         if (uLayer > 1.5) {          // hilo caliente: blanco, corto, satura (el posproceso le da el resplandor)
-          // diamantes de choque: nudos brillantes cada ≈ 1,3 diámetros de salida, cada vez más débiles y difusos
-          float ph = along * 3.6 + 0.18;
-          float knot = pow(0.5 + 0.5 * cos(ph * 6.2832), 10.0 - 6.0 * along) * exp(-along * 1.6);
-          float bands = 1.0 + 0.55 * knot;
-          a = exp(-along * 2.0) * smoothstep(0.0, 0.04, along) * bands * pow(vFacing, 1.6) * (0.9 + 0.1 * sin(uTime * 83.0 + ang * 3.0));
-          col = mix(vec3(1.0, 0.98, 0.95), vec3(0.75, 0.85, 1.0), smoothstep(0.1, 0.7, along));
+          // diamantes de choque: nudos brillantes cada ≈ 1,3 diámetros de salida, cada vez más débiles y difusos. Entre
+          // nudos el chorro se angosta (sólo el eje brilla: exponente alto sobre el espesor) y en cada nudo se ensancha:
+          // así la cadena se lee como rombos y no como un tubo con bandas
+          float ph = along * 4.4 + 0.12;
+          float knot = pow(0.5 + 0.5 * cos(ph * 6.2832), 6.0 - 3.0 * along) * exp(-along * 1.9);
+          float bands = 0.55 + 1.1 * knot;
+          float waist = mix(5.0, 1.3, knot);
+          a = exp(-along * 2.4) * smoothstep(0.0, 0.03, along) * bands * pow(vFacing, waist) * (0.9 + 0.1 * sin(uTime * 83.0 + ang * 3.0));
+          // de la boca al final: blanco cálido (el gas más caliente, con trazas del núcleo) → blanco azulado → violeta
+          col = mix(vec3(1.0, 0.93, 0.84), vec3(0.78, 0.86, 1.0), smoothstep(0.05, 0.45, along));
+          col = mix(col, vec3(0.62, 0.55, 1.0), smoothstep(0.5, 1.0, along));
         } else if (uLayer > 0.5) {   // núcleo: bandas de expansión tenues que se apagan aguas abajo
           float bands = 1.0 + 0.7 * pow(0.5 + 0.5 * cos((along * 5.76 + 0.18) * 6.2832), 6.0) * exp(-along * 2.0);
           a = exp(-along * 2.1) * smoothstep(0.0, 0.03, along) * bands * (0.85 + 0.3 * turb);
           col = mix(vec3(0.82, 0.9, 1.0), vec3(0.45, 0.55, 1.0), smoothstep(0.0, 0.7, along));
         } else {                     // envolvente: azul violácea, ancha, con turbulencia y estrías de la película de refrigeración
           float streak = 0.82 + 0.18 * sin(ang * 18.0 + vn(vec2(along * 3.0, uTime * 0.7)) * 2.0);
-          a = exp(-along * 3.2) * smoothstep(0.0, 0.02, along) * turb * streak;
-          col = mix(vec3(0.55, 0.62, 1.0), vec3(0.42, 0.36, 0.95), smoothstep(0.1, 0.8, along));
+          // bordes blandos: el volumen se disuelve hacia la piel del cono (nada de silueta de cilindro)
+          a = exp(-along * 3.2) * smoothstep(0.0, 0.02, along) * turb * streak * smoothstep(0.05, 0.6, vFacing);
+          // el hidrógeno caliente emite en H-alfa y H-beta: el borde de la envolvente vira al violeta rosado
+          col = mix(vec3(0.55, 0.62, 1.0), vec3(0.62, 0.4, 0.95), smoothstep(0.1, 0.8, along));
         }
         a *= uT * th;
         gl_FragColor = vec4(col * a, a);
@@ -1639,13 +1663,13 @@ export function buildShipExterior(): ShipExterior {
 
   // reflejo del entorno por material: los metales pulidos y el vidrio reflejan mucho; la pintura y la tela, poco
   const ENV_K = new Map<THREE.Material, number>([
-    [M.alu, 1.0], [M.darkAlu, 0.9], [M.shield, 1.0], [M.mliTank, 1.15], [coneMat, 1.15], [M.radOSR, 1.2], [M.mliGold, 1.1], [M.nozzle, 0.6], [M.nozzleIn, 0.7], [M.throatCu, 1.0], [M.coreFace, 0.15], [rcsBellMat, 1.0], [rcsTileMat, 0.3], [M.glass, 1.6],
+    [M.alu, 1.0], [M.darkAlu, 0.9], [reactorMat, 0.9], [M.shield, 1.0], [M.mliTank, 1.15], [coneMat, 1.15], [M.radOSR, 1.2], [M.mliGold, 1.1], [M.nozzle, 0.6], [M.nozzleIn, 0.7], [M.throatCu, 1.0], [M.coreFace, 0.15], [rcsBellMat, 1.0], [rcsTileMat, 0.3], [M.glass, 1.6],
     [M.hull, 0.35], [M.beta, 0.12], [M.rad, 0.45], [M.graphite, 0.35], [M.black, 0.25], [M.stripe, 0.3],
   ]);
   // relleno difuso y contraluz de Fresnel en todos los materiales de la nave; variación a gran escala (en espacio del
   // objeto) en la pintura, la lámina del tanque y los espejos de los radiadores, que rompe la repetición de las teselas
   const lookU = shipLookUniforms();
-  { const MACRO = new Map<THREE.Material, [number, number]>([[M.hull, [0.5, 0.45]], [M.mliTank, [1, 0.42]], [coneMat, [1, 0.42]], [M.radOSR, [0.5, 0.6]], [M.rad, [0.6, 0.5]]]);
+  { const MACRO = new Map<THREE.Material, [number, number]>([[M.hull, [0.8, 0.45]], [M.beta, [0.6, 0.5]], [M.mliTank, [1, 0.42]], [coneMat, [1, 0.42]], [M.radOSR, [0.5, 0.6]], [M.rad, [0.6, 0.5]]]);
     const seen = new Set<THREE.Material>();
     g.traverse(o => {
       const mm = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
@@ -1720,7 +1744,7 @@ export function buildShipExterior(): ShipExterior {
       ringMat.emissive.setRGB(0.012 * seamMat.opacity, 0.008 * seamMat.opacity, 0.03 * seamMat.opacity);   // el cuerpo apenas se tiñe: la luz es de las partículas
       // tobera y pluma
       const thr = act ? act.thrustMain / SHIP.main.thrust : 0;
-      nozzleHeat += ((thr > 0.001 ? 0.35 + 0.65 * thr : 0) - nozzleHeat) * Math.min(1, dt * (thr > 0.001 ? 0.25 : 0.02));
+      nozzleHeat += ((thr > 0.001 ? 0.45 + 0.55 * thr : 0) - nozzleHeat) * Math.min(1, dt * (thr > 0.001 ? 0.6 : 0.02));   // la extensión de niobio llega al rojo en pocos segundos
       // rojo opaco → naranja con la temperatura (radiación de cuerpo negro de la extensión enfriada por radiación)
       // cada punto de la tobera brilla según su temperatura (perfil × calor): la extensión enfriada por radiación pasa
       // del blanco amarillento junto a la junta al rojo opaco en la salida, y al apagar se enfría hacia el rojo
@@ -1734,7 +1758,7 @@ export function buildShipExterior(): ShipExterior {
       plumeLayers.forEach((pl, i) => {
         pl.m.visible = tv > 0;
         if (!pl.m.visible) return;
-        pl.mat.uniforms.uT.value = tv * [0.28, 0.6, 0.75][i] * (i === 2 ? 0.6 + 0.4 * thr : 1) * (0.96 + 0.04 * Math.sin(now * 37 + i));
+        pl.mat.uniforms.uT.value = tv * [0.36, 0.6, 0.8][i] * (i === 2 ? 0.6 + 0.4 * thr : 1) * (0.96 + 0.04 * Math.sin(now * 37 + i));
         pl.mat.uniforms.uTime.value = now; pl.mat.uniforms.uLen.value = stretch;
         pl.m.scale.set(1, stretch, 1); pl.m.position.x = EXIT_X - pl.L / 2 * stretch;
       });

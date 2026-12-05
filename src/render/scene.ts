@@ -74,7 +74,12 @@ export class CockpitScene {
   private sunHalo: THREE.Sprite;
   cockpit: Cockpit;
   private planetShine = new THREE.DirectionalLight(0xffffff, 0);
-  private interiorAmbient = new THREE.AmbientLight(0x26303f, 0.09);
+  /** Relleno interior (capa de la cabina): no plano sino con dirección, como la luz real de una cabina, que llega de
+   *  arriba (plafones, el techo vidriado) y apenas de abajo (el piso oscuro): lo de arriba del tablero y las consolas
+   *  queda más claro que lo de abajo, y las piezas tienen volumen en vez de flotar en un gris parejo. El «cielo» sigue
+   *  al techo de la nave (ver render). */
+  private interiorAmbient = new THREE.HemisphereLight(0x26303f, 0x26303f, 0.09);
+  private interiorTone = new THREE.Color(0x26303f);
   /** Intensidad del relleno exterior (skyFill). */
   skyFillK = 0.7;
   /** Relleno exterior (capa 0): luz difusa del cielo, la Vía Láctea y la dispersión del propio casco, orientada con el
@@ -86,7 +91,7 @@ export class CockpitScene {
    *  bordes del lado en sombra, como el «kicker» de la fotografía de producto. */
   private rimLight = new THREE.DirectionalLight(0x9db8ff, 0);
   /** Intensidad del contraluz exterior. */
-  rimK = 0.32;
+  rimK = 0.4;
   /** Oclusión ambiental: lo que no se dibuja en la pasada de normales (transparentes, puntos, sprites, espejos y
    *  pantallas con su propio dibujo), por raíz; y el estado de visibilidad a restaurar. */
   private aoSkip = new Map<THREE.Object3D, THREE.Object3D[]>();
@@ -415,7 +420,7 @@ export class CockpitScene {
       const t = this.tier;
       // enfoque adaptativo sólo cuando se dibuja con menos resolución que la pantalla (Media 80 %, Baja 60 %)
       // oclusión ambiental: Baja sin ella; Media 8 muestras, Alta 12, Ultra 16 (a media resolución)
-      this.post.quality = { bloomLevels: [4, 5, 6, 7][t], glare: o.glow, glareFine: t >= 2, fxaa: !this.msaa, sharpen: THREE.MathUtils.clamp((1 - o.renderScale) * 1.4, 0, 0.55), aoSamples: [0, 8, 12, 16][t] };
+      this.post.quality = { bloomLevels: [4, 5, 6, 7][t], glare: o.glow, glareFine: t >= 2, fxaa: !this.msaa, sharpen: THREE.MathUtils.clamp((1 - o.renderScale) * 1.4, 0, 0.55), aoSamples: [0, 8, 12, 16][t], ca: t >= 2 };
     }
     this.userExposure = o.exposure;
     this.glow = o.glow;
@@ -606,7 +611,7 @@ export class CockpitScene {
     const ext = this.external;
     // vista externa: el encuadre de la sombra sigue a la cámara (de cerca, más resolución sobre lo que se mira)
     const rs = this.roomSpec;
-    const half = ext ? Math.round(Math.max(7, Math.min(70, this.extS.dist * 0.7 + this.extS.target.length() * 0.3))) : rs ? rs.shadowHalf : 1.6, reach = ext ? 60 : rs ? rs.shadowHalf * 2 : 4;
+    const half = ext ? Math.round(Math.max(7, Math.min(70, this.extS.dist * 0.7 + this.extS.target.length() * 0.3))) : rs ? rs.shadowHalf : 2.1, reach = ext ? 60 : rs ? rs.shadowHalf * 2 : 5;
     this.shipShadowHalf = half;
     // con una estación en el encuadre de la sombra, lo fija fitStationShadow (más abajo, cuando ya se ubicaron los cuerpos)
     const stFit = ext && !!this.stShadow;
@@ -760,10 +765,18 @@ export class CockpitScene {
     const sl = this.cockpit.sunDirLocal;
     const sunIn = sl ? Math.max(0, Math.min(1, (sl.z + 0.25) * 1.3)) * Math.max(0, Math.min(1, sl.x + 0.7)) * Math.min(1, this.sunLight.intensity / 2.5) : 0;
     this.bounceK += (sunIn - this.bounceK) * Math.min(1, dtReal * 3);
-    this.interiorAmbient.color.lerp(this.cockpit.night ? AMB_NIGHT : AMB_DAY, Math.min(1, dtReal * 4));
-    if (this.bounceK > 0.01) this.interiorAmbient.color.lerp(this.tmpBounce.copy(this.sunLight.color).multiplyScalar(0.55).lerp(AMB_DAY, 0.35), this.bounceK * 0.7);
+    const tone = this.interiorTone;
+    tone.lerp(this.cockpit.night ? AMB_NIGHT : AMB_DAY, Math.min(1, dtReal * 4));
+    if (this.bounceK > 0.01) tone.lerp(this.tmpBounce.copy(this.sunLight.color).multiplyScalar(0.55).lerp(AMB_DAY, 0.35), this.bounceK * 0.7);
+    // de arriba ~1,35× el tono, de abajo ~0,5× (en promedio, lo mismo que el relleno parejo de antes); la luz rebotada del
+    // sol que entra por el parabrisas llega sobre todo de abajo y adelante (el tablero iluminado): achica la diferencia
+    const ia = this.interiorAmbient;
+    ia.color.copy(tone).multiplyScalar(1.35 - 0.2 * this.bounceK);
+    ia.groundColor.copy(tone).multiplyScalar(0.5 + 0.3 * this.bounceK);
+    const upW = this.tmpSun.set(0, 0, 1).applyQuaternion(rig.quaternion);
+    ia.position.copy(upW);
     // (de día algo más: con la oclusión ambiental el relleno ya no es plano, los rincones y marcos se hunden solos)
-    this.interiorAmbient.intensity += ((this.cockpit.night ? 0.045 : 0.125) + 0.22 * this.bounceK - this.interiorAmbient.intensity) * Math.min(1, dtReal * 4);
+    ia.intensity += ((this.cockpit.night ? 0.045 : 0.12) + 0.22 * this.bounceK - ia.intensity) * Math.min(1, dtReal * 4);
     this.finish(dtReal);
   }
 
@@ -844,7 +857,9 @@ export class CockpitScene {
           const edgeDir = new THREE.Vector3(cx * tX, cy * tY, -1).normalize();
           const a = edgeDir.angleTo(sv);   // rad fuera del cuadro
           const kSun = THREE.MathUtils.clamp(0.6 + 0.22 * lf0, 0.12, 1.25);
-          veil.k = kSun * Math.min(1, illum) * Math.exp(-a / 0.2) * THREE.MathUtils.smoothstep(e, 1.0, 1.15);
+          // dos escalas: la dispersión cercana (el sol apenas fuera del borde) y una cola amplia de las lentes y el parasol
+          // que llega hasta ~60° afuera: un degradado tenue de exposición hacia el lado del sol (la luz «tiene un lado»)
+          veil.k = kSun * Math.min(1, illum) * (0.8 * Math.exp(-a / 0.2) + 0.32 * Math.exp(-a / 0.55)) * THREE.MathUtils.smoothstep(e, 1.0, 1.15);
           // centro virtual: más allá del borde, en la dirección del sol (unidades de uv)
           const L = Math.hypot(nx, ny), off = 0.15 + a * 1.4;
           veil.x = (cx + nx / L * off) * 0.5 + 0.5; veil.y = (cy + ny / L * off) * 0.5 + 0.5;
@@ -1017,10 +1032,12 @@ export class CockpitScene {
         if (m.cov > 0.03 && Number.isFinite(m.logL)) {
           let k = m.k * this.meterKey / Math.pow(2, m.logL);
           // techo: blancos de la nave al sol casi saturados, o un planeta brillante que ocupa el cuadro
-          if (m.hot > 0.015 || m.clip > 0.02) k = Math.min(k, m.k * (m.hot > 0.05 || m.clip > 0.06 ? 0.95 : 1));
+          // (un sujeto oscuro y grande, como una estación de espaldas al sol, no debe quemar por subir la exposición la
+          // nave blanca acoplada a la luz de los reflectores: con una fracción chica ya casi saturada, no se sube más)
+          if (m.hot > 0.006 || m.clip > 0.02) k = Math.min(k, m.k * (m.hot > 0.04 || m.clip > 0.06 ? 0.95 : 1));
           // un planeta de día detrás de la nave fija la exposición (como en las fotos desde la órbita: la Tierra con sus
           // tonos, no lavada; la nave queda donde caiga)
-          const kMax = THREE.MathUtils.lerp(1.9, 1.05, THREE.MathUtils.smoothstep(m.bg, 0.04, 0.25));
+          const kMax = THREE.MathUtils.lerp(1.75, 1.05, THREE.MathUtils.smoothstep(m.bg, 0.04, 0.25));
           this.meterWant = THREE.MathUtils.clamp(k, 0.8, kMax);
         } else this.meterWant = 1;
       }
@@ -1191,7 +1208,7 @@ export class CockpitScene {
     this.camera.layers.set(COCKPIT_LAYER);
     r.render(this.scene, this.camera);
     // oclusión de la cabina (marcos, tablero, consola, asiento): no en la sala de mando ni en el túnel de acople
-    if (this.cockpit.rig.visible) this.aoPass(COCKPIT_LAYER, [this.cockpit.rig], 0.26);
+    if (this.cockpit.rig.visible) this.aoPass(COCKPIT_LAYER, [this.cockpit.rig], 0.36);
     this.camera.layers.set(0);
   }
 
@@ -1225,7 +1242,10 @@ export class CockpitScene {
     const t = Math.tan(this.camera.fov * Math.PI / 360);
     post.ao.tanY = t; post.ao.tanX = t * this.camera.aspect; post.ao.radius = radius;
     // la cabina, más suave en lo que da el sol (los marcos ya proyectan su sombra); afuera, el contacto entre módulos
-    post.ao.k = (layer === 0 ? 0.85 : 0.85) * this.aoScale; post.ao.intensity = layer === 0 ? 2.8 : 2.5;
+    // en la cabina, además, un alcance en pantalla mayor (marcos y consolas a menos de un metro: el radio en píxeles es
+    // grande) y más fuerza: los rincones del tablero, la base de los parantes y las juntas de los paneles se hunden
+    post.ao.k = (layer === 0 ? 0.85 : 0.95) * this.aoScale; post.ao.intensity = layer === 0 ? 2.8 : 3.4;
+    post.ao.reach = layer === 0 ? 0.07 : 0.13;
     const layersWas = this.camera.layers.mask;
     this.camera.layers.set(layer);
     this.scene.overrideMaterial = post.aoMat;

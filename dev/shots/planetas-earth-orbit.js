@@ -8,11 +8,27 @@ const sim = D.sim, T = D.THREE, S = D.scene;
 const sys = sim.u.sys(sim.ship.systemId), R = sys.byId.get('sol-d').radius, rp = sys.byId.get('sol-d').surface.rotationPeriod;
 const rad = Math.PI / 180;
 const P = globalThis.__planetasEarthOrbit ?? {};
-const LATc = (P.latc ?? 58) * rad, LONc = (P.lonc ?? -57) * rad, SUN_EL = (P.sunEl ?? 9) * rad;   // dónde y a qué altura está el sol
+const LATc = (P.latc ?? 58) * rad, LONc = (P.lonc ?? -57) * rad, SUN_EL = (P.sunEl ?? 5) * rad;   // dónde y a qué altura está el sol
 const LAT = (P.lat ?? 47) * rad, LON = (P.lon ?? -70) * rad, ALT = (P.alt ?? 600) * 1e3, TILT = P.tilt ?? 1.2, AZ = (P.az ?? 38) * rad;
 const geo = (la, lo) => new T.Vector3(Math.cos(la) * Math.cos(lo), Math.sin(la), -Math.cos(la) * Math.sin(lo));
 // fecha: la deriva de las nubes (uTime × 0,05 vueltas) vuelve a cero cada 1000 días de rotación
 sim.t = Math.ceil(sim.t / (1000 * rp)) * 1000 * rp + (P.dayOff ?? 0) * rp;
+// la estación: de los próximos cuatro múltiplos de 1000 días (cada uno corre la fecha ≈ 270 días en el año) el que deja
+// el sol más cerca de DEC (verano boreal: Groenlandia al sol de la mañana, el sudoeste todavía de noche)
+{
+  D.frames(2, 16);
+  const DEC = (P.dec ?? 14) * rad;
+  let best = sim.t, bd = Infinity;
+  for (let k = 0; k < 4; k++) {
+    const tk = sim.t + k * 1000 * rp;
+    const E = sys.stateOf('sol-d', tk), Su = sys.stateOf(sys.star.id, tk);
+    // el eje de la Tierra en el mundo: el +Y de la malla (fijo en el espacio, salvo la precesión)
+    const pole = new T.Vector3(0, 1, 0).applyQuaternion(S.planetVis.get('sol-d').mesh.quaternion);
+    const dec = Math.asin(new T.Vector3(Su.r.x - E.r.x, Su.r.y - E.r.y, Su.r.z - E.r.z).normalize().dot(pole));
+    if (Math.abs(dec - DEC) < bd) { bd = Math.abs(dec - DEC); best = tk; }
+  }
+  sim.t = best;
+}
 // la hora: el sol a SUN_EL sobre el horizonte del ciclón, por la mañana (subsolar al este)
 for (let it = 0; it < 5; it++) {
   D.frames(2, 16);
@@ -38,7 +54,7 @@ const f = u.clone().negate().multiplyScalar(Math.cos(TILT)).addScaledVector(hz, 
 const yv = new T.Vector3().crossVectors(u, f).normalize(), zv = new T.Vector3().crossVectors(f, yv);
 const qq = new T.Quaternion().setFromRotationMatrix(new T.Matrix4().makeBasis(f, yv, zv));
 sim.ship.q = { x: qq.x, y: qq.y, z: qq.z, w: qq.w }; sim.ship.w = { x: 0, y: 0, z: 0 }; sim.ap.point = 'hold'; sim.ap.holdQ = null;
-S.external = true; S.extYaw = Math.PI + (P.yaw ?? 0.42); S.extPitch = P.pitch ?? 0.2; S.extDist = P.dist ?? 95;
+S.external = true; S.extYaw = Math.PI + (P.yaw ?? 0.42); S.extPitch = P.pitch ?? 0.3; S.extDist = P.dist ?? 150;
 sim.flags.inTidal = true;   // ya adentro de la zona de marea: sin la alarma de entrada en el cuadro
 D.frames(30, 50);
 // mapas máximos: esperar a que lleguen (hasta 25 s)

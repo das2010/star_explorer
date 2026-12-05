@@ -9,6 +9,7 @@ const s = new T.Vector3(Su.r.x - P.r.x, Su.r.y - P.r.y, Su.r.z - P.r.z).normaliz
 const pole = new T.Vector3(0, 1, 0).applyQuaternion(S.planetVis.get('sol-g').mesh.quaternion).normalize();
 const sp = s.clone().addScaledVector(pole, -s.dot(pole)).normalize(), w = new T.Vector3().crossVectors(pole, sp);
 const sg = Math.sign(s.dot(pole) || 1);
+console.warn(`elevación del sol sobre los anillos ${(Math.asin(s.dot(pole)) * 180 / Math.PI).toFixed(1)}°`);
 const AZ = 1.25, EL = 0.3 * sg, DIST = 3.8, TURN = -0.45;   // azimut desde el sol, elevación sobre los anillos, distancia (radios), giro de la proa
 const u = sp.clone().multiplyScalar(Math.cos(AZ) * Math.cos(EL)).addScaledVector(w, Math.sin(AZ) * Math.cos(EL)).addScaledVector(pole, Math.sin(EL)).normalize();
 sim.ship.r = { x: P.r.x + u.x * R * DIST, y: P.r.y + u.y * R * DIST, z: P.r.z + u.z * R * DIST }; sim.ship.v = { ...P.v };

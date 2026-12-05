@@ -22,6 +22,7 @@ import { NOISE } from './planets.ts';
 const R = 140;          // m: radio del túnel
 const FAR = 2800;       // m: fondo del túnel (punto de fuga)
 const NP = 9000;        // estelas
+const NBEAM = 320;      // haces de luz anchos
 const NNEB = 7;         // nebulosas a la vez
 const NBOLT = 5;        // descargas a la vez
 const NBH = 2;          // agujeros negros a la vez
@@ -101,7 +102,8 @@ vec3 plasma(float x, float a, float layer, vec2 fw){
   float far = smoothstep(1100.0, 2400.0, x);
   float dust = layer > 0.5 ? 0.0 : (1.0 - far) * smoothstep(0.5, 0.78, fbm(qw * vec3(2.2, 2.2, 1.4) + 3.0, 2) * 0.5 + 0.5) * 0.8;
   float em = pow(smoothstep(0.24, 0.88, dens), 1.5) * 1.6;
-  fil *= 1.0 - 0.7 * far;
+  // de lejos, vistas de canto, las hebras se apretaban en arrugas brillantes alrededor del destello: se apagan antes
+  fil *= 1.0 - 0.92 * smoothstep(650.0, 1700.0, x);
   float d = clamp(dens * 0.78 + fil * 0.3, 0.0, 1.0);
   vec3 col = pal(d, warm) * em;
   col += pal(0.7, warm * 0.6) * (fil * 0.7 * smoothstep(0.25, 0.65, dens) + fil2 * 0.7 * smoothstep(0.35, 0.7, dens));
@@ -205,16 +207,16 @@ void main(){
   if (r > 1.0) discard;
   vec2 cs = vUv / max(r, 1e-4);
   // destello en capas (el cuadro cubre ≈ ±40°): un punto casi blanco que satura, un halo medio tibio y uno ancho frío
-  float core = exp(-r * r * 9000.0) * 6.0 + exp(-r * r * 900.0) * 2.2 + exp(-r * r * 120.0) * 0.5;
-  float halo = exp(-r * 11.0) * 0.32 + exp(-r * 3.5) * 0.07;
+  float core = exp(-r * r * 9000.0) * 6.0 + exp(-r * r * 900.0) * 2.6 + exp(-r * r * 260.0) * 1.1 + exp(-r * r * 60.0) * 0.35;
+  float halo = exp(-r * 9.0) * 0.42 + exp(-r * 3.5) * 0.09;
   // haces de luz que salen del centro: anchos y suaves (pocos), medios y finos (muchos), de largo desparejo; giran
   // despacio y titilan
   float n0 = snoise(vec3(cs * 3.0, uTime * 0.07 + 2.0)) * 0.5 + 0.5;
   float n1 = snoise(vec3(cs * 11.0, uTime * 0.18)) * 0.5 + 0.5;
   float n2 = snoise(vec3(cs * 38.0, uTime * 0.3 + 5.0)) * 0.5 + 0.5;
   float n3 = snoise(vec3(cs * 90.0, uTime * 0.5 + 9.0)) * 0.5 + 0.5;
-  float rays = pow(n1, 5.0) * 0.55 * exp(-r * (2.2 + 3.0 * (1.0 - n0)))
-             + pow(n2, 10.0) * 0.9 * exp(-r * (3.5 + 4.0 * (1.0 - n0)))
+  float rays = pow(n1, 5.0) * 0.8 * exp(-r * (2.2 + 3.0 * (1.0 - n0)))
+             + pow(n2, 10.0) * 1.2 * exp(-r * (3.5 + 4.0 * (1.0 - n0)))
              + pow(n3, 18.0) * 1.1 * exp(-r * 6.0);
   rays *= smoothstep(0.0, 0.025, r);
   vec3 rc = mix(vec3(1.0, 0.92, 0.8), vec3(0.62, 0.78, 1.0), smoothstep(0.04, 0.4, r));
@@ -345,7 +347,7 @@ void main(){
 // ≈ 0,1 s). Todo en la GPU: cada una es un cuadro entre su cabeza y su cola, proyectado en pantalla con un ancho en
 // píxeles (mín. ~1 px; lo que le falta de ancho se paga en brillo, así las lejanas no titilan) ──
 const STREAK_V = /* glsl */`${LOGV}
-uniform float uTravel, uLen, uHalfH;
+uniform float uTravel, uLen, uHalfH, uMaxW, uHaloW, uSpan;
 attribute vec2 aCorner;            // x: 0 cabeza … 1 cola · y: −1 … 1 de lado a lado
 attribute vec4 aP;                 // fase (0…1), radio, ángulo, factor de velocidad
 attribute vec3 aCol; attribute float aW;
@@ -354,7 +356,7 @@ void main(){
   float span = ${(FAR + 650).toFixed(1)};
   float x = ${(FAR + 250).toFixed(1)} - mod(aP.x * span + uTravel * aP.w * 560.0, span);
   vec3 h = vec3(x, cos(aP.z) * aP.y, sin(aP.z) * aP.y);
-  vec4 vh = modelViewMatrix * vec4(h, 1.0), vt = modelViewMatrix * vec4(h + vec3(uLen * aP.w, 0.0, 0.0), 1.0);
+  vec4 vh = modelViewMatrix * vec4(h, 1.0), vt = modelViewMatrix * vec4(h + vec3(uLen * aP.w * uSpan, 0.0, 0.0), 1.0);
   // recorte contra un plano cercano (una estela que pasa junto a la cámara sigue visible hasta su cola)
   float zn = -0.6;
   vA = 0.0; vC = aCol; vQ = aCorner;
@@ -369,9 +371,9 @@ void main(){
   // ancho del núcleo en píxeles ∝ 1/z (las cercanas, gruesas; las lejanas, hilos): lo que no llega a un píxel se paga
   // en brillo. El cuadro es más ancho que el núcleo: lleva un halo gaussiano suave alrededor (luz dispersada)
   float px = aW * projectionMatrix[1][1] * uHalfH / max(0.6, -(aCorner.x < 0.5 ? vh.z : vt.z));
-  float pc = clamp(px, 0.75, 9.0);
+  float pc = clamp(px, 0.75, uMaxW);
   vA = min(1.0, px / pc);
-  float hw = pc * 3.2 + 1.2;
+  float hw = pc * uHaloW + 1.2;
   vH = pc / hw;
   vec4 c = aCorner.x < 0.5 ? ch : ct;
   vec2 off = (vec2(-d.y, d.x) * aCorner.y * hw + d * (aCorner.x < 0.5 ? -1.0 : 1.0) * pc * 1.5) / uHalfH;
@@ -382,15 +384,18 @@ void main(){
   #include <logdepthbuf_vertex>
 }`;
 const STREAK_F = /* glsl */`${LOGF}
-uniform float uK; varying vec3 vC; varying vec2 vQ; varying float vA; varying float vH;
+uniform float uK, uCoreK, uHaloK; varying vec3 vC; varying vec2 vQ; varying float vA; varying float vH;
 void main(){
   #include <logdepthbuf_fragment>
   // perfil gaussiano: núcleo HDR (se satura a blanco, como en la película) y halo del color de la estela
   float y = vQ.y / vH;
   float core = exp(-y * y * 1.4), halo = exp(-vQ.y * vQ.y * 4.5);
-  float along = pow(1.0 - vQ.x, 1.4) * (0.35 + 0.65 * smoothstep(1.0, 0.0, vQ.x));
+  // la cabeza aparece sin borde duro; la cola se apaga despacio (exposición de la cámara)
+  float along = pow(1.0 - vQ.x, 1.4) * (0.35 + 0.65 * smoothstep(1.0, 0.0, vQ.x)) * smoothstep(0.0, 0.05, vQ.x);
   float a = along * vA * uK;
-  vec3 c = (1.0 - exp(-vC * core * a * 1.6)) + vC * halo * a * 0.16;
+  // corrimiento Doppler a lo largo de la estela: la cabeza (lo que viene) azulada, la cola (lo que se va) rojiza
+  vec3 dop = mix(vec3(0.8, 0.92, 1.18), vec3(1.14, 0.9, 0.74), smoothstep(0.0, 1.0, vQ.x));
+  vec3 c = (1.0 - exp(-vC * dop * core * a * 1.6)) * uCoreK + vC * dop * halo * a * uHaloK;
   gl_FragColor = vec4(c, 1.0);
 }`;
 
@@ -469,7 +474,10 @@ export class WarpTunnel {
   /** Sacudón pendiente (0…1): lo toma la cabina (golpe de cámara) y el sonido (impacto en la estructura). */
   takeJolt(): number { const j = this.jolt; this.jolt = 0; return j; }
   private ptU = { uScale: { value: 380 }, uK: { value: 0 } };
-  private streakU = { uTravel: { value: 0 }, uLen: { value: 60 }, uHalfH: { value: 450 }, uK: { value: 0 } };
+  private streakU = { uTravel: { value: 0 }, uLen: { value: 60 }, uHalfH: { value: 450 }, uK: { value: 0 }, uMaxW: { value: 9 }, uHaloW: { value: 3.2 }, uSpan: { value: 1 }, uCoreK: { value: 1 }, uHaloK: { value: 0.16 } };
+  // haces: pocas estelas anchas y largas, sin núcleo (sólo el perfil gaussiano): la luz volumétrica que llena el túnel
+  private beamU = { uTravel: { value: 0 }, uLen: { value: 60 }, uHalfH: { value: 450 }, uK: { value: 0 }, uMaxW: { value: 90 }, uHaloW: { value: 1.0 }, uSpan: { value: 3.2 }, uCoreK: { value: 0 }, uHaloK: { value: 0.5 } };
+  private beamGeo = new THREE.InstancedBufferGeometry();
   private streakGeo = new THREE.InstancedBufferGeometry();
   private deb!: THREE.Points; private debPos = new Float32Array(NDEB * 3); private debCol = new Float32Array(NDEB * 3);
   private debA = new Float32Array(NDEB); private debSize = new Float32Array(NDEB); private debVel = new Float32Array(NDEB * 3);
@@ -486,8 +494,17 @@ export class WarpTunnel {
   // blanco tibio y atrás y a los lados el gas azul. Va en la escena desde el primer cuadro con intensidad 0 fuera del
   // tránsito: prenderla y apagarla cambiaría el número de luces y obligaría a recompilar todos los materiales de golpe
   private fill = new THREE.HemisphereLight(0xcfe0ff, 0x1a3a9a, 0);
+  // y la luz dura del punto de fuga (blanco tibio): recorta los bordes del casco y entra por el parabrisas
+  private beam = new THREE.DirectionalLight(0xfff0dc, 0);
+  // las mismas, aparte para la cabina (sus capas): adentro la luz del túnel entra por todo el parabrisas y tiene que
+  // leerse sobre materiales oscuros; afuera, sobre el casco claro, con la mitad alcanza
+  private fillCab = new THREE.HemisphereLight(0xcfe0ff, 0x1a3a9a, 0);
+  private beamCab = new THREE.DirectionalLight(0xfff0dc, 0);
   private fillIn = false;
-  private fwd = new THREE.Vector3();
+  // las luces del exterior (sol, brillo del planeta, relleno del cielo) se apagan dentro de la burbuja: el exterior
+  // plegado no ilumina; se devuelven al terminar cada dibujo
+  private dimmed: [THREE.Light, number][] = [];
+  private fwd = new THREE.Vector3(); private side = new THREE.Vector3();
   // el exterior se pliega: lo que quedó afuera de la burbuja (estrellas, cielo, planetas, estaciones) no se ve
   private shipQ = new THREE.Quaternion();
   private hooked: THREE.Object3D | null = null;
@@ -495,7 +512,9 @@ export class WarpTunnel {
 
   constructor() {
     this.group.visible = false;
-    this.fill.position.set(1, 0, 0); this.fill.layers.enableAll();
+    this.fill.position.set(1, 0, 0); this.fill.layers.set(0);
+    this.beam.position.set(10, 0, 0); this.beam.layers.set(0);
+    for (const l of [this.fillCab, this.beamCab]) { l.layers.enableAll(); l.layers.disable(0); }
     // paredes: la exterior y una capa interior más rala y rápida (profundidad)
     for (const [layer, rad, amp] of [[0, R, 1], [1, R * 0.74, 0.55]]) {
       const wg = new THREE.CylinderGeometry(rad, rad, FAR + 400, 128, 160, true);
@@ -580,8 +599,26 @@ export class WarpTunnel {
     streaks.renderOrder = 5; streaks.frustumCulled = false;
     // el ancho en píxeles depende del alto del destino (la pantalla o el búfer del posproceso)
     const sz = new THREE.Vector2();
-    streaks.onBeforeRender = (r) => { const rt = r.getRenderTarget(); this.streakU.uHalfH.value = (rt ? rt.height : r.getDrawingBufferSize(sz).y) / 2; };
+    streaks.onBeforeRender = (r) => { const rt = r.getRenderTarget(); this.streakU.uHalfH.value = this.beamU.uHalfH.value = (rt ? rt.height : r.getDrawingBufferSize(sz).y) / 2; };
     this.group.add(streaks);
+    // haces de luz: anchos (metros), largos y tenues, con perfil gaussiano; se suman unos a otros y dan el volumen de
+    // luz que corre por el túnel (como los rayos de luz en el polvo), con el color del gas: casi todos fríos, algunos dorados
+    const bg = this.beamGeo;
+    bg.setAttribute('aCorner', sg.getAttribute('aCorner')); bg.setIndex(sg.getIndex());
+    const bp = new Float32Array(NBEAM * 4), bc = new Float32Array(NBEAM * 3), bw = new Float32Array(NBEAM);
+    for (let i = 0; i < NBEAM; i++) {
+      bp.set([Math.random(), R * (0.12 + 0.8 * Math.sqrt(Math.random())), rnd(0, Math.PI * 2), rnd(0.5, 1.4)], i * 4);
+      const c = Math.random(), k = rnd(0.25, 1) ** 1.6;
+      const cc = c < 0.55 ? [0.35, 0.55, 1.0] : c < 0.8 ? [0.7, 0.8, 1.0] : c < 0.93 ? [1.0, 0.72, 0.42] : [0.8, 0.5, 1.0];
+      bc.set(cc.map(v => v * 0.32 * k), i * 3); bw[i] = rnd(2.5, 9);
+    }
+    bg.setAttribute('aP', new THREE.InstancedBufferAttribute(bp, 4));
+    bg.setAttribute('aCol', new THREE.InstancedBufferAttribute(bc, 3));
+    bg.setAttribute('aW', new THREE.InstancedBufferAttribute(bw, 1));
+    bg.instanceCount = NBEAM;
+    const beams = new THREE.Mesh(bg, new THREE.ShaderMaterial({ uniforms: this.beamU, vertexShader: STREAK_V, fragmentShader: STREAK_F, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }));
+    beams.renderOrder = 4; beams.frustumCulled = false;
+    this.group.add(beams);
     // restos de los agujeros negros que se disuelven
     const dg = new THREE.BufferGeometry();
     dg.setAttribute('position', new THREE.BufferAttribute(this.debPos, 3));
@@ -617,7 +654,15 @@ export class WarpTunnel {
   private open = 0;
   private cullOutside(sc: THREE.Object3D, cam: THREE.Camera) {
     this.restoreOutside();
-    if (!this.group.visible || this.open < 0.5 || cam.layers.mask !== 1) return;
+    if (!this.group.visible || this.open <= 0) return;
+    // en todas las pasadas (exterior y cabina): el sol y las demás luces de afuera ceden a la luz del túnel
+    const kd = 1 - 0.93 * this.open;
+    for (const c of sc.children) {
+      const l = c as THREE.Light;
+      if (!l.isLight || l === this.fill || l === this.beam || l === this.fillCab || l === this.beamCab || (l as THREE.AmbientLight).isAmbientLight) continue;
+      this.dimmed.push([l, l.intensity]); l.intensity *= kd;
+    }
+    if (this.open < 0.5 || cam.layers.mask !== 1) return;
     for (const c of sc.children) {
       if (c === this.group || !c.visible || (c as THREE.Light).isLight) continue;
       if (c.position.lengthSq() < 1e-6 && Math.abs(c.quaternion.dot(this.shipQ)) > 0.99999) continue;   // la nave
@@ -627,6 +672,8 @@ export class WarpTunnel {
   private restoreOutside() {
     for (const o of this.hiddenOut) o.visible = true;
     this.hiddenOut.length = 0;
+    for (const [l, i] of this.dimmed) l.intensity = i;
+    this.dimmed.length = 0;
   }
 
   /** Lluvia de partículas de un agujero negro que se disuelve: salen de su disco y su anillo, con su color. */
@@ -739,8 +786,8 @@ export class WarpTunnel {
 
   /** transit: hay tránsito en curso · dt: tiempo real del cuadro (s) · progress: fracción del tramo recorrida. */
   update(transit: boolean, dt: number, shipQ: THREE.Quaternion, progress = 0.5) {
-    if (!this.fillIn && this.group.parent) { this.group.parent.add(this.fill); this.fillIn = true; }
-    if (!transit) { this.fill.intensity = 0; this.group.visible = false; this.tEnter = -1; this.flash = 0; this.k = 0; this.storm = this.calm = this.stormS = 0; this.jolt = 0; this.wx = { state: 'normal', until: 0 }; return; }
+    if (!this.fillIn && this.group.parent) { this.group.parent.add(this.fill, this.beam, this.fillCab, this.beamCab); this.fillIn = true; }
+    if (!transit) { this.fill.intensity = this.beam.intensity = this.fillCab.intensity = this.beamCab.intensity = 0; this.group.visible = false; this.tEnter = -1; this.flash = 0; this.k = 0; this.storm = this.calm = this.stormS = 0; this.jolt = 0; this.wx = { state: 'normal', until: 0 }; return; }
     if (this.tEnter < 0) { this.tEnter = this.t; this.flash = 1; this.nextBolt = this.t + 0.8; this.nextBh = this.t + rnd(18, 45); this.wx = { state: 'normal', until: this.t + rnd(6, 14) }; }
     this.t += dt;
     const since = this.t - this.tEnter;
@@ -799,6 +846,10 @@ export class WarpTunnel {
     this.streakU.uTravel.value = this.wallU.uTime.value;
     this.streakU.uLen.value = 560 * speed * 0.2;
     this.streakU.uK.value = this.k * (0.6 + 0.4 * env);
+    this.beamGeo.instanceCount = Math.round(NBEAM * Math.max(0.35, this.density));
+    this.beamU.uTravel.value = this.streakU.uTravel.value;
+    this.beamU.uLen.value = this.streakU.uLen.value;
+    this.beamU.uK.value = this.k * (0.5 + 0.5 * env) * (1 + 0.5 * this.stormS);
     this.ptU.uK.value = this.k;
     // nivel de detalle del gas: con pocas partículas (calidad baja o media) menos octavas
     this.wallU.uDetail.value = this.density >= 0.8 ? 1 : 0;
@@ -806,11 +857,30 @@ export class WarpTunnel {
     // la luz que llega a la cabina: azulada, más tibia en las regiones doradas y con el destello de las descargas
     this.lightColor.setRGB(0.62 + 0.3 * this.flash, 0.74 + 0.2 * this.flash, 1.0);
     // relleno del túnel (adelante el núcleo blanco tibio, atrás y a los lados el gas azul) y luz dura del punto de fuga
-    const pulse = 0.9 + 0.1 * Math.sin(this.t * 3.1);
-    this.fill.color.setRGB(0.8 + 0.2 * this.flash, 0.86 + 0.14 * this.flash, 1.0);
-    this.fill.groundColor.setRGB(0.1 + 0.4 * this.flash, 0.22 + 0.4 * this.flash, 0.8);
-    this.fill.intensity = this.k * 1.6 * pulse + this.flash * 1.2;
-    this.fill.position.copy(this.fwd.set(1, 0, 0).applyQuaternion(shipQ));
+    // con el parpadeo de las estelas y los haces que pasan junto al parabrisas, y el gas que va de frío a tibio
+    const pulse = (0.9 + 0.1 * Math.sin(this.t * 3.1)) * (1 + 0.07 * Math.sin(this.t * 23.0) * Math.sin(this.t * 7.3 + 1.0));
+    const warm = 0.5 + 0.5 * Math.sin(this.t * 0.21) * Math.sin(this.t * 0.083 + 2.0);
+    this.fill.color.setRGB(0.85 + 0.15 * warm + 0.15 * this.flash, 0.86 + 0.08 * warm + 0.14 * this.flash, 1.0 - 0.18 * warm);
+    this.fill.groundColor.setRGB(0.22 + 0.2 * warm + 0.4 * this.flash, 0.34 + 0.06 * warm + 0.4 * this.flash, 1.0 - 0.3 * warm);
+    // afuera el casco es casi todo metal (poco difuso): necesita mucho más relleno que la cabina para no quedar en negro
+    const lf = this.k * pulse + this.flash * 0.6, lb = this.k * pulse + this.flash * 1.05;
+    this.fill.intensity = lf * 11;
+    this.fwd.set(1, 0, 0).applyQuaternion(shipQ);
+    this.fill.position.copy(this.fwd);
+    // afuera la luz dura viene de adelante y de un costado (la pared de gas más brillante, que gira despacio alrededor
+    // del eje): el casco visto desde atrás recibe un lado iluminado y el otro en el azul del relleno, como en un estudio
+    const sa = this.t * 0.12;
+    this.side.set(0, Math.cos(sa) * 0.8 + 0.35, Math.sin(sa) * 0.8).applyQuaternion(shipQ);
+    this.beam.position.copy(this.fwd).multiplyScalar(0.75).add(this.side).normalize().multiplyScalar(10);
+    this.beam.color.setRGB(1.0, 0.9 + 0.06 * (1 - warm) + 0.1 * this.flash, 0.8 + 0.12 * (1 - warm) + 0.2 * this.flash);
+    this.beam.intensity = lb * 5.5;
+    // en la cabina lo que mira hacia atrás (al piloto) recibe sólo el rebote azul del gas de los costados: más hondo y
+    // saturado; lo que mira al parabrisas, la luz tibia del punto de fuga (contraste: no una luz plana de estudio)
+    this.fillCab.color.copy(this.fill.color); this.fillCab.position.copy(this.fwd);
+    this.fillCab.groundColor.setRGB(0.12 + 0.16 * warm + 0.4 * this.flash, 0.22 + 0.05 * warm + 0.4 * this.flash, 1.0 - 0.3 * warm);
+    this.fillCab.intensity = lf * 4.9;
+    this.beamCab.color.copy(this.beam.color); this.beamCab.position.copy(this.fwd).multiplyScalar(10);
+    this.beamCab.intensity = lb * 6.2;
     // nebulosas: aparecen lejos, se acercan creciendo y se disuelven antes de llegar
     const nn = Math.max(1, Math.round(NNEB * this.density));
     this.nebs.forEach((n, i) => {
