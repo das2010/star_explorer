@@ -14,8 +14,10 @@ const GOLONDRINA = {
   length: 31,                 // m
   main: { thrust: 60_000, isp: 900, gimbal: 0 },                     // NTR bimodal
   rcs: { thrust: 2250, isp: 220, armPitchYaw: 12, armRoll: 2.6, perAxis: 2, perAxisFwd: 4 },
-  // 4 ruedas de reacción en pirámide (una redundante): envolvente de momento esférica |h| ≤ hMax y torque ≤ `torque` en
-  // cualquier dirección (ship.ts). No son CMG: no hay singularidades de cardán
+  // 4 giróscopos de control de momento (CMG) en pirámide, uno redundante: por sus cifras son CMG, de la clase del conjunto
+  // de la ISS (4 × 4760 N·m·s, 258 N·m cada uno), no ruedas de reacción (0,1–1 N·m). En el código y la telemetría se
+  // llaman «ruedas». Se modelan con envolvente de momento esférica |h| ≤ hMax y torque ≤ `torque` en cualquier dirección
+  // (ship.ts): las singularidades geométricas de los cardanes no se modelan (aproximación declarada)
   wheels: { torque: 800, hMax: 25_000, powerBase: 120, powerPerNm: 1.5 },
   // tensor de inercia (diagonal) kg·m²: [rollo X, cabeceo Y, guiñada Z]
   inertiaDry: [1.4e5, 3.2e6, 3.3e6] as [number, number, number],
@@ -91,6 +93,7 @@ const ALBATROS: ShipSpec = {
   main: { thrust: 2_400_000, isp: 950, gimbal: 0 },
   // brazos según el modelo exterior: cuádruples a proa (x = 20,3) y a popa (x = −14, a 12,6 m del eje, fuera de los tanques)
   rcs: { thrust: 9_000, isp: 220, armPitchYaw: 17, armRoll: 12.6, perAxis: 2, perAxisFwd: 4 },
+  // CMG a escala de la inercia (≈ 10⁸ kg·m², 20 veces la Golondrina): la misma aceleración angular, ≈ 2·10⁻⁴ rad/s²
   wheels: { torque: 25_000, hMax: 900_000, powerBase: 400, powerPerNm: 0.3 },
   // inercias de la geometría del modelo exterior (render/albatros.ts): seca, LH₂ del tanque central (r 4,75 × 34 m) y cada
   // desmontable lleno. Los doce desmontables dominan el rolido: cargada, 7,7·10⁷ kg·m²

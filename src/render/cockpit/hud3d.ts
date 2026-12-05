@@ -360,8 +360,8 @@ class HoloScanner {
     const ly = new THREE.Vector3(fwd.x * c + up.x * sn, fwd.y * c + up.y * sn, fwd.z * c + up.z * sn);
     const lz = new THREE.Vector3(up.x * c - fwd.x * sn, up.y * c - fwd.y * sn, up.z * c - fwd.z * sn);
     const lx = new THREE.Vector3(right.x, right.y, right.z);
-    const dir = new THREE.Vector3(fwd.x - up.x * 0.272, fwd.y - up.y * 0.272, fwd.z - up.z * 0.272).normalize();
-    const R = DIST * 0.142;
+    const dir = new THREE.Vector3(fwd.x - up.x * 0.238, fwd.y - up.y * 0.238, fwd.z - up.z * 0.238).normalize();
+    const R = DIST * 0.13;
     this.group.position.copy(eye).addScaledVector(dir, DIST);
     this.tmpM.makeBasis(lx, ly, lz);
     this.group.quaternion.setFromRotationMatrix(this.tmpM);
@@ -562,12 +562,10 @@ export class HudLayer {
     // escáner holográfico 3D debajo del bloque central, con los rótulos de escala de sus anillos
     {
       const sc = this.scanner.update(sim, eye, est); this.scanner.group.visible = true;
-      const RING_LBL: [number, string][] = [[0.333, '10³ km'], [0.667, '10⁶ km'], [1, '10⁹ km']];
-      for (const [r, lbl] of RING_LBL) {
-        const t = this.text();
-        t.set([{ t: lbl, c: 'rgba(138,240,255,0.85)', size: 0.8 }]); t.height(0.022); t.sprite.center.set(0, 0.5);
-        t.sprite.position.copy(sc.center).addScaledVector(sc.lx, sc.R * (r * 0.94 + 0.03)).addScaledVector(sc.ly, -sc.R * r * 0.34);
-      }
+      // rótulo a la izquierda del disco: qué es y la escala de sus anillos (logarítmica)
+      const t = this.text();
+      t.set([{ t: 'ESCÁNER', c: C_NAV }, { t: 'anillos 1 Mm · 1 Gm · 1 Tm', c: 'rgba(170,236,255,0.92)', size: 0.78 }]); t.height(0.042); t.sprite.center.set(1, 0.5);
+      t.sprite.position.copy(sc.center).addScaledVector(sc.lx, -sc.R * 1.1).addScaledVector(sc.ly, -sc.R * 0.15);
     }
     // marcador del objetivo
     // (acoplada al propio objetivo, el marcador no dice nada: está a 0 m, detrás de la cabina)

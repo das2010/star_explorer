@@ -4,9 +4,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { v3, len, sub, add, scale, norm, dot } from '../src/core/vec3.ts';
+import { v3, len, sub, add, norm, dot } from '../src/core/vec3.ts';
 import type { Vec3 } from '../src/core/vec3.ts';
-import { qRotate, qErrorBody } from '../src/core/quat.ts';
+import { qRotate } from '../src/core/quat.ts';
 import type { Quat } from '../src/core/quat.ts';
 import { G } from '../src/core/units.ts';
 import { stepAttitude, inertia, newShip } from '../src/ship/ship.ts';
@@ -176,21 +176,23 @@ test('Rieles: en la muestra del salto de tiempo (pasos de 300 s) radial adentro 
   assert.ok(errDeg() < 1, `al final del salto: ${errDeg().toFixed(2)}°`);
 });
 
-test('Rieles: sin ruedas ni RCS la actitud no se sostiene gratis; la nave empieza a girar y la aceleración temporal baja', () => {
+test('Rieles: sin ruedas ni RCS la actitud no se sostiene gratis; el asistente se desconecta y la nave gira libre', () => {
   const { sim } = lvlh('radialin'), s = sim.ship;
   s.components.wheels.status = 'falla'; s.components.rcs.status = 'falla';
   const L0 = Ltot(s);
   const step = (sim as unknown as { step(h: number): void }).step.bind(sim);
-  sim.warpIdx = X(1000);
   step(10);
-  // en el equilibrio el torque es nulo: el momento angular sigue siendo el del marco orbital y el casco lo lleva
-  assert.ok(len(sub(Ltot(s), L0)) < 1e-6 * len(L0) + 1e-6);
-  assert.equal(sim.attitudeUnsettled(), null);
-  // con un giro de más que nada puede absorber, sigue en el casco y la aceleración temporal baja a ×100
+  // en el equilibrio el torque es nulo: el casco lleva el momento angular del marco orbital y la actitud se sostiene
+  assert.ok(len(sub(Ltot(s), L0)) < 1e-6 * len(L0));
+  assert.equal(sim.ap.point, 'radialin');
+  // con un giro de más que nada puede absorber, el momento angular queda en el casco y el asistente se desconecta
   s.w = add(s.w, v3(0, 0.003, 0));
   const L1 = Ltot(s);
   step(10);
   assert.ok(len(sub(Ltot(s), L1)) < 1e-6 * len(L1), 'el momento angular no se borra');
-  assert.ok(sim.attitudeUnsettled() !== null && sim.warpLimit().idx <= X(100));
-  assert.ok(sim.log.some(l => /no sostiene la actitud/.test(l.text)));
+  assert.ok(Math.abs(s.w.y - 0.003) < 1e-4, `sigue girando: ${JSON.stringify(s.w)}`);
+  assert.equal(sim.ap.point, 'off');
+  assert.ok(sim.log.some(l => /queda girando libre/.test(l.text)));
+  // y la aceleración temporal no queda trabada esperando una convergencia imposible
+  assert.equal(sim.attitudeUnsettled(), null);
 });

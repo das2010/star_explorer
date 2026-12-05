@@ -849,6 +849,21 @@ export function buildShipExterior(): ShipExterior {
       const fit = new THREE.Mesh(new RoundedBoxGeometry(0.12, 0.24, 0.24, 2, 0.03), M.darkAlu); fit.position.set(-10.64, c.y * 0.97, c.z * 0.97); add(fit);
     }
   }
+  // botellas de helio (COPV: liner de titanio con bobinado de carbono) para presurizar el tanque, cuatro a 45° alrededor
+  // de la estructura de empuje, cada una con dos cinchas a un soporte en el cono, sus tetones y la línea al domo
+  {
+    const copvGeo = new THREE.SphereGeometry(0.38, 28, 18).scale(1, 1.22, 1);   // algo oblonga, eje a lo largo de la nave
+    for (let k = 0; k < 4; k++) {
+      const a = Math.PI / 4 + k * Math.PI / 2, d = V3(0, Math.cos(a), Math.sin(a)), c = V3(-9.6, 0, 0).addScaledVector(d, 2.55);
+      const b = new THREE.Mesh(copvGeo, M.graphite); b.position.copy(c); b.rotation.z = Math.PI / 2; add(b);
+      for (const s of [1, -1]) {
+        const boss = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 0.1, 16), M.alu); boss.rotation.z = Math.PI / 2; boss.position.copy(c).add(V3(s * 0.47, 0, 0)); add(boss);
+        const strap = new THREE.Mesh(new THREE.TorusGeometry(0.385, 0.018, 6, 40), M.darkAlu); strap.rotation.y = Math.PI / 2; strap.position.copy(c).add(V3(s * 0.17, 0, 0)); add(strap);
+        { const xs = -9.47 + s * 0.17, rc = 1.3 + (xs + 9.76) / 0.58 * 0.92 - 0.02; add(strut(c.clone().add(V3(s * 0.17, 0, 0)).addScaledVector(d, -0.36), V3(xs, 0, 0).addScaledVector(d, rc), 0.03, M.darkAlu, 8)); }
+      }
+      add(strut(c.clone().add(V3(0.5, 0, 0)), V3(-9.05, 0, 0).addScaledVector(d, 2.35), 0.022, M.alu, 8));   // línea de presurización al domo
+    }
+  }
   const trussG = new THREE.Group(); add(trussG);
   const tx0 = -10.6, tx1 = -13.7, h = 0.85;
   const corners = [V3(0, h, h), V3(0, -h, h), V3(0, -h, -h), V3(0, h, -h)];
