@@ -278,7 +278,8 @@ class FlightDeck {
     text('VELOCIDAD', cx + R * Math.cos(A0) + 4, yLo, 28, C_NAV, 'center', 700, 1);
     text(d.speed, cx + R * Math.cos(A0) + 4, yLo + 36, 36, C_WHITE, 'center', 700);
     text(d.speedSub, cx + R * Math.cos(A0) + 4, yLo + 70, 26, C_NAV, 'center', 700, 1);
-    if (d.close) text(d.close, cx, H - 30, 32, C_AMB, 'center', 700);
+    // cierre sobre el puerto: debajo de la velocidad (el centro inferior lo ocupa el escáner holográfico)
+    if (d.close) text(d.close, cx + R * Math.cos(A0) + 4, yLo + 106, 30, C_AMB, 'center', 700);
     this.tex.needsUpdate = true;
   }
 }
@@ -564,8 +565,8 @@ export class HudLayer {
       const sc = this.scanner.update(sim, eye, est); this.scanner.group.visible = true;
       // rótulo a la izquierda del disco: qué es y la escala de sus anillos (logarítmica)
       const t = this.text();
-      t.set([{ t: 'ESCÁNER', c: C_NAV }, { t: 'anillos 1 Mm · 1 Gm · 1 Tm', c: 'rgba(170,236,255,0.92)', size: 0.78 }]); t.height(0.042); t.sprite.center.set(1, 0.5);
-      t.sprite.position.copy(sc.center).addScaledVector(sc.lx, -sc.R * 1.1).addScaledVector(sc.ly, -sc.R * 0.15);
+      t.set([{ t: 'ESCÁNER', c: C_NAV }, { t: 'anillos 1 Mm · 1 Gm · 1 Tm', c: 'rgba(170,236,255,0.92)', size: 0.8 }], 'center'); t.height(0.046);
+      t.sprite.position.copy(sc.center).addScaledVector(sc.lx, -sc.R * 1.8).addScaledVector(sc.ly, -sc.R * 0.1);
     }
     // marcador del objetivo
     // (acoplada al propio objetivo, el marcador no dice nada: está a 0 m, detrás de la cabina)

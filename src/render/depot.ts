@@ -115,7 +115,7 @@ export function tankSkin() {
     for (let k = 0; k < 40; k++) { const px = r() * W, py = r() * H, rr = 20 + r() * 60, g = x.createRadialGradient(px, py, 0, px, py, rr); g.addColorStop(0, `rgba(80,72,60,${0.015 + r() * 0.035})`); g.addColorStop(1, 'rgba(80,72,60,0)'); x.fillStyle = g; x.fillRect(px - rr, py - rr, rr * 2, rr * 2); }
     // costuras: cinta gris con mugre a los lados y pespunte
     const seam = (x0: number, y0: number, x1: number, y1: number) => {
-      x.strokeStyle = 'rgba(60,58,54,0.16)'; x.lineWidth = 14; x.beginPath(); x.moveTo(x0, y0); x.lineTo(x1, y1); x.stroke();
+      x.strokeStyle = 'rgba(60,58,54,0.26)'; x.lineWidth = 18; x.beginPath(); x.moveTo(x0, y0); x.lineTo(x1, y1); x.stroke();
       x.strokeStyle = 'rgba(150,150,146,0.9)'; x.lineWidth = 5; x.beginPath(); x.moveTo(x0, y0); x.lineTo(x1, y1); x.stroke();
       x.setLineDash([4, 4]); x.strokeStyle = 'rgba(40,40,40,0.45)'; x.lineWidth = 1; x.beginPath(); x.moveTo(x0 + (y1 - y0 ? 0 : 0), y0); x.lineTo(x1, y1); x.stroke(); x.setLineDash([]);
     };
@@ -132,6 +132,45 @@ export function tankSkin() {
     // raspones y huellas del brazo alrededor del agarre (una por sexto, cerca del tercio de popa)
     for (let i = 0; i < cols; i++) for (let k = 0; k < 16; k++) { const px = (i + 0.5) * cw + (r() - 0.5) * 120, py = H * 0.33 + (r() - 0.5) * 140; x.strokeStyle = `rgba(70,62,52,${0.15 + r() * 0.3})`; x.lineWidth = 1 + r() * 2.5; x.beginPath(); x.moveTo(px, py); x.lineTo(px + (r() - 0.5) * 60, py + (r() - 0.5) * 20); x.stroke(); }
     const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = THREE.RepeatWrapping; t.anisotropy = 8;
+    return t;
+  });
+}
+
+/**
+ * Relieve de las mantas de los tanques desmontables (mismo trazado que tankSkin: 6 mantas alrededor por 16 a lo largo):
+ * cada manta, rellena de capas de lámina y separadores, se infla entre las costuras como un acolchado (unos centímetros),
+ * con la costura hundida, arrugas largas y suaves y las lengüetas de velcro apenas en relieve. Es lo que de lejos hace
+ * leer el tanque como una pieza de hardware forrada y no como un cilindro liso: con el sol rasante cada manta toma su
+ * propio degradé. Sólo frecuencias bajas (unas decenas de ciclos por vuelta): con mipmaps no hace moiré, ni siquiera en
+ * los domos, donde las columnas convergen.
+ */
+export function tankQuilt() {
+  return memoTex('tankQuilt', () => {
+    const W = 384, H = 1024, cols = 6, rows = 16, r = rng(808);
+    const h = new Float32Array(W * H);
+    // arrugas: unas pocas ondas largas por manta, con fase propia
+    const wr = Array.from({ length: cols * rows }, () => [r() * 6.28, r() * 6.28, 0.5 + r(), r() * 0.6 - 0.3]);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const fu = (x / W) * cols, fv = (y / H) * rows, i = Math.floor(fu), j = Math.floor(fv), u = fu - i, v = fv - j;
+      // acolchado: sube rápido desde la costura y queda casi plano en el medio
+      const pu = Math.pow(Math.sin(Math.PI * u), 0.45), pv = Math.pow(Math.sin(Math.PI * v), 0.45);
+      const w = wr[(j * cols + i) % wr.length];
+      const wrinkle = 0.12 * Math.sin(u * 9 * w[2] + v * 3 + w[0]) * Math.sin(v * 5 + w[1]) * pu * pv;
+      // lengüetas de velcro sobre la costura larga (a un tercio de la manta)
+      const tab = (Math.abs(u - 0.0) < 0.035 || Math.abs(u - 1.0) < 0.035) && Math.abs(v - 0.45 - w[3] * 0.3) < 0.08 ? 0.35 : 0;
+      h[y * W + x] = pu * pv + wrinkle + tab;
+    }
+    const { c, x } = canvas(W, H), img = x.createImageData(W, H), d = img.data;
+    const k = 2.2;   // pendiente: con el normalScale del material queda en unos pocos grados en el medio de la manta
+    for (let y = 0; y < H; y++) for (let xx = 0; xx < W; xx++) {
+      const xl = (xx - 1 + W) % W, xr = (xx + 1) % W, yu = Math.max(0, y - 1), yd = Math.min(H - 1, y + 1);
+      // (alturas en «manta = 1»: el paso de un píxel en u es más largo que en v; se compensa con la proporción real)
+      const dx = (h[y * W + xr] - h[y * W + xl]) * k * (W / cols) / 42, dy = (h[yd * W + xx] - h[yu * W + xx]) * k * (H / rows) / 64;
+      const nx = -dx, ny = dy, nz = 1, l = Math.hypot(nx, ny, nz), o = (y * W + xx) * 4;
+      d[o] = (nx / l * 0.5 + 0.5) * 255; d[o + 1] = (ny / l * 0.5 + 0.5) * 255; d[o + 2] = (nz / l * 0.5 + 0.5) * 255; d[o + 3] = 255;
+    }
+    x.putImageData(img, 0, 0);
+    const t = new THREE.CanvasTexture(c); t.wrapS = THREE.RepeatWrapping; t.anisotropy = 8;
     return t;
   });
 }
@@ -163,7 +202,7 @@ const FILL_U = {
   uSunRim: { value: 0.55 },
   // contraluz frío del lado opuesto al sol (la luz que devuelven la Tierra, la galaxia y la estructura vecina): un filo
   // azulado en las siluetas en sombra que las separa del fondo
-  uColdRim: { value: new THREE.Color(0.10, 0.15, 0.26) },
+  uColdRim: { value: new THREE.Color(0.14, 0.21, 0.36) },
 };
 const FILL_BASE = { fill: FILL_U.uFillCol.value.clone(), rim: FILL_U.uRimCol.value.clone(), cold: FILL_U.uColdRim.value.clone() };
 export function setExteriorFill(k: number) { FILL_U.uFillCol.value.copy(FILL_BASE.fill).multiplyScalar(k); FILL_U.uRimCol.value.copy(FILL_BASE.rim).multiplyScalar(k); FILL_U.uColdRim.value.copy(FILL_BASE.cold).multiplyScalar(k); }
@@ -235,6 +274,10 @@ ${ao ? `{
           .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
 {
   float occ = xfAO();
+  // el sol, visto con la cámara balanceada para el relleno frío, queda apenas cálido (≈ 5.600 K contra el azul de la
+  // sombra): el contraste de temperatura que separa la cara al sol de la cara en sombra
+  reflectedLight.directDiffuse *= vec3(1.05, 1.0, 0.9);
+  reflectedLight.directSpecular *= vec3(1.03, 1.0, 0.93);
   reflectedLight.indirectDiffuse *= uIndK.x * occ;
   reflectedLight.indirectSpecular *= uIndK.y * mix(occ, 1.0, 0.3);
   vec3 vV = normalize(vViewPosition);
@@ -317,7 +360,7 @@ export function buildDepotModel(): StationModel {
     // celdas bajo el vidrio de cubierta: azul muy oscuro, el brillo es el reflejo del vidrio (capa clara aparte)
     // (de frente al cielo negro, sin el reflejo del sol, el ala se veía como un agujero: la luz que entra por el vidrio
     // y rebota en los conductores de plata deja ver la rejilla en un azul profundo, como en las fotos de la estación)
-    cells: new THREE.MeshPhysicalMaterial({ map: solar.map, roughnessMap: solar.rough, roughness: 0.9, metalness: 0.3, color: 0xd8dcff, clearcoat: 1, clearcoatRoughness: 0.06, emissive: 0x8fa2d0, emissiveMap: solar.map, emissiveIntensity: 0.22, sheen: 0.6, sheenColor: 0x5a6fa8, sheenRoughness: 0.45 }),
+    cells: new THREE.MeshPhysicalMaterial({ map: solar.map, roughnessMap: solar.rough, roughness: 0.9, metalness: 0.3, color: 0xd8dcff, clearcoat: 1, clearcoatRoughness: 0.06, emissive: 0x8fa2d0, emissiveMap: solar.map, emissiveIntensity: 0.65, sheen: 0.6, sheenColor: 0x5a6fa8, sheenRoughness: 0.45 }),
     // reverso de kapton: con el sol del otro lado no queda negro (la manta es delgada y ámbar: deja pasar algo de luz
     // entre las celdas y por los bordes, y la Tierra o la Luna la iluminan de este lado)
     kapton: new THREE.MeshStandardMaterial({ map: solarBack, roughness: 0.62, metalness: 0.1, color: 0xe8e2d6, emissive: 0xffffff, emissiveMap: solarBack, emissiveIntensity: 0.06, side: THREE.DoubleSide }),
@@ -437,7 +480,7 @@ export function buildDepotModel(): StationModel {
     const deg = 30 + k * 60, a = deg * DEG, d = pol(a, 1, 0), cx = d.x * MAG_R, cy = d.y * MAG_R;
     const full = deg !== MAG_EMPTY;
     if (full) {
-      const m = new THREE.Mesh(tankGeo, (() => { const mm = M.tank.clone(), age = tr(); mm.color.setRGB(1.04 - 0.03 * age, 1.03 - 0.06 * age, 1.02 - 0.12 * age); const sk = tankSkin().clone(); sk.offset.set(k / 6 + 0.1, 0); mm.map = sk; mm.bumpMap = null; microDetail(mm, { mode: 2, freq: 3, amp: 0.05, near: 2, far: 14, rough: 0.35 }); return mm; })());
+      const m = new THREE.Mesh(tankGeo, (() => { const mm = M.tank.clone(), age = tr(); mm.color.setRGB(1.04 - 0.03 * age, 1.03 - 0.06 * age, 1.02 - 0.12 * age); const sk = tankSkin().clone(); sk.offset.set(k / 6 + 0.1, 0); mm.map = sk; mm.bumpMap = null; const nq = tankQuilt().clone(); nq.offset.copy(sk.offset); mm.normalMap = nq; mm.normalScale.set(0.9, 0.9); microDetail(mm, { mode: 2, freq: 3, amp: 0.05, near: 2, far: 14, rough: 0.35 }); return mm; })());
       m.rotation.x = Math.PI / 2; m.position.set(cx, cy, MZC); add(m);
       for (const z of bands) { const b = new THREE.Mesh(bandGeo, M.stripe); b.rotation.x = Math.PI / 2; b.position.set(cx, cy, z); add(b); }
       // agarre normalizado del brazo (placa, perno con leva y blanco de alineación), hacia afuera
@@ -667,7 +710,7 @@ export function buildDepotModel(): StationModel {
 
   const ENV_K = new Map<THREE.Material, number>([
     [M.alu, 1.0], [M.truss, 0.9], [M.node, 0.9], [M.dark, 0.8], [M.mli, 0.85], [M.gold, 1.1], [M.hull, 0.35], [M.tank, 0.25], [M.arm, 0.25],
-    [M.cells, 1.2], [M.kapton, 0.4], [M.rad, 0.45], [M.black, 0.25], [M.stripe, 0.3],
+    [M.cells, 2.0], [M.kapton, 0.4], [M.rad, 0.45], [M.black, 0.25], [M.stripe, 0.3],
   ]);
   const camL = P(0, 0, 0);
   let near = false;

@@ -2,7 +2,7 @@
 // su limbo abajo, el sol de costado y algo por detrás (sombras propias y contraluz), el motor a bajo empuje y el RCS
 // pulsando. Se puede usar solo o como --eval de exterior-golondrina (parámetros en window.__hero).
 {
-  const P = Object.assign({ alt: 320e3, sunEl: 30, az: 150, yaw: 2.32, pitch: 0.34, dist: 40, roll: -0.2, thr: 0.3, tx: -6, ty: 0, tz: -2.6, rcs: true }, window.__hero || {});
+  const P = Object.assign({ alt: 320e3, sunEl: 30, az: 150, yaw: 2.32, pitch: 0.34, dist: 36, roll: -0.2, thr: 0.3, tx: -6, ty: 0, tz: -2.6, rcs: true }, window.__hero || {});
   if (!window.__heroNoStart) D.start({ at: 'umbral' });
   const sim = D.sim, T = D.THREE, S = D.scene;
   if (sim.ship.docked) { D.panels.runAction('raddeploy'); sim.undock(); }

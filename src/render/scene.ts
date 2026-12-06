@@ -81,7 +81,7 @@ export class CockpitScene {
   private interiorAmbient = new THREE.HemisphereLight(0x26303f, 0x26303f, 0.09);
   private interiorTone = new THREE.Color(0x26303f);
   /** Intensidad del relleno exterior (skyFill). */
-  skyFillK = 0.7;
+  skyFillK = 0.9;
   /** Relleno exterior (capa 0): luz difusa del cielo, la Vía Láctea y la dispersión del propio casco, orientada con el
    *  sol. El lado en sombra no queda en negro plano sino en un azul profundo con volumen (más claro hacia el limbo
    *  iluminado), como en las fotos de la EEI con la Tierra fuera de cuadro. Sólo naves y estaciones vistas desde afuera. */
@@ -91,7 +91,14 @@ export class CockpitScene {
    *  bordes del lado en sombra, como el «kicker» de la fotografía de producto. */
   private rimLight = new THREE.DirectionalLight(0x9db8ff, 0);
   /** Intensidad del contraluz exterior. */
-  rimK = 0.4;
+  rimK = 0.75;
+  /** Luz devuelta por el planeta o la luna más brillante del cielo (capa 0: naves y estaciones). No direccional sino
+   *  hemisférica: de cerca un planeta llena medio cielo, así que no sólo lo que lo mira de frente recibe su luz, también
+   *  los costados (a medias) y nada lo que mira al lado opuesto. Con el color de su superficie al sol (la Tierra tiñe de
+   *  azul y blanco la panza de la nave; Ceniza, de un gris tibio). La direccional planetShine queda para la cabina. */
+  private planetFill = new THREE.HemisphereLight(0xffffff, 0x000000, 0);
+  /** Intensidad de la luz devuelta por el planeta (1 = física: irradiancia ≈ sol × albedo × ángulo sólido × fase). */
+  planetFillK = 1.7;
   /** Oclusión ambiental: lo que no se dibuja en la pasada de normales (transparentes, puntos, sprites, espejos y
    *  pantallas con su propio dibujo), por raíz; y el estado de visibilidad a restaurar. */
   private aoSkip = new Map<THREE.Object3D, THREE.Object3D[]>();
@@ -101,7 +108,7 @@ export class CockpitScene {
   private stSphere = new Map<StationModel, THREE.Sphere>();
   private shipShadowHalf = 1.6;
   /** Refuerzo del cielo dentro del mapa de entorno (reflejos de la galaxia en el metal; ver updateEnv). */
-  envSkyBoost = 3;
+  envSkyBoost = 4;
   /** Fuerza de la oclusión ambiental (1 = la calibrada; 0 = sin ella, para comparar). */
   aoScale = 1;
 
@@ -244,10 +251,13 @@ export class CockpitScene {
     sc.layers.set(COCKPIT_LAYER);
     this.sunLight.shadow.bias = -0.0004; this.sunLight.shadow.normalBias = 0.01;
     for (const l of [this.sunLight, this.ambient, this.planetShine]) { l.layers.enable(0); l.layers.enable(COCKPIT_LAYER); l.layers.enable(GLASS_LAYER); }
+    // la luz del planeta sobre el exterior la da planetFill (hemisférica); la direccional sólo en la cabina y el vidrio
+    this.planetShine.layers.disable(0);
+    this.planetFill.layers.set(0);
     this.interiorAmbient.layers.set(COCKPIT_LAYER);
     this.skyFill.layers.set(0);
     this.rimLight.layers.set(0);
-    this.scene.add(this.sunLight, this.sunLight.target, this.ambient, this.planetShine, this.planetShine.target, this.interiorAmbient, this.skyFill, this.rimLight, this.rimLight.target);
+    this.scene.add(this.sunLight, this.sunLight.target, this.ambient, this.planetShine, this.planetShine.target, this.interiorAmbient, this.skyFill, this.rimLight, this.rimLight.target, this.planetFill);
     this.scene.add(cockpit.rig, cockpit.hud.group);
     this.starGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: 0xffffff, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
     this.scene.add(this.starGlow);
@@ -704,7 +714,8 @@ export class CockpitScene {
           const sunFromP = norm(sub(starPos, pp));
           const phaseP = Math.max(0, (1 - (dirP.x * sunFromP.x + dirP.y * sunFromP.y + dirP.z * sunFromP.z)) / 2);
           fillDir = new THREE.Vector3(dirP.x, dirP.y, dirP.z);
-          fillCol = sunCol.clone().multiplyScalar(Math.min(0.4, par.surface.albedo * (par.radius / dp) ** 2 * phaseP * 4));
+          // (≈ física, con un margen para el ojo adaptado; la cara nocturna de una luna no se lava en gris)
+          fillCol = sunCol.clone().multiplyScalar(Math.min(0.22, par.surface.albedo * (par.radius / dp) ** 2 * phaseP * 2));
           { const pc = shineColor(par); fillCol.r *= pc[0]; fillCol.g *= pc[1]; fillCol.b *= pc[2]; }   // con el color del planeta
         }
         pv.update(new THREE.Vector3(sunFromB.x, sunFromB.y, sunFromB.z), sunCol, t, fillDir, fillCol);
@@ -744,6 +755,10 @@ export class CockpitScene {
     this.planetShine.target.position.copy(rig.position);
     this.planetShine.position.set(rig.position.x + shine.dir.x * 4, rig.position.y + shine.dir.y * 4, rig.position.z + shine.dir.z * 4);
     this.planetShine.target.updateMatrixWorld();
+    // exterior: el polo «cielo» de la hemisférica apunta al planeta; su color, la luz del sol devuelta por la superficie
+    this.planetFill.position.set(shine.dir.x, shine.dir.y, shine.dir.z);
+    this.planetFill.color.setRGB(...shine.col).multiply(this.sunLight.color);
+    this.planetFill.intensity = rs ? 0 : Math.min(1.4, this.sunLight.intensity * shine.k * this.planetFillK);
     // contraluz: desde atrás del sujeto (visto desde la cámara) y del lado contrario al sol
     if (ext && !rs) {
       const v = focus.clone().sub(this.camera.position).normalize();
@@ -1009,7 +1024,7 @@ export class CockpitScene {
       const lit = Math.min(1, this.sunLight.intensity / 2.5);
       sunCabin = lit * Math.min(0.9, 22 / Math.max(8, this.extS.dist)) * 0.55;
     }
-    const cabin = this.external ? 0 : (ck.night ? 0.04 : 0.16) + 0.16 * ck.screenBright;
+    const cabin = this.external ? 0 : (ck.night ? 0.03 : 0.11) + 0.12 * ck.screenBright;
     const planet = Math.min(0.35, this.planetShine.intensity * 0.3);
     const target = Math.min(1.5, sunView + sunCabin + cabin + planet);
     this.adapt += (target - this.adapt) * Math.min(1, dt / (target > this.adapt ? 0.4 : 5));
@@ -1064,8 +1079,12 @@ export class CockpitScene {
     if (scaled) this.renderer.setViewport(0, 0, this.vw * this.vpScale, this.vh * this.vpScale);
     this.passes();
     // posproceso: recompone la imagen (y la estira si la resolución dinámica la achicó); sin él, sólo el estirado
-    if (this.post && PERF.postFx) this.post.render(this.renderer, this.vpScale, this.vw, this.vh, dtReal);
-    else if (scaled) this.upscale();
+    if (this.post && PERF.postFx) {
+      // vista externa en Alta y Ultra: FXAA suave también sobre el MSAA (antenas, celosías y bordes de paneles más
+      // finos que un píxel, donde 4 muestras no alcanzan); en la cabina no, para no ablandar el texto del HUD
+      this.post.edgeAA = this.msaa && this.external && this.tier >= 2;
+      this.post.render(this.renderer, this.vpScale, this.vw, this.vh, dtReal);
+    } else if (scaled) this.upscale();
     this.gpuEnd();
     this.regulate(dtReal);
   }
@@ -1244,7 +1263,7 @@ export class CockpitScene {
     // la cabina, más suave en lo que da el sol (los marcos ya proyectan su sombra); afuera, el contacto entre módulos
     // en la cabina, además, un alcance en pantalla mayor (marcos y consolas a menos de un metro: el radio en píxeles es
     // grande) y más fuerza: los rincones del tablero, la base de los parantes y las juntas de los paneles se hunden
-    post.ao.k = (layer === 0 ? 0.85 : 0.95) * this.aoScale; post.ao.intensity = layer === 0 ? 2.8 : 3.4;
+    post.ao.k = (layer === 0 ? 0.92 : 0.95) * this.aoScale; post.ao.intensity = layer === 0 ? 3.9 : 3.4;
     post.ao.reach = layer === 0 ? 0.07 : 0.13;
     const layersWas = this.camera.layers.mask;
     this.camera.layers.set(layer);

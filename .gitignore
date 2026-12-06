@@ -2,3 +2,6 @@ node_modules
 dist
 *.log
 .shots
+
+# mapas KTX2 generados con dev/ktx2.mjs (pesados: se regeneran, no van a git)
+public/textures/ultra/ktx2/

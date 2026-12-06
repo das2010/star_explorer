@@ -54,7 +54,7 @@ const proc = spawn(CHROME, [`--remote-debugging-port=${PORT}`, `--user-data-dir=
   '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', '--no-first-run', '--no-default-browser-check', '--mute-audio', 'about:blank'], { stdio: 'ignore' });
 const cleanup = () => { unlock(); try { proc.kill(); } catch { /* ya cerrado */ } setTimeout(() => { try { rmSync(profile, { recursive: true, force: true }); } catch { /* bloqueado */ } }, 500); };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const die = (m) => { console.error(m); cleanup(); process.exit(1); };
+const die = (m) => { console.error(m); try { if (logs.length) console.error('Consola:' + String.fromCharCode(10) + [...new Set(logs)].slice(-30).join(String.fromCharCode(10))); } catch { /* aún sin consola */ } cleanup(); process.exit(1); };
 const TMO = +(process.env.SHOOT_TIMEOUT ?? 300); setTimeout(() => die(`Tiempo agotado (${TMO} s).`), TMO * 1000).unref();
 const T0 = Date.now(); const tick = (m) => { if (process.env.SHOOT_VERBOSE) console.error(`${((Date.now() - T0) / 1000).toFixed(1)} s · ${m}`); };
 

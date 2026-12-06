@@ -408,9 +408,39 @@ export function paneSet() {
     const px = R() * 512, py = R() * 512, s = 20 + R() * 60, g = x.createRadialGradient(px, py, 0, px, py, s);
     g.addColorStop(0, `rgba(48,48,48,${0.12 + R() * 0.2})`); g.addColorStop(1, 'rgba(48,48,48,0)'); x.fillStyle = g; x.fillRect(px - s, py - s, 2 * s, 2 * s);
   }
-  x.strokeStyle = 'rgba(90,90,90,0.5)'; x.lineWidth = 0.7;
-  for (let i = 0; i < 40; i++) { const px = R() * 512, py = R() * 512, a = R() * Math.PI, l = 10 + R() * 70; x.beginPath(); x.moveTo(px, py); x.lineTo(px + Math.cos(a) * l, py + Math.sin(a) * l); x.stroke(); }
-  for (let i = 0; i < 900; i++) { x.fillStyle = gray(40 + R() * 80); x.fillRect(R() * 512, R() * 512, 1, 1); }
+  x.strokeStyle = 'rgba(90,90,90,0.4)'; x.lineWidth = 0.7;
+  for (let i = 0; i < 12; i++) { const px = R() * 512, py = R() * 512, a = R() * Math.PI, l = 10 + R() * 70; x.beginPath(); x.moveTo(px, py); x.lineTo(px + Math.cos(a) * l, py + Math.sin(a) * l); x.stroke(); }
+  // polvo: pocas motas y tenues (con 900 el reflejo del vidrio era un granulado que se confundía con las estrellas)
+  for (let i = 0; i < 110; i++) { x.fillStyle = gray(24 + R() * 30); x.fillRect(R() * 512, R() * 512, 1, 1); }
   const t = new THREE.CanvasTexture(c.c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 4;
   return { roughnessMap: t, roughness: 1 };
+}
+
+/** Carpeta del escritorio: laminado gris verdoso semimate (refleja apenas las pantallas), con rayas, el lustre de los
+ *  antebrazos al frente, restos de cinta y marcas de birome. 2048 × 256 px para 1,72 × 0,21 m. */
+export function deskMatSet() {
+  const P = new Painter(2048, 256, '#262b2d', 128, 92), R = rng(2207);
+  for (let i = 0; i < 14000; i++) { const x = R() * 2048, y = R() * 256; P.h.fillStyle = gray(120 + R() * 16); P.h.fillRect(x, y, 2, 2); }
+  // lustre de los antebrazos (borde de adelante = abajo del lienzo) y del ratón de bola
+  for (const [cx, w] of [[760, 520], [1340, 300]]) {
+    const g = P.r.createRadialGradient(cx, 256, 0, cx, 256, w); g.addColorStop(0, 'rgba(40,40,40,0.55)'); g.addColorStop(1, 'rgba(40,40,40,0)');
+    P.r.fillStyle = g; P.r.fillRect(cx - w, 0, 2 * w, 256);
+  }
+  // rayas finas: más ásperas y apenas más claras que el laminado
+  for (let i = 0; i < 260; i++) {
+    const x = R() * 2048, y = R() * 256, a = (R() - 0.5) * 0.6 + (R() < 0.5 ? 0 : Math.PI), l = 10 + R() * 90;
+    for (const [c, st] of [[P.a, `rgba(200,205,205,${0.04 + R() * 0.07})`], [P.r, 'rgba(190,190,190,0.6)']] as [Ctx, string][]) {
+      c.strokeStyle = st; c.lineWidth = 0.7; c.beginPath(); c.moveTo(x, y); c.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); c.stroke();
+    }
+  }
+  // restos de cinta (rectángulos de pegamento opaco) y marcas de birome
+  for (const [x, y, w, h] of [[180, 40, 120, 26], [1620, 60, 90, 22], [1880, 150, 70, 30]]) P.rect(x, y, w, h, 'rgba(120,118,100,0.12)', 131, 200);
+  for (let i = 0; i < 5; i++) {
+    const x = 300 + R() * 1500, y = 40 + R() * 170; P.a.strokeStyle = 'rgba(40,60,120,0.35)'; P.a.lineWidth = 1.2; P.a.beginPath(); P.a.moveTo(x, y);
+    for (let k = 0; k < 6; k++) P.a.lineTo(x + k * 6 + R() * 4, y + (R() - 0.5) * 8); P.a.stroke();
+  }
+  P.wear(R, 0, 0, 2048, 256, 3);
+  // canto: banda más clara y gastada a lo largo del borde de adelante
+  P.rect(0, 246, 2048, 10, '#3a4043', 118, 140);
+  return P.textures(1.2);
 }

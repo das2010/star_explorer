@@ -3,7 +3,7 @@
 // detrás (sombras propias del anillo y los puntales sobre el tanque, contraluz en la silueta) y el motor a bajo empuje
 // con el RCS de traslación pulsando. Se puede usar solo o como --eval de earth-exterior (parámetros en window.__hero).
 {
-  const P = Object.assign({ alt: 520e3, sunEl: 34, az: 150, yaw: 2.32, pitch: 0.33, dist: 46, roll: -0.2, thr: 0.3, tx: -6, ty: 0, tz: -2.5, rcs: true }, window.__hero || {});
+  const P = Object.assign({ alt: 520e3, sunEl: 34, az: 150, yaw: 2.32, pitch: 0.33, dist: 38, roll: -0.2, thr: 0.3, tx: -6, ty: 0, tz: -2.5, rcs: true }, window.__hero || {});
   if (!window.__heroNoStart) D.start({ body: 'sol-d' });
   const sim = D.sim, T = D.THREE, S = D.scene, sys = sim.u.sys(sim.ship.systemId);
   const E = sys.stateOf('sol-d', sim.t), Su = sys.stateOf(sys.star.id, sim.t), R = sys.byId.get('sol-d').radius;

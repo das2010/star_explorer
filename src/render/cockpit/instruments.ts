@@ -83,8 +83,11 @@ function txt(x: Ctx, s: string, px: number, py: number, size: number, col: strin
   x.fillText(s, px, py);
 }
 
+/** Color de los rótulos secundarios: más tenue que el valor pero con contraste ≥ 4,5:1 sobre el negro del panel aun
+ *  después del tonemapping (el ámbar apagado de las barras quedaba ilegible en las letras chicas). */
+const LABEL = '#d0a266';
 /** Rótulo de dato: versalitas espaciadas, tenues (jerarquía clara frente al valor). */
-function label(x: Ctx, s: string, px: number, py: number, size: number, col: string = COL.amberDim, align: CanvasTextAlign = 'left') {
+function label(x: Ctx, s: string, px: number, py: number, size: number, col: string = LABEL, align: CanvasTextAlign = 'left') {
   x.letterSpacing = `${Math.max(1, Math.round(size * 0.1))}px`;
   txt(x, s, px, py, size, col, align, SANS, 600);
   x.letterSpacing = '0px';
@@ -174,8 +177,11 @@ function pixelPattern(x: Ctx): CanvasPattern | string {
     g.fillStyle = 'rgba(0,0,0,0.16)'; g.fillRect(0, 2, 3, 1);
     pixCanvas = c;
   }
-  return x.createPattern(pixCanvas, 'repeat') ?? 'rgba(0,0,0,0)';
+  let pt = PIX.get(x);
+  if (!pt) { pt = x.createPattern(pixCanvas, 'repeat') ?? 'rgba(0,0,0,0)'; PIX.set(x, pt); }
+  return pt;
 }
+const PIX = new WeakMap<Ctx, CanvasPattern | string>();
 
 function fitText(x: Ctx, s: string, maxW: number): string {
   if (x.measureText(s).width <= maxW) return s;
@@ -387,7 +393,7 @@ export interface TacticalView { range: number }
 
 export function drawTactical(scr: Screen, sim: Simulation, view: TacticalView) {
   const s = sim.ship;
-  const x = frame(scr, 'TÁCTICA · MODELO', COL.cyan, s.systemId === 'transito' ? '' : `alcance ${fmtKm(view.range)}`, COL.cyanDim);
+  const x = frame(scr, 'TÁCTICA · MODELO', COL.cyan, s.systemId === 'transito' ? '' : `alcance ${fmtKm(view.range)}`, '#86cde3');
   const W = scr.w, H = scr.h;
   if (s.systemId === 'transito') {
     const tr = sim.warp.transit;
@@ -690,21 +696,27 @@ function marquee(x: Ctx, s: string, x0: number, maxW: number, y: number, size: n
   let tw = 0;
   for (let k = 1; k >= 0.79; k -= 0.035) { x.font = `600 ${Math.round(size * k)}px ${SANS}`; tw = x.measureText(s).width; if (tw <= maxW) { size *= k; break; } if (k - 0.035 < 0.79) size *= k; }
   if (tw <= maxW) { txt(x, s, x0, y, size, col, 'left', SANS, 600); return; }
-  const over = tw - maxW, speed = W * 0.07, hold = 2.2;
-  const run = over / speed, cyc = 2 * hold + 2 * run;
-  const t = now % cyc;
-  const k = t < hold ? 0 : t < hold + run ? (t - hold) / run : t < 2 * hold + run ? 1 : 1 - (t - 2 * hold - run) / run;
-  const e = k * k * (3 - 2 * k);
-  x.save();
-  x.beginPath(); x.rect(x0 - 2, 0, maxW + 4, scrH(x)); x.clip();
-  txt(x, s, x0 - over * e, y, size, col, 'left', SANS, 600);
-  // bordes fundidos hacia el negro del panel (sólo donde hay texto oculto)
-  const fade = Math.min(maxW * 0.06, size * 1.4);
-  if (e > 0.01) { const g = x.createLinearGradient(x0, 0, x0 + fade, 0); g.addColorStop(0, '#050605'); g.addColorStop(1, 'rgba(5,6,5,0)'); x.fillStyle = g; x.fillRect(x0 - 2, 0, fade + 2, scrH(x)); }
-  if (e < 0.99) { const g = x.createLinearGradient(x0 + maxW - fade, 0, x0 + maxW, 0); g.addColorStop(0, 'rgba(5,6,5,0)'); g.addColorStop(1, '#050605'); x.fillStyle = g; x.fillRect(x0 + maxW - fade, 0, fade + 2, scrH(x)); }
+  // no entra ni achicado: se parte en páginas por los « · » y se alternan cada ~3 s con un fundido corto; en cualquier
+  // instante se lee una página completa desde su comienzo (nunca un texto cortado a la mitad)
+  x.font = `600 ${Math.round(size)}px ${SANS}`;
+  const parts = s.split(' · '), pages: string[] = [];
+  for (const p of parts) {
+    const last = pages.length ? pages[pages.length - 1] : null;
+    if (last !== null && x.measureText(last + ' · ' + p).width <= maxW) pages[pages.length - 1] = last + ' · ' + p;
+    else pages.push(p);
+  }
+  // la primera página (el comienzo del mensaje) queda más tiempo que las continuaciones, que llevan «…» adelante
+  const durs = pages.map((_, k) => k === 0 ? 7 : 2.4), cyc = durs.reduce((p, q) => p + q, 0);
+  let t = now % cyc, i = 0;
+  while (i < pages.length - 1 && t >= durs[i]) { t -= durs[i]; i++; }
+  const ph = t / durs[i], a = Math.min(1, ph * 12, (1 - ph) * 12);
+  x.save(); x.globalAlpha = Math.max(0.15, a);
+  txt(x, fitText(x, (i ? '… ' : '') + pages[i], maxW), x0, y, size, col, 'left', SANS, 600);
   x.restore();
+  // indicador de página: puntos chicos al final de la ventana
+  for (let k = 0; k < pages.length; k++) { x.fillStyle = k === i ? col : rgba(col, 0.25); x.fillRect(x0 + maxW + W * 0.004 + k * W * 0.008, y - size * 0.95, W * 0.005, W * 0.005); }
+  void W;
 }
-function scrH(x: Ctx) { return x.canvas.height; }
 
 export function drawChrono(scr: Screen, sim: Simulation) {
   const x = frame(scr, '');
@@ -911,7 +923,7 @@ export function drawAnn(scr: Screen, title: string, state: (id: string) => { on:
     else {
       x.fillStyle = 'rgba(0,0,0,0.7)'; x.fillText(k.label, cx + 1, cy + 2);
       x.save(); x.shadowColor = rgba(k.color, 0.45); x.shadowBlur = 8;
-      x.fillStyle = rgba(k.color, 0.5); x.fillText(k.label, cx, cy); x.restore();
+      x.fillStyle = rgba(k.color, 0.64); x.fillText(k.label, cx, cy); x.restore();
     }
   }
   x.letterSpacing = '0px';

@@ -94,14 +94,10 @@ export async function preloadGame(scene: CockpitScene, sim: () => Simulation, pr
     scene.stationView = null; await frames(2);
   }
 
-  // 5 · los sombreadores de lo que sigue oculto: cada sala con su propia luz y luego la escena entera
+  // 5 · los sombreadores de lo que sigue oculto (efectos del pliegue, telescopio…), con las luces de la cabina. Las salas
+  // no se compilan aparte: con la luz de la cabina daban programas que la sala real nunca usa (medido: entrar a la sala
+  // ya no compila nada tras el paso 4)
   await step('Compilando sombreadores', 0.8);
-  if (S.rooms) for (const room of S.rooms.values()) {
-    room.group.visible = true;
-    const ready = R.compileAsync(room.group, scene.camera, scene.scene);
-    room.group.visible = false;   // compile() junta las luces al llamarlo; la espera es sólo por la compilación paralela
-    await ready.catch(() => undefined);
-  }
   await R.compileAsync(scene.scene, scene.camera).catch(() => undefined);
   // texturas creadas en los pasos 4 y 5 (reflejos de la sala, efectos recién armados)
   for (const t of sceneTextures(scene.scene)) { try { R.initTexture(t); } catch { /* ídem */ } }

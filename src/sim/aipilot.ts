@@ -10,7 +10,7 @@ import { propagateRel, shootHop } from '../nav/shoot.ts';
 import { depotAutoService } from './stationOps.ts';
 import { transitProgress, transitTime } from '../ship/warp.ts';
 import { starIdForSys } from '../universe/procedural.ts';
-import { burnDuration } from '../ship/autopilot.ts';
+import { burnDuration, slewTime } from '../ship/autopilot.ts';
 import type { Simulation } from './simulation.ts';
 import { stationDef } from '../universe/stations.ts';
 import { tickVoyage } from './voyage.ts';
@@ -234,11 +234,21 @@ export function tickAi(sim: Simulation, force = false) {
       // la baliza del depósito da la posición relativa exacta: los saltos parten de ahí (no del error absoluto)
       const est = sim.beaconFix(id) ? sim.shipEst() : est0;
       const refB = targetReference(sim.kb, sid, tr, est.r, sim.t), stD = stationDef(id)!;
-      const tB = sim.t + 120, tArr = tArrFixed ?? tB + Math.max(900, Math.min(6 * 3600, Math.max(tofWanted, d / 140)));
-      const shipB = propagateRel(sim.kb, sid, refB.id, { r: sub(est.r, refB.p), v: sub(est.v, refB.v) }, sim.t, tB);
       const target = (tt: number) => { const p = sim.kb.predict(id, tt), q = sim.kb.predict(refB.id, tt); return p && q ? add(sub(p.r, q.r), scale(sim.portAxis(tt, id), stD.port + 1200)) : v3(); };
-      const sh = shootHop(sim.kb, sid, refB.id, refB.mu, shipB, tB, tArr, target);
+      // el encendido, con tiempo para girar la proa con los CMG (el giro urgente con el RCS gasta la hidracina de la
+      // aproximación); la llegada no cambia
+      let tB = sim.t + 120;
+      const tArr = tArrFixed ?? tB + Math.max(900, Math.min(6 * 3600, Math.max(tofWanted, d / 140)));
+      let shipB = propagateRel(sim.kb, sid, refB.id, { r: sub(est.r, refB.p), v: sub(est.v, refB.v) }, sim.t, tB);
+      let sh = shootHop(sim.kb, sid, refB.id, refB.mu, shipB, tB, tArr, target);
       if (!sh) return null;
+      const lead = slewTime(sim.ship, sub(sh.v1, shipB.v)) + 20;
+      if (lead > 120 && tArr - sim.t - lead > 600) {
+        tB = sim.t + lead;
+        shipB = propagateRel(sim.kb, sid, refB.id, { r: sub(est.r, refB.p), v: sub(est.v, refB.v) }, sim.t, tB);
+        sh = shootHop(sim.kb, sid, refB.id, refB.mu, shipB, tB, tArr, target);
+        if (!sh) return null;
+      }
       const dv1 = sub(sh.v1, shipB.v), pT = sim.kb.predict(id, tArr), qT = sim.kb.predict(refB.id, tArr);
       const dv2 = pT && qT ? len(sub(sh.vArr, sub(pT.v, qT.v))) : 0;
       sim.maneuvers = [];
@@ -248,12 +258,15 @@ export function tickAi(sim: Simulation, force = false) {
     const ref = modelReference(sim.kb, sid, est.r, sim.t);
     const tg = sim.targetStateEst(id);
     if (!tg) return null;
-    const tB = sim.t + 120;
+    let tB = sim.t + 120;
     const aim = isStation ? v3(60 + 1200, 0, 0) : v3(0, -300, 0);
     let tArr = tArrFixed ?? tB + Math.max(900, Math.min(4 * 3600, tofWanted));
     let h = planHopCW(est, tg, ref, sim.t, tB, tArr, aim);
     // tramos de más de ~1/3 de órbita amplifican cualquier error: se acortan
     if (h && !tArrFixed && tArr - tB > 0.35 * h.period) { tArr = tB + Math.max(900, 0.35 * h.period); h = planHopCW(est, tg, ref, sim.t, tB, tArr, aim); }
+    // con tiempo para girar la proa con los CMG (la misma llegada)
+    const lead = h ? slewTime(sim.ship, h.dv1) + 20 : 0;
+    if (h && lead > 120 && tArr - sim.t - lead > 600) { tB = sim.t + lead; h = planHopCW(est, tg, ref, sim.t, tB, tArr, aim); }
     const sh = sim.shipStateAt(ref.id, tB);
     if (!h || !sh) return null;
     sim.maneuvers = [];

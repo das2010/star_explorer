@@ -66,6 +66,20 @@ function attitudeTo(s: ShipState, target: Quat, fast = false): Vec3 {
   return out;
 }
 
+/**
+ * Tiempo (s) que tarda el asistente en llevar la proa hacia dir con los CMG, sin hidracina: el perfil de `attitudeTo`
+ * (aceleración 0,6·τ/I alrededor del eje de mayor inercia, hasta ≈ 0,46 °/s), más medio minuto para asentarse. Para
+ * armar un encendido con tiempo de girar: si no, el giro urgente con el RCS cuesta hidracina (en la Albatros, ≈ 200 kg
+ * por media vuelta). Sobre rieles el giro ya no es gratis.
+ */
+export function slewTime(s: ShipState, dir: Vec3): number {
+  if (!(len(dir) > 0)) return 0;
+  const ang = Math.acos(clamp(dot(qRotate(s.q, v3(1, 0, 0)), norm(dir)), -1, 1));
+  const I = inertia(s), alpha = (0.6 * SHIP.wheels.torque) / Math.max(I.y, I.z), wMax = 0.008;
+  const tAcc = wMax / alpha;
+  return (ang < wMax * tAcc ? 2 * Math.sqrt(ang / alpha) : ang / wMax + tAcc) + 30;
+}
+
 function killRotation(s: ShipState): Vec3 {
   const I = inertia(s);
   const tauMax = v3(2 * SHIP.rcs.thrust * SHIP.rcs.armRoll + SHIP.wheels.torque, 2 * SHIP.rcs.thrust * SHIP.rcs.armPitchYaw + SHIP.wheels.torque, 2 * SHIP.rcs.thrust * SHIP.rcs.armPitchYaw + SHIP.wheels.torque);

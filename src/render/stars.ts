@@ -125,8 +125,12 @@ void main(){
   // simple vista sería casi blanco y no tendría detalle)
   vec3 base = uColor; float lm = dot(base, vec3(0.3, 0.55, 0.15)); base = max(vec3(0.0), lm + (base - lm) * 4.5);
   vec3 col = base * tint * max(vec3(0.0), limb) * I * uBright;
+  // curva propia por canal en lugar del mapeo fílmico con la exposición de la escena: con la exposición de la vista
+  // externa (que sube para la nave en sombra) el ACES llevaba todo el disco a un beige lavado y sin degradé. Así el
+  // disco resuelto queda con el centro amarillo casi blanco, el limbo naranja oscuro y el moteado visible, y la estrella
+  // lejana (uBright alto) sigue saturando a un punto blanco apenas cálido.
+  col = 1.0 - exp(-col * 14.0);
   gl_FragColor = vec4(col, 1.0);
-  #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`;
 
@@ -165,7 +169,7 @@ export function buildStar(b: BodyDef): StarVisual {
     uFaculae: { value: L.faculae }, uBands: { value: L.bands }, uSeed: { value: L.seed }, uTime: { value: 0 }, uEvo: { value: 0 },
   };
   const bright0 = uniforms.uBright.value;
-  const mesh = new THREE.Mesh(sphereLod(1, 4000, 112), new THREE.ShaderMaterial({ uniforms, vertexShader: VERT, fragmentShader: FRAG }));
+  const mesh = new THREE.Mesh(sphereLod(1, 4000, 112), new THREE.ShaderMaterial({ uniforms, vertexShader: VERT, fragmentShader: FRAG, toneMapped: false }));
   return {
     mesh,
     update(t) {

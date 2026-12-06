@@ -6,6 +6,7 @@ import { PERF } from './perf.ts';
 import { BODY_MAPS } from './bodyMaps.ts';
 import type { BodyDef } from '../universe/system.ts';
 import { atmosphereOf } from '../universe/atmosphere.ts';
+import { streamUltraMap } from './texStream.ts';
 
 type Kind = 0 | 1 | 2;   // 0 rocoso · 1 helado · 2 gaseoso
 interface Look {
@@ -1408,6 +1409,19 @@ function requestUltra(id: string, files: Record<string, string>, apply: (u: stri
   const slot: UltraSlot = { tex: [], used: now, revert, pending: Object.keys(files).length };
   ultraSlots.set(id, slot);
   for (const [u, file] of Object.entries(files)) {
+    // subida por partes (texStream.ts): primero 4096 px y después el mapa completo, en franjas de un cuadro cada una y
+    // con los mipmaps ya hechos (del KTX2 comprimido si está convertido); si no se puede, la subida de siempre
+    const url = `${import.meta.env?.BASE_URL ?? '/'}textures/${file}`, alive = () => ultraSlots.get(id) === slot;
+    let step: THREE.Texture | null = null;
+    streamUltraMap(file, () => bitmapLoader.loadAsync(url), { srgb: u === 'uDay', cap: u === 'uDay' ? ULTRA_W_DAY : ULTRA_W_AUX, anisotropy: 16, alive }, (t, final) => {
+      if (!alive()) { t.dispose(); return; }
+      slot.tex.push(t); apply(u, t);
+      if (!final) { step = t; return; }
+      slot.pending--;
+      if (step) { const s = step; step = null; slot.tex.splice(slot.tex.indexOf(s), 1); s.dispose(); }
+    }).then(ok => { if (!ok) loadWhole(u, file); }, e => { console.warn('subida por partes', file, e); loadWhole(u, file); });
+  }
+  function loadWhole(u: string, file: string) {
     bitmapLoader.load(`${import.meta.env?.BASE_URL ?? '/'}textures/${file}`, async bmp0 => {
       if (ultraSlots.get(id) !== slot) { slot.pending--; bmp0.close(); return; }   // ya no hace falta
       // memoria de video: un mapa de 16384 × 8192 con sus mipmaps ocupa ≈ 0,7 GB; la Tierra pedía cuatro (≈ 2,7 GB) y en

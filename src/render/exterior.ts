@@ -984,7 +984,7 @@ export function buildShipExterior(): ShipExterior {
           col = mix(vec3(1.0, 0.93, 0.84), vec3(0.78, 0.86, 1.0), smoothstep(0.05, 0.45, along));
           col = mix(col, vec3(0.62, 0.55, 1.0), smoothstep(0.5, 1.0, along));
         } else if (uLayer > 0.5) {   // núcleo: bandas de expansión tenues que se apagan aguas abajo
-          float bands = 1.0 + 0.7 * pow(0.5 + 0.5 * cos((along * 5.76 + 0.18) * 6.2832), 6.0) * exp(-along * 2.0);
+          float bands = 1.0 + 0.3 * pow(0.5 + 0.5 * cos((along * 4.4 + 0.12) * 6.2832), 6.0) * exp(-along * 2.4) * pow(vFacing, 2.0);   // apenas: los rombos los marca el hilo
           a = exp(-along * 2.1) * smoothstep(0.0, 0.03, along) * bands * (0.85 + 0.3 * turb);
           col = mix(vec3(0.82, 0.9, 1.0), vec3(0.45, 0.55, 1.0), smoothstep(0.0, 0.7, along));
         } else {                     // envolvente: azul violácea, ancha, con turbulencia y estrías de la película de refrigeración

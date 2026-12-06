@@ -18,6 +18,9 @@ export const SWIN = { s0: 0.05, s1: 0.75, w: 0.5 };
 
 // ── Umbral: sala del cubo (casco de 5,8 m) ──
 export const UN = 10, UR = 5.3, UA0 = 0.31, UZ0 = 15.45, UZ1 = 18.95, UWZ = 17.38;
+/** Ventana grande del puesto de mando (cara 0 de Umbral): centro y medidas (las otras nueve son de 0,72 × 0,4 m). */
+export const UWIN0 = { z: 17.42, w: 0.84, h: 0.5 };
+const U_YAW = 0.17;
 
 export interface RoomSpec {
   kind: 'sci' | 'ring';
@@ -43,9 +46,11 @@ export const ROOMS: Record<string, RoomSpec> = {
     kind: 'sci', poly: [[SA, -SB], [SA, SB], [SB, SA], [-SB, SA], [-SA, SB], [-SA, -SB], [-SB, -SA], [SB, -SA]],
     z0: SZ0, z1: SZ1, hull: 2.25, fwd: V3(1, 0, 0), up: V3(0, 1, 0), eye: V3(SA - 1.1, -SA + 1.62, SZC), shadowHalf: 4.5,
   },
+  // Umbral: el piloto flota a 1,75 m de la consola, corrido 35 cm a la derecha y mirándola apenas de costado (≈ 10°):
+  // así se lee el volumen del cubo (la curva de la consola, la pared vecina, el piso) en vez de un frente plano pegado
   umbral: {
-    kind: 'ring', poly: decagon(), z0: UZ0, z1: UZ1, hull: 5.8, fwd: V3(Math.cos(UA0), Math.sin(UA0), 0), up: Z.clone(),
-    eye: V3(Math.cos(UA0) * (UR - 1.1), Math.sin(UA0) * (UR - 1.1), UZ0 + 1.62), shadowHalf: 7,
+    kind: 'ring', poly: decagon(), z0: UZ0, z1: UZ1, hull: 5.8, fwd: V3(Math.cos(UA0 + U_YAW), Math.sin(UA0 + U_YAW), 0), up: Z.clone(),
+    eye: V3(Math.cos(UA0) * (UR - 1.75) + Math.sin(UA0) * 0.35, Math.sin(UA0) * (UR - 1.75) - Math.cos(UA0) * 0.35, UZ0 + 1.58), shadowHalf: 7,
   },
 };
 

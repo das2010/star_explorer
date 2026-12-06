@@ -20,7 +20,7 @@ import * as THREE from 'three';
 import { ConvexGeometry } from 'three/addons/geometries/ConvexGeometry.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeStatic } from './merge.ts';
-import { markerLights, applyExteriorFill, setExteriorFill, memoTex, tankSkin, aoFrame, type Marker } from './depot.ts';
+import { markerLights, applyExteriorFill, setExteriorFill, memoTex, tankSkin, tankQuilt, aoFrame, type Marker } from './depot.ts';
 import { microDetail, shieldTextures, carbonTextures, dishTexture, radiatorPBR, foilPBR, nozzleOuterPBR, nozzleHeatProfile, heatGlow, ringPBR } from './exteriorFx.ts';
 import {
   canvas, rng, hullTextures, mliTextures, betaClothTextures, decalTexture, strut, loft, nozzleInnerTextures, decalStrip,
@@ -162,10 +162,21 @@ export function buildAlbatrosExterior(): ShipExterior {
     float I = pow(T, 9.0);
     float x = ruv.x * 24.0, w = fwidth(x);
     float tube = 1.0 - smoothstep(0.08, 0.2, abs(fract(x) - 0.5));
-    float mask = mix(0.32, 0.12 + tube, clamp(1.6 - w * 2.0, 0.0, 1.0));
+    // nervios transversales (los colectores secundarios cada metro y medio): con los caños forman la rejilla que se ve
+    // brillar a la sombra; de lejos, también promediados
+    float yv = vr * 7.0, wy = fwidth(yv);
+    float rib = 1.0 - smoothstep(0.03, 0.09, abs(fract(yv) - 0.5));
+    float grid = max(tube, rib * 0.8);
+    float mask = mix(0.3, 0.05 + grid, clamp(1.6 - max(w, wy) * 2.0, 0.0, 1.0));
     // colector caliente en la raíz del primer panel y los nervios de las juntas, más tibios
     mask += (1.0 - step(0.5, uRadSeg)) * (1.0 - smoothstep(0.0, 0.025, vr)) * 1.4;
-    totalEmissiveRadiance += uRadHeat * I * mask * vec3(1.0, 0.2, 0.035) * 0.55;
+    // (en la cara al sol el rojo opaco queda tapado por la luz que devuelve la pintura blanca: el ojo, y la cámara
+    // expuesta para el sol, no lo ven; sin esto los paneles al sol se veían rosados)
+    float shade = 1.0;
+    #if NUM_DIR_LIGHTS > 0
+    shade = 1.0 - smoothstep(-0.05, 0.25, dot(normal, directionalLights[0].direction)) * 0.9;
+    #endif
+    totalEmissiveRadiance += uRadHeat * I * mask * shade * vec3(1.0, 0.26, 0.05) * 1.25;
   }
 #endif
 #include <lights_fragment_begin>`);
@@ -443,6 +454,8 @@ export function buildAlbatrosExterior(): ShipExterior {
       // (sin el relieve de la trama: en los domos las columnas de la textura convergen al polo y el relieve hacía un
       // moiré en abanico; el arrugado de la manta lo da el microrrelieve, que se apaga con la distancia)
       const sk = tankSkin().clone(); sk.offset.set((i * 5) % 12 / 12 + 0.04, 0); m.map = sk; m.bumpMap = null;
+      // acolchado de las mantas (relieve de frecuencia baja: de lejos cada manta toma su degradé con el sol rasante)
+      const nq = tankQuilt().clone(); nq.offset.copy(sk.offset); m.normalMap = nq; m.normalScale.set(0.9, 0.9);
       microDetail(m, { mode: 2, freq: 3, amp: 0.05, near: 2, far: 14, rough: 0.35 }); return m;
     });
     const scuffTex = (() => {
@@ -529,7 +542,9 @@ export function buildAlbatrosExterior(): ShipExterior {
   // carcasa: 24 segmentos de titanio pintado en grafito, bridas de metal desnudo con pernos, número de segmento,
   // franjas de advertencia junto a cada brida y desgaste (la misma piel que el anillo de la Golondrina, más grande)
   const ringCase = (() => { const t = memoTex('ringPBR', ringPBR); for (const x of [t.map, t.normal, t.orm]) x.offset.x = 0.5 / 24;
-    return new THREE.MeshStandardMaterial({ color: 0x5a5e66, map: t.map, normalMap: t.normal, roughnessMap: t.orm, metalnessMap: t.orm, roughness: 1, metalness: 1 }); })();
+    // (pintura sobre el titanio: dieléctrica en su mayor parte, sólo las bridas desnudas reflejan como metal; con el
+    // metal entero, de espaldas al sol el anillo era un tubo negro sin forma)
+    return new THREE.MeshStandardMaterial({ color: 0x6a6f78, map: t.map, normalMap: t.normal, roughnessMap: t.orm, metalnessMap: t.orm, roughness: 1, metalness: 0.45 }); })();
   const ringSeamMat = new THREE.MeshBasicMaterial({ color: 0x9a7dff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
   {
     const tor = new THREE.Mesh(new THREE.TorusGeometry(RING_MR, RING_TR, 24, 160), ringCase); tor.rotation.y = Math.PI / 2; tor.position.x = RING_X; add(tor);
@@ -697,7 +712,25 @@ export function buildAlbatrosExterior(): ShipExterior {
       return new THREE.MeshStandardMaterial({ map: t, roughness: 0.62, metalness: 0.8 });
     })();
     cylX(xW, SHIELD_X - SHIELD_T, shadowR(xW) + 0.03, shadowR(SHIELD_X - SHIELD_T) + 0.03, tung, 64, false);
-    const face = new THREE.Mesh(new THREE.CircleGeometry(SHIELD_R, 64), M.shield); face.rotation.y = Math.PI / 2; face.position.x = SHIELD_X; add(face);
+    // cara delantera (la lata de acero del hidruro de litio): doce gajos soldados, un aro de refuerzo, dos círculos de
+    // pernos, tapas de inspección y mugre en las soldaduras (sin eso, al sol, era un disco liso con manchas sueltas)
+    const faceMat = (() => {
+      const S = 512, { c, x } = canvas(S, S), r = rng(733), R = S / 2;
+      x.fillStyle = '#6a6d72'; x.fillRect(0, 0, S, S);
+      for (let j = 0; j < 12; j++) { const a0 = j / 12 * Math.PI * 2, a1 = (j + 1) / 12 * Math.PI * 2, v = 98 + Math.floor(r() * 18);
+        x.fillStyle = `rgb(${v},${v + 2},${v + 6})`; x.beginPath(); x.moveTo(R, R); x.arc(R, R, R, a0, a1); x.closePath(); x.fill(); }
+      x.fillStyle = '#62656a'; x.beginPath(); x.arc(R, R, R * 0.3, 0, 7); x.fill();
+      x.strokeStyle = 'rgba(40,40,44,0.8)'; x.lineWidth = 2.5;
+      for (let j = 0; j < 12; j++) { const a = j / 12 * Math.PI * 2; x.beginPath(); x.moveTo(R + Math.cos(a) * R * 0.3, R + Math.sin(a) * R * 0.3); x.lineTo(R + Math.cos(a) * R, R + Math.sin(a) * R); x.stroke(); }
+      for (const rr of [0.3, 0.62, 0.985]) { x.lineWidth = rr > 0.9 ? 6 : 4; x.beginPath(); x.arc(R, R, rr * R, 0, 7); x.stroke(); }
+      x.fillStyle = 'rgba(190,192,198,0.9)';
+      for (const rr of [0.6, 0.95]) { const n = rr > 0.9 ? 72 : 36; for (let k = 0; k < n; k++) { const a = (k / n) * Math.PI * 2; x.beginPath(); x.arc(R + Math.cos(a) * rr * R, R + Math.sin(a) * rr * R, 2, 0, 7); x.fill(); } }
+      for (let k = 0; k < 6; k++) { const a = (k / 6) * Math.PI * 2 + 0.26, px = R + Math.cos(a) * R * 0.78, py = R + Math.sin(a) * R * 0.78; x.fillStyle = '#55585e'; x.fillRect(px - 14, py - 10, 28, 20); x.strokeStyle = 'rgba(30,30,34,0.9)'; x.lineWidth = 1.5; x.strokeRect(px - 14, py - 10, 28, 20); }
+      for (let k = 0; k < 30; k++) { const a = r() * Math.PI * 2, rr = (0.3 + r() * 0.7) * R, px = R + Math.cos(a) * rr, py = R + Math.sin(a) * rr, g0 = x.createRadialGradient(px, py, 0, px, py, 10 + r() * 30); g0.addColorStop(0, `rgba(50,46,40,${0.08 + r() * 0.1})`); g0.addColorStop(1, 'rgba(50,46,40,0)'); x.fillStyle = g0; x.fillRect(px - 40, py - 40, 80, 80); }
+      const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+      return new THREE.MeshStandardMaterial({ map: t, roughness: 0.58, metalness: 0.7 });
+    })();
+    const face = new THREE.Mesh(new THREE.CircleGeometry(SHIELD_R, 64), faceMat); face.rotation.y = Math.PI / 2; face.position.x = SHIELD_X; add(face);
     const back = new THREE.Mesh(new THREE.CircleGeometry(shadowR(SHIELD_X - SHIELD_T) + 0.03, 64), tung); back.rotation.y = -Math.PI / 2; back.position.x = SHIELD_X - SHIELD_T; add(back);
     ringAt(SHIELD_X - 0.02, SHIELD_R - 0.04, 0.06, M.darkAlu); ringAt(xW, shadowR(xW) + 0.03, 0.05, M.darkAlu);
     for (let k = 0; k < 24; k++) { const d = radial((k / 24) * Math.PI * 2); const b = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.06, 8), M.alu); b.rotation.z = Math.PI / 2; b.position.set(SHIELD_X + 0.02, 0, 0).addScaledVector(d, SHIELD_R - 0.25); addFine(b); }
@@ -910,6 +943,13 @@ export function buildAlbatrosExterior(): ShipExterior {
 
   // ── 10 · ojos de buey de los camarotes, en los flancos bajos del habitáculo (fuera de los radiadores), con luz adentro ──
   const portMat = new THREE.MeshStandardMaterial({ color: 0x0b0f14, roughness: 0.05, metalness: 0.2, emissive: 0xffd6a0, emissiveIntensity: 0.3 });
+  // (y una fila de ventanillas chicas en los flancos altos: la cocina y el pasillo, con la luz cálida de adentro; en la
+  // sombra es lo que dice «acá vive gente» y da la escala del habitáculo)
+  for (const deg of [77, 103]) for (let x = 23.7; x < 30.4; x += 1.1) {   // (entre el nombre, 54°…74°, y los pasamanos, a 80°)
+    const d = radial(deg * Math.PI / 180), q = new THREE.Quaternion().setFromUnitVectors(V3(0, 0, 1), d);
+    const gl = new THREE.Mesh(new THREE.CircleGeometry(0.1, 16), portMat); gl.position.set(x, 0, 0).addScaledVector(d, 3.445); gl.quaternion.copy(q); add(gl);
+    const fr = new THREE.Mesh(new THREE.TorusGeometry(0.115, 0.022, 6, 20), M.darkAlu); fr.position.set(x, 0, 0).addScaledVector(d, 3.44); fr.quaternion.copy(q); add(fr);
+  }
   for (const deg of [-65, 245]) for (const x of [24.2, 26.8, 29.6]) {
     const d = radial(deg * Math.PI / 180), q = new THREE.Quaternion().setFromUnitVectors(V3(0, 0, 1), d);
     const gl = new THREE.Mesh(new THREE.CircleGeometry(0.24, 24), portMat); gl.position.set(x, 0, 0).addScaledVector(d, 3.445); gl.quaternion.copy(q); add(gl);
@@ -1022,7 +1062,10 @@ export function buildAlbatrosExterior(): ShipExterior {
       const s = sim.ship, act = sim.lastAct;
       // anillo de pliegue: la junta brilla con la energía de formación y queda latiendo en el tránsito
       { const ph = sim.warp.phase, form = ph === 'forming' ? Math.min(1, sim.warp.formEnergyPaid / WARP.formationEnergy) : 0;
-        const k = ph === 'transit' ? 0.85 + 0.15 * Math.sin(now * 2.1) : form * (0.75 + 0.25 * Math.sin(now * 9 * (0.4 + form)));
+        // (en reposo, las bobinas superconductoras quedan en espera con una corriente de mantenimiento: la junta deja ver
+        // un violeta tenue que respira despacio; marca el anillo en la sombra y da escala)
+        const standby = 0.2 + 0.05 * Math.sin(now * 0.8);
+        const k = ph === 'transit' ? 0.85 + 0.15 * Math.sin(now * 2.1) : Math.max(standby, form * (0.75 + 0.25 * Math.sin(now * 9 * (0.4 + form))));
         ringSeamMat.opacity += (k - ringSeamMat.opacity) * Math.min(1, dt * 4);
         ringCase.emissive.setRGB(0.012 * ringSeamMat.opacity, 0.008 * ringSeamMat.opacity, 0.03 * ringSeamMat.opacity); }
       // tanques desmontables: se ven los acoplados (los vacíos ya se soltaron)
@@ -1056,7 +1099,7 @@ export function buildAlbatrosExterior(): ShipExterior {
       radDeploy += ((s.radDeployed ? 1 : 0) - radDeploy) * Math.min(1, dt * 0.12);
       const dRoot = THREE.MathUtils.smoothstep(radDeploy, 0, 0.35), dFold = THREE.MathUtils.smoothstep(radDeploy, 0.35, 1);
       // plegados, sólo irradian las caras de afuera del paquete (y el lazo baja la potencia): más tenues
-      radHeatU.value = 0.55 + 0.45 * dFold;
+      radHeatU.value = 0.4 + 0.6 * dFold;
       for (const w of wings) w.segs.forEach((seg, k) => {
         // la charnela de arriba gira el panel hacia +z local, la de abajo hacia −z: así se cierran cara contra cara
         seg.rotation.x = k === 0 ? w.s * (1 - dRoot) * Math.PI / 2 : w.sig[k] * w.s * (1 - dFold) * Math.PI;

@@ -412,6 +412,11 @@ export function stepAttitude(s: ShipState, act: Actuation, dt: number, opts: Att
   s.w = v3((Lx - hx) / Ix, (Ly - hy) / Iy, (Lz - hz) / Iz);
 }
 
+/** ¿Le queda a la nave con qué mover su actitud? Ruedas sanas y no saturadas, o RCS con hidracina. */
+export function attitudeAuthority(s: ShipState): boolean {
+  return (ok(s, 'wheels') && len(s.hw) < 0.99 * SHIP.wheels.hMax) || (ok(s, 'rcs') && s.n2h4 > 0);
+}
+
 /**
  * Desaturación sobre rieles (aceleración temporal > ×100): el RCS devuelve el momento de las ruedas que pasa del 80 % del
  * máximo, a lo sumo `desatTorque()`·dt y sin pasarse (con pasos de 300 s, el torque constante del actuador lo llevaba al

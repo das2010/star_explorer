@@ -252,7 +252,7 @@ uniform sampler2D tSrc; uniform vec2 uTexel; uniform vec2 uThresh; varying vec2 
 ${SRGB}
 // (con techo: un blanco quemado vale ~24 en la inversa, pero un casco blanco al sol no es una lámpara; así una superficie
 // grande casi saturada no envuelve la imagen en un halo lechoso, y las fuentes chicas siguen brillando)
-vec3 S(vec2 o){ return min(acesInv(toLin(texture2D(tSrc, vUv + o * uTexel).rgb)), vec3(14.0)); }
+vec3 S(vec2 o){ return min(acesInv(toLin(texture2D(tSrc, vUv + o * uTexel).rgb)), vec3(10.0)); }
 vec3 karis(vec3 a, vec3 b, vec3 c, vec3 d){
   float wa = 1.0 / (1.0 + luma(a)), wb = 1.0 / (1.0 + luma(b)), wc = 1.0 / (1.0 + luma(c)), wd = 1.0 / (1.0 + luma(d));
   return (a * wa + b * wb + c * wc + d * wd) / (wa + wb + wc + wd);
@@ -317,7 +317,7 @@ uniform vec2 uTexel; uniform float uAspect; uniform float uBloomK; uniform float
 uniform vec4 uSun; uniform vec3 uSunCol; uniform float uSunDisc; uniform float uSpikeAng;
 uniform float uVig; uniform float uSat; uniform float uGlareK; uniform float uToe; uniform float uSharp;
 uniform sampler2D tAO; uniform float uAOK; uniform float uGrade; uniform float uCA;
-uniform vec3 uVeil; uniform vec3 uVeilCol;
+uniform vec3 uVeil; uniform vec3 uVeilCol; uniform float uAAMix;
 varying vec2 vUv;
 ${SRGB}
 vec3 T(vec2 o){ return texture2D(tSrc, vUv + o * uTexel).rgb; }
@@ -334,7 +334,8 @@ vec3 fxaa(){
   vec3 a = 0.5 * (T(dir * (1.0 / 3.0 - 0.5)) + T(dir * (2.0 / 3.0 - 0.5)));
   vec3 b = a * 0.5 + 0.25 * (T(dir * -0.5) + T(dir * 0.5));
   float lb = dot(b, L);
-  return (lb < lmin || lb > lmax) ? a : b;
+  // (sobre MSAA, a medias: sólo termina de alisar lo que las muestras no resolvieron)
+  return mix(m, (lb < lmin || lb > lmax) ? a : b, uAAMix);
 }
 #endif
 #ifdef GLARE
@@ -408,8 +409,10 @@ void main(){
     // (antenas, marcos, estrellas brillantes) sin ensuciar el centro de la imagen.
     vec2 dc = vUv - 0.5, da = dc * vec2(uAspect, 1.0);
     vec2 o = dc * dot(da, da) * uCA;
-    base.r = texture2D(tSrc, vUv - o).r;
-    base.b = texture2D(tSrc, vUv + o).b;
+    // (como corrimiento sobre lo ya alisado: el FXAA no se pierde en los canales rojo y azul)
+    float m0r = texture2D(tSrc, vUv).r, m0b = texture2D(tSrc, vUv).b;
+    base.r = max(base.r + texture2D(tSrc, vUv - o).r - m0r, 0.0);
+    base.b = max(base.b + texture2D(tSrc, vUv + o).b - m0b, 0.0);
   }
   #endif
   vec3 c = toLin(base);
@@ -437,7 +440,8 @@ void main(){
   if (max(add.r, max(add.g, add.b)) > 1e-4 || ao < 0.999) {
     vec3 sc = acesInv(c);
     float ls = luma(sc);
-    sc *= mix(ao, sqrt(ao), smoothstep(0.4, 2.5, ls));
+    // (al sol, a medias: queda la sombra de contacto en juntas, rincones y uniones entre módulos)
+    sc *= mix(ao, pow(ao, 0.62), smoothstep(0.4, 2.5, ls));
     c = acesC(sc + add);
   }
   // pie de la curva: negros profundos (el cielo y las sombras no quedan lavados) sin aplastar el detalle de las sombras
@@ -484,10 +488,12 @@ export class PostFX {
   /** Velo del sol fuera de cuadro: centro virtual (uv, fuera de [0, 1]), intensidad en luz de escena y color. */
   veil = { k: 0, x: 0.5, y: 0.5, col: new THREE.Color(1, 1, 1) };
   quality: PostQuality = { bloomLevels: 6, glare: true, glareFine: true, fxaa: false };
+  /** FXAA suave además del MSAA (lo pide la escena cuadro a cuadro: vista externa en Alta y Ultra). */
+  edgeAA = false;
   /** Intensidad del resplandor (fracción de la luz de escena sobre el umbral que se reparte en el halo). */
   bloomK = 0.085;
   /** Umbral del resplandor en luz de escena estimada (inicio, ancho de la rodilla): sólo lo que satura la película. */
-  bloomThresh = new THREE.Vector2(2.3, 1.6);
+  bloomThresh = new THREE.Vector2(2.8, 1.5);
   /** Destello del sol: escala en luz de escena. */
   glareK = 3.0;
   /** Pie de la curva (0 = sin cambio): cuánto se hunden los negros casi negros. */
@@ -553,7 +559,7 @@ export class PostFX {
       uSunDisc: { value: 0 }, uSpikeAng: { value: 0.27 }, uVig: { value: 0.26 }, uSat: { value: 1.06 }, uCA: { value: 0 },
       uGlareK: { value: this.glareK }, uToe: { value: this.toe }, uSharp: { value: 0 },
       tAO: { value: null }, uAOK: { value: 0 }, uGrade: { value: this.grade },
-      uVeil: { value: new THREE.Vector3() }, uVeilCol: { value: new THREE.Color() },
+      uVeil: { value: new THREE.Vector3() }, uVeilCol: { value: new THREE.Color() }, uAAMix: { value: 1 },
     });
     this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.comp);
     this.quad.frustumCulled = false;
@@ -728,10 +734,11 @@ export class PostFX {
     }
     // ── composición ──
     // enfoque: el pedido por la calidad (resolución de render < 100 %) más el de la resolución dinámica
-    const sharp = Math.min(0.6, (q.sharpen ?? 0) + Math.max(0, 1 - vp) * 0.8), sharpOn = sharp > 0.03 && !q.fxaa;
+    const fxaaOn = q.fxaa || this.edgeAA;
+    const sharp = Math.min(0.6, (q.sharpen ?? 0) + Math.max(0, 1 - vp) * 0.8), sharpOn = sharp > 0.03 && !fxaaOn;
     const veilOn = q.glare && this.veil.k > 2e-3;
     const caOn = !!q.ca && this.caK > 0;
-    const key = `${n > 0}|${glare}|${glare && q.glareFine}|${q.fxaa}|${sharpOn}|${aoOn}|${aoOn && this.aoDebug}|${veilOn}|${caOn}`;
+    const key = `${n > 0}|${glare}|${glare && q.glareFine}|${fxaaOn}|${sharpOn}|${aoOn}|${aoOn && this.aoDebug}|${veilOn}|${caOn}`;
     if (key !== this.compKey) {
       this.compKey = key;
       const def: Record<string, string> = {};
@@ -740,7 +747,7 @@ export class PostFX {
       if (n > 0) def.BLOOM = '';
       if (glare) def.GLARE = '';
       if (glare && q.glareFine) def.GLARE_FINE = '';
-      if (q.fxaa) def.FXAA = '';
+      if (fxaaOn) def.FXAA = '';
       if (sharpOn) def.SHARPEN = '';
       if (veilOn) def.VEIL = '';
       if (caOn) def.CA = '';
@@ -754,6 +761,7 @@ export class PostFX {
     (u.uSun.value as THREE.Vector4).set(sun.x, sun.y, 0, glare ? sun.k : 0);
     (u.uSunCol.value as THREE.Color).copy(sun.col);
     u.uSunDisc.value = sun.disc;
+    u.uAAMix.value = q.fxaa ? 1 : 0.6;
     u.uGlareK.value = this.glareK; u.uToe.value = this.toe; u.uSharp.value = sharp;
     u.tAO.value = aoOn ? this.aoB!.texture : null; u.uAOK.value = this.ao.k; u.uGrade.value = this.grade;
     // ~1,1 px de corrimiento en las esquinas, a cualquier resolución

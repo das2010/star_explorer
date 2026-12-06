@@ -24,7 +24,7 @@ import { COCKPIT_LAYER } from './cockpit/cockpit.ts';
 import { canvas, rng } from './exterior.ts';
 import { mergeStatic } from './merge.ts';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { rackAtlas, atlasRect, RACK, ATLAS, paintSet, fabricSet, deckSet, paneSet } from './roomTextures.ts';
+import { rackAtlas, atlasRect, RACK, ATLAS, paintSet, fabricSet, deckSet, paneSet, deskMatSet } from './roomTextures.ts';
 import type { Simulation } from '../sim/simulation.ts';
 import { STATIONS } from '../universe/stations.ts';
 import { stationOps, setStationOp, thrustLevel, FEED, DEPOT, SAR_PASS } from '../sim/stationOps.ts';
@@ -39,7 +39,7 @@ type V = THREE.Vector3;
 const V3 = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const Z = V3(0, 0, 1);
 
-import { ROOMS, SA, SB, SZ0, SZ1, SL, SZC, SELENE_WINDOWS_Z, SWIN, UN, UA0, UZ0, UZ1, UWZ } from './roomSpecs.ts';
+import { ROOMS, SA, SB, SZ0, SZ1, SL, SZC, SELENE_WINDOWS_Z, SWIN, UN, UA0, UZ0, UZ1, UWZ, UWIN0 } from './roomSpecs.ts';
 import type { RoomSpec } from './roomSpecs.ts';
 export { ROOMS };
 export type { RoomSpec };
@@ -83,12 +83,12 @@ let ltcReady = false;
 // distancia d con normal n pierde w·(1 − d/R)² de la luz que rebota, w = ½ − ½·n·g (nada en la propia cara, la mitad en
 // una esquina a 90°, todo si la mira de frente). Se aplica a la luz indirecta (entorno) y a una parte de la directa.
 interface AOPlane { n: V; off: number }               // n hacia adentro de la sala: d = n·p − off
-interface AOBox { c: V; ax: [V, V, V]; h: V }           // caja orientada: centro, ejes y medias medidas
+interface AOBox { c: V; ax: [V, V, V]; h: V; R?: number }   // caja orientada: centro, ejes, medias medidas y alcance
 function aoGLSL(planes: AOPlane[], boxes: AOBox[]) {
   const f = (v: number) => v.toFixed(5), v3s = (v: V) => `vec3(${f(v.x)}, ${f(v.y)}, ${f(v.z)})`;
   const lines = [
     ...planes.map(p => `occ *= roomAOPlane(n, dot(${v3s(p.n)}, p) - ${f(p.off)}, ${v3s(p.n)}, 0.55);`),
-    ...boxes.map(b => `occ *= roomAOBox(p, n, ${v3s(b.c)}, mat3(${v3s(b.ax[0])}, ${v3s(b.ax[1])}, ${v3s(b.ax[2])}), ${v3s(b.h)}, 0.38);`),
+    ...boxes.map(b => `occ *= roomAOBox(p, n, ${v3s(b.c)}, mat3(${v3s(b.ax[0])}, ${v3s(b.ax[1])}, ${v3s(b.ax[2])}), ${v3s(b.h)}, ${f(b.R ?? 0.38)});`),
   ];
   const pars = /* glsl */`
 varying vec3 vRoomP; varying vec3 vRoomN;
@@ -135,8 +135,9 @@ function installAO(m: THREE.MeshStandardMaterial, ao: { pars: string; key: strin
     #endif
   }
   #include <aomap_fragment>`);
+    (m.userData.roomPatch as ((sh: THREE.WebGLProgramParametersWithUniforms) => void) | undefined)?.(sh);
   };
-  m.customProgramCacheKey = () => ao.key;
+  m.customProgramCacheKey = () => ao.key + ((m.userData.roomPatchKey as string | undefined) ?? '');
 }
 
 export function buildStationRoom(id: string): StationRoom {
@@ -272,6 +273,10 @@ export function buildStationRoom(id: string): StationRoom {
       const p = c.clone().addScaledVector(f.t, Math.cos(a) * k * 0.98).setZ(z + Math.sin(a) * k * 0.98).addScaledVector(f.n, -0.035);
       add(new THREE.CylinderGeometry(0.009, 0.009, 0.008, 6).applyMatrix4(new THREE.Matrix4().compose(p, new THREE.Quaternion().setFromUnitVectors(V3(0, 1, 0), f.n.clone().negate()), V3(1, 1, 1))), M.rail, false);
     }
+    // tira de luz de borde en el techo del pozo (LED frío, como en las ventanas de la estación): marca la profundidad del
+    // túnel hasta el vidrio y le da un filo de luz al marco
+    // (una línea de 1,5 cm a lo ancho, a un tercio del pozo: vista desde abajo, no un panel que encandila)
+    add(new THREE.BoxGeometry(w - 0.08, 0.006, 0.015).applyMatrix4(new THREE.Matrix4().compose(c.clone().setZ(z + h / 2 - 0.004).addScaledVector(f.n, depth * 0.3), q, V3(1, 1, 1))), M.strip, false);
     // dos paneles de vidrio (el de presión, afuera, y el de protección contra golpes, adentro): sólo reflejan
     for (const k of [0.35, 0.9]) add(new THREE.PlaneGeometry(w, h).applyMatrix4(basis(f.t.clone().negate(), Z, f.n.clone().negate(), c.clone().addScaledVector(f.n, depth * k))), M.pane, false);
     // recubrimiento de los vidrios (filtro solar y de UV): transmiten ≈ 55 %; la estructura iluminada de afuera ya no
@@ -338,10 +343,13 @@ export function buildStationRoom(id: string): StationRoom {
   const holesOf: Record<number, Hole[]> = {};
   const winList: (Hole & { f: number })[] = [];
   if (sci) for (const zc of SELENE_WINDOWS_Z) winList.push({ f: 0, s: (SWIN.s0 + SWIN.s1) / 2, z: zc, w: SWIN.s1 - SWIN.s0, h: SWIN.w });
-  else for (let k = 0; k < UN; k++) winList.push({ f: k, s: 0, z: UWZ, w: 0.72, h: 0.4 });
+  else for (let k = 0; k < UN; k++) winList.push(k ? { f: k, s: 0, z: UWZ, w: 0.72, h: 0.4 } : { f: 0, s: 0, ...UWIN0 });
   for (const w of winList) (holesOf[w.f] ??= []).push(w);
 
   let cons: { origin: V; r: V; u: V; inward: V; width: number };
+  // lo que se ve por la ventana del puesto (Umbral): fuera de la oclusión y del entorno de la sala
+  const outGroup = new THREE.Group(); group.add(outGroup);
+  let outside: ((now: number) => void) | null = null;
   if (sci) {
     const [F0, F1, F2, F3, F4, F5, F6, F7] = faces;
     for (const f of [F0, F2, F4, F6]) backing(f, holesOf[f.k] ?? [], 0.07);
@@ -401,12 +409,37 @@ export function buildStationRoom(id: string): StationRoom {
       if (f.k % 2) handrail(at(f, -1.0, 16.75), at(f, 1.0, 16.75), f.n);
     }
     const f0 = faces[0];
-    for (const [s0, s1] of [[-f0.len / 2, -0.95], [0.95, f0.len / 2]] as [number, number][]) { rack(f0, s0, s1, UZ0, UZ0 + 2.05, RACK.POWER, 'z'); rack(f0, s0, s1, UZ0 + 2.05, UZ1, RACK.CLOSEOUT, 'z'); }
+    // los dos bastidores de potencia del puesto, cada uno con su recorte del atlas (no dos copias idénticas) y la vida
+    // de todos los días encima: cinta con un «NO TOCAR» a mano, una tarjeta de bloqueo colgada de un interruptor y
+    // rótulos de cinta de enmascarar escritos con marcador
+    const pwr: [number, number, number][] = [[-f0.len / 2, -0.95, 18], [0.95, f0.len / 2, 104]];
+    for (const [s0, s1, ox] of pwr) { rack(f0, s0, s1, UZ0, UZ0 + 2.05, RACK.POWER, 'z', 0.05, 0, [ox, 0]); rack(f0, s0, s1, UZ0 + 2.05, UZ1, RACK.CLOSEOUT, 'z'); }
+    {
+      /** Centro del interruptor (columna i, fila j) del bastidor k, d metros hacia adentro del frente. */
+      const sw = (k: number, i: number, j: number, dx = 0, dz = 0, d = 0.003) => {
+        const [s0, s1, ox] = pwr[k], w = s1 - s0 - 0.012, px = 50 + i * 112 + 32 + dx, py = 110 + j * 84 + 22 + dz;
+        return at(f0, (s0 + s1) / 2 - ((px - ox) / 500 - w / 2), UZ0 + 2.05 - 0.006 - py / 500, d);
+      };
+      const rr0 = f0.n.clone().cross(Z), inw0 = f0.n.clone().negate();
+      const sticker = (p: V, w: number, h: number, ang: number, tex: THREE.Texture, rough = 0.6) => {
+        const rx = rr0.clone().applyAxisAngle(inw0, ang), uy = Z.clone().applyAxisAngle(inw0, ang);
+        add(new THREE.PlaneGeometry(w, h).applyMatrix4(basis(rx, uy, inw0, p)), std({ map: tex, roughness: rough, metalness: 0, alphaTest: 0.5, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }), false);
+      };
+      sticker(sw(0, 1, 2, 4, 0), 0.115, 0.042, 0.06, tagTexture('tape', 'NO TOCAR'), 0.55);
+      sticker(sw(0, 0, 4, 60, -2), 0.075, 0.02, -0.02, tagTexture('mask', 'BOMBA 2 →'), 0.8);
+      sticker(sw(1, 2, 1, 30, 0), 0.07, 0.02, 0.03, tagTexture('mask', 'CALEF. VENT.'), 0.8);
+      sticker(sw(1, 1, 5, 4, 0), 0.115, 0.042, -0.05, tagTexture('tape', 'INOP · 14/03'), 0.55);
+      // tarjeta de bloqueo: cuelga del interruptor por un precinto (separada 8 mm del frente y apenas girada)
+      const tp = sw(1, 0, 3, 0, 62, 0.011), tAng = 0.09;
+      sticker(tp, 0.05, 0.095, tAng, tagTexture('tag', 'PELIGRO'), 0.7);
+      add(new THREE.CylinderGeometry(0.0012, 0.0012, 0.05, 5).applyMatrix4(basis(rr0, Z.clone(), inw0, sw(1, 0, 3, 0, 8, 0.009))), cables[0], false);
+    }
     rack(f0, -0.95, 0.95, UZ0, UZ0 + 0.55, RACK.CLOSEOUT, 'z', 0.03);
-    rack(f0, -0.95, 0.95, UZ0 + 1.5, 17.11, RACK.CLOSEOUT, 'z', 0.03); rack(f0, -0.95, 0.95, 17.65, UZ1, RACK.CLOSEOUT, 'z', 0.03);
+    const wT = UWIN0.z + UWIN0.h / 2 + 0.1, wS = UWIN0.w / 2 + 0.05;
+    rack(f0, -0.95, 0.95, UZ0 + 1.5, 17.11, RACK.CLOSEOUT, 'z', 0.03); rack(f0, -0.95, 0.95, wT, UZ1, RACK.CLOSEOUT, 'z', 0.03);
     // a los lados de la ventana van las listas de verificación: la zona lisa de la tapa (sin el rótulo, que asomaba por
     // detrás de la lista)
-    rack(f0, -0.95, -0.43, 17.11, 17.65, RACK.CLOSEOUT, 'z', 0.03, 0, [20, 282]); rack(f0, 0.43, 0.95, 17.11, 17.65, RACK.CLOSEOUT, 'z', 0.03, 0, [10, 282]);
+    rack(f0, -0.95, -wS, 17.11, wT, RACK.CLOSEOUT, 'z', 0.03, 0, [20, 282]); rack(f0, wS, 0.95, 17.11, wT, RACK.CLOSEOUT, 'z', 0.03, 0, [10, 282]);
     const inw = f0.n.clone().negate();
     cons = { origin: at(f0, 0, UZ0), r: f0.n.clone().cross(Z), u: Z.clone(), inward: inw, width: 1.9 };
     for (let i = 0; i < 5; i++) {
@@ -434,6 +467,14 @@ export function buildStationRoom(id: string): StationRoom {
     };
     decal(at(f0, 0, UZ0 + 0.002, 1.05), cons.r.clone(), 2.1, 1.3, floorMarkTexture('zone'));
     decal(V3(0, 0, UZ0 + 0.002), V3(1, 0, 0), 2.1, 2.1, floorMarkTexture('ring'));
+    outside = exteriorView(f0, at, outGroup);
+    // luz fría del pozo de la ventana (la tira de LED de su techo): baña las paredes del túnel hasta el vidrio y deja un
+    // filo azulado en el marco y en el puente de alarmas; separa la ventana de la isla cálida de la lámpara de trabajo
+    {
+      const depth = spec.hull - f0.R + 0.05, wl = new THREE.PointLight(0xa8c8ff, 0, 1.3, 2);
+      wl.position.copy(at(f0, 0, UWIN0.z + UWIN0.h / 2 - 0.05, -depth * 0.3)); group.add(wl);
+      points.push({ l: wl, k: 0.35, cool: true });
+    }
   }
 
   // ── mamparos (Selene) o cubierta y techo (Umbral), con escotillas ──
@@ -571,7 +612,7 @@ export function buildStationRoom(id: string): StationRoom {
         add(new THREE.PlaneGeometry(w - 0.012, hh - 0.012).applyMatrix4(basis(rr2, u, n2, c.clone().addScaledVector(n2, d / 2 + 0.0006))), std({ map: t.map, emissive: 0xffffff, emissiveMap: t.emissive, emissiveIntensity: 1.2, roughness: 0.5, metalness: 0.05 }), false);
       };
       // asideros verticales a los lados de la ventana (para acercarse al vidrio sin apoyarse en la consola)
-      for (const x of [-0.53, 0.53]) handrail(P(0, 1.74, x), P(0, 2.14, x), inward.clone().negate());
+      for (const x of [-0.565, 0.565]) handrail(P(0, 1.74, x), P(0, 2.2, x), inward.clone().negate());
       box(-0.72, 1.72, 0.2, 0.12, 0.045, 0, 'audio');
       box(0.7, 1.715, 0.12, 0.1, 0.05, -0.12, 'co2');
     }
@@ -580,6 +621,12 @@ export function buildStationRoom(id: string): StationRoom {
     const dY = inward.clone().multiplyScalar(-0.24).addScaledVector(u, 0.025).normalize(), dN = r.clone().cross(dY).normalize();
     const deskAt = (d: number, x: number, lift = 0) => P(d, 0.93 + ((0.43 - d) / 0.24) * 0.025, x).addScaledVector(dN, lift);
     const deskM = (d: number, x: number, yaw: number, lift = 0) => basis(r, dN, dY.clone().negate(), deskAt(d, x, lift)).multiply(new THREE.Matrix4().makeRotationY(yaw));
+    // carpeta laminada del escritorio, semimate: las pantallas y la lámpara se reflejan borrosas en ella
+    {
+      const { map, normalMap, roughnessMap } = deskMatSet();
+      const m = std({ map, normalMap, roughnessMap, roughness: 1, metalness: 0, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+      add(new THREE.PlaneGeometry(width - 0.08, 0.205).rotateX(-Math.PI / 2).applyMatrix4(deskM(0.315, 0, 0, 0.0002)), m, false);
+    }
     // sombras de contacto: el apoyo de cada objeto oscurece el escritorio (las luces de área no dan sombra)
     const contact = (d: number, x: number, w: number, h: number, yaw: number, round: boolean, k = 0.6) => {
       const m = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: k, alphaMap: blobTexture(round), depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 });
@@ -663,7 +710,52 @@ export function buildStationRoom(id: string): StationRoom {
       // puente de alarmas bajo la ventana
       { c: origin.clone().addScaledVector(inward, 0.075).addScaledVector(u, sci ? 1.53 : 1.6), ax, h: V3(0.075, 0.03, width / 2 - 0.05) },
     ];
+    // de cerca: los marcos de las pantallas y los paneles hunden el plano inclinado a su alrededor, y el teclado asienta
+    // en el escritorio (alcance de 5–7 cm: la sombra de contacto que el entorno capturado no tiene)
+    {
+      const P = (d: number, h: number, x: number) => origin.clone().addScaledVector(inward, d).addScaledVector(u, h).addScaledVector(r, x);
+      const sd = V3(0.035 - 0.13, 1.47 - 0.99, 0).normalize();
+      const sY = inward.clone().multiplyScalar(sd.x).addScaledVector(u, sd.y).normalize(), sZ = r.clone().cross(sY).normalize();
+      const onS = (x: number, y: number, z: number) => P(0.0825, 1.23, x).addScaledVector(sY, y).addScaledVector(sZ, z);
+      for (const x of MFD_X) boxes.push({ c: onS(x, 0, 0.015), ax: [r.clone(), sY, sZ], h: V3(0.21, 0.2, 0.015), R: 0.07 });
+      for (const x of [-width / 2 + 0.145, width / 2 - 0.145]) boxes.push({ c: onS(x, 0, 0.01), ax: [r.clone(), sY, sZ], h: V3(0.125, 0.21, 0.01), R: 0.05 });
+      const tY = inward.clone().multiplyScalar(-0.24).addScaledVector(u, 0.025).normalize(), tZ = r.clone().cross(tY).normalize();
+      boxes.push({ c: P(0.31, 0.935, -0.12).addScaledVector(tZ, 0.009), ax: [r.clone(), tY, tZ], h: V3(0.22, 0.075, 0.009), R: 0.045 });
+    }
     const ao = aoGLSL(planes, boxes);
+    // desgaste de la pintura de la consola: en los cantos convexos del perfil (el labio del escritorio, donde apoyan
+    // los antebrazos; el zócalo, que se patea; el borde de arriba) y en las puntas, la pintura saltada deja ver el
+    // aluminio: más claro, metálico y liso, con el borde roto por un ruido (no una línea pareja)
+    {
+      const f = (v: number) => v.toFixed(5), v3s = (v: V) => `vec3(${f(v.x)}, ${f(v.y)}, ${f(v.z)})`;
+      const corners: [number, number, number][] = [[0.46, 0.86, 1], [0.43, 0.92, 1], [0.46, 0.61, 0.7], [0.4, 0.55, 0.55], [0.035, 1.47, 0.6]];
+      M.console.userData.roomPatchKey = ':wear';
+      M.console.userData.roomPatch = (sh: THREE.WebGLProgramParametersWithUniforms) => {
+        sh.fragmentShader = sh.fragmentShader
+          .replace('#include <common>', `#include <common>
+float cwHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float cwNoise(vec2 p) { vec2 i = floor(p), q = fract(p); q = q * q * (3.0 - 2.0 * q);
+  return mix(mix(cwHash(i), cwHash(i + vec2(1.0, 0.0)), q.x), mix(cwHash(i + vec2(0.0, 1.0)), cwHash(i + vec2(1.0, 1.0)), q.x), q.y); }`)
+          .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>
+  {
+    vec3 q = vRoomP - ${v3s(origin)}; float cd = dot(q, ${v3s(inward)}), ch = dot(q, ${v3s(u)}), cx = dot(q, ${v3s(r)});
+    if (abs(cx) < ${f(width / 2 + 0.03)}) {
+      vec2 pp = vec2(cd, ch); float e = 0.0;
+      ${corners.map(([d, h, w]) => `e = max(e, ${f(w)} * (1.0 - smoothstep(0.004, 0.016, distance(pp, vec2(${f(d)}, ${f(h)})))));`).join(' ')}
+      float side = 1.0 - abs(dot(normalize(vRoomN), ${v3s(r)}));
+      e = max(e, 0.7 * side * (1.0 - smoothstep(0.0, 0.012, ${f(width / 2 + 0.01)} - abs(cx))) * step(0.5, ch));
+      e *= 0.6 + 0.4 * smoothstep(0.75, 0.2, abs(cx) / ${f(width / 2)});   // más gastado al medio, donde se trabaja
+      // saltaduras en manchas (ruido en las dos direcciones del canto), no una raya pareja a lo largo
+      vec2 nq = vec2(cx * 1.0 + ch * 0.37, cd + ch);
+      float nz = (cwNoise(nq * 55.0) + 0.55 * cwNoise(nq * 180.0)) / 1.55;
+      float wr = smoothstep(0.5, 0.66, e * (0.3 + 1.0 * nz));
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.34, 0.35, 0.37), wr);
+      roughnessFactor = mix(roughnessFactor, 0.38, wr);
+      metalnessFactor = mix(metalnessFactor, 0.85, wr);
+    }
+  }`);
+      };
+    }
     for (const m of allMats) if (!m.transparent) installAO(m, ao, aoU);
   }
   M.pane.userData.envK = 0.75;   // vidrio con antirreflejo: las luminarias del techo apenas se insinúan, sin manchones
@@ -740,7 +832,7 @@ export function buildStationRoom(id: string): StationRoom {
   });
 
   group.traverse(o => o.layers.set(COCKPIT_LAYER));
-  mergeStatic(group, new Set([ctlGroup, fxGroup]));
+  mergeStatic(group, new Set([ctlGroup, fxGroup, outGroup]));
   group.traverse(o => o.layers.set(COCKPIT_LAYER));
   group.visible = false;
 
@@ -796,6 +888,7 @@ export function buildStationRoom(id: string): StationRoom {
         for (const sh of shafts) sh.set(sunL, k, now, 700);
       }
       for (const sh of shafts) sh.tick(now);
+      outside?.(now);
       if (now - lastLap > 1) { lastLap = now; drawLaptop(laptop.cv.x, s, sid, o); laptop.tex.needsUpdate = true; bridgeDraw?.(s, sid, o); }
     },
     captureEnv(renderer, scene, pmrem) {
@@ -826,6 +919,90 @@ export function buildStationRoom(id: string): StationRoom {
     },
   };
   return room;
+}
+
+// ── vista por la ventana del puesto (Umbral) ───────────────────────────────────
+// Desde los ojos, la ventana mira en horizontal y apenas hacia arriba: el anillo (2,4 m más abajo) y el planeta (bajo
+// el piso: el eje del cubo apunta lejos de Ceniza) quedan fuera del cuadro y el vidrio era un hueco negro. Lo que sí
+// cae en el cuadro es el costado del cubo: un pasamanos amarillo de caminata espacial a 25 cm del vidrio, el botalón de
+// celosía de la antena de comunicaciones que sale del cubo por encima de la sala y su plato de 2,6 m al final, con la
+// baliza roja de navegación. Lo ilumina el sol de verdad (y un poco los focos del cubo, que nunca lo dejan en negro).
+function exteriorView(f: Face, at: (f: Face, s: number, z: number, d?: number) => V, parent: THREE.Group): (now: number) => void {
+  const O = (s: number, z: number, d: number) => at(f, s, z, -d);   // d: metros hacia afuera desde la cara interior
+  const rod = (a: V, b: V, rad: number, seg = 6) => {
+    const d = b.clone().sub(a), g = new THREE.CylinderGeometry(rad, rad, d.length(), seg, 1, true);
+    return g.applyMatrix4(new THREE.Matrix4().compose(a.clone().addScaledVector(d, 0.5), new THREE.Quaternion().setFromUnitVectors(V3(0, 1, 0), d.normalize()), V3(1, 1, 1)));
+  };
+  const mk = (geos: THREE.BufferGeometry[], m: THREE.Material) => {
+    const g = mergeGeometries(geos.map(x => x.index ? x.toNonIndexed() : x), false); if (!g) return;
+    const mesh = new THREE.Mesh(g, m); mesh.castShadow = false; mesh.receiveShadow = false; parent.add(mesh);
+  };
+  const alu = new THREE.MeshStandardMaterial({ color: 0xb9bec4, roughness: 0.42, metalness: 0.75, emissive: 0x161a20 });
+  const yellow = new THREE.MeshStandardMaterial({ color: 0xd9a21c, roughness: 0.55, metalness: 0.1, emissive: 0x1c1404 });
+  const white = new THREE.MeshStandardMaterial({ color: 0xc9c7c0, roughness: 0.7, metalness: 0.05, emissive: 0x15171a, side: THREE.DoubleSide });
+  const mli = new THREE.MeshStandardMaterial({ color: 0xc7a052, roughness: 0.32, metalness: 0.85, emissive: 0x140e04 });
+  // pasamanos de caminata espacial (amarillo, como los de la Estación Espacial Internacional) con sus dos patas
+  {
+    const z = 17.235, dd = 0.8, a = O(-0.66, z, dd), b = O(0.66, z, dd), g: THREE.BufferGeometry[] = [rod(a, b, 0.017, 10)];
+    for (const s of [-0.62, 0.62]) g.push(rod(O(s, z, dd), O(s, z - 0.02, 0.5), 0.014, 8));
+    mk(g, yellow);
+    // rótulo negro del pasamanos (número de pieza en la barra)
+    mk([new THREE.CylinderGeometry(0.0175, 0.0175, 0.12, 10, 1, true).applyMatrix4(new THREE.Matrix4().compose(O(0.18, z, dd), new THREE.Quaternion().setFromUnitVectors(V3(0, 1, 0), f.t), V3(1, 1, 1)))], new THREE.MeshStandardMaterial({ color: 0x15161a, roughness: 0.6 }));
+  }
+  // botalón triangular de 0,5 m (largueros, travesaños y diagonales), del costado del cubo hacia afuera
+  const s0 = 0.7, z0 = 18.95, dA = 0.6, dB = 11.6, side = 0.5, bays = 18;
+  const tri = (d: number) => [0, 1, 2].map(i => { const a = (i / 3) * Math.PI * 2 + Math.PI / 2; return O(s0 + Math.cos(a) * side * 0.577, z0 + Math.sin(a) * side * 0.577, d); });
+  {
+    const g: THREE.BufferGeometry[] = [];
+    let prev = tri(dA);
+    for (let k = 1; k <= bays; k++) {
+      const cur = tri(dA + ((dB - dA) * k) / bays);
+      for (let i = 0; i < 3; i++) { g.push(rod(prev[i], cur[i], 0.028)); g.push(rod(cur[i], cur[(i + 1) % 3], 0.014)); g.push(rod(prev[i], cur[(i + 1) % 3], 0.011)); }
+      prev = cur;
+    }
+    mk(g, alu);
+    // cajas de electrónica con manta térmica dorada a lo largo del botalón y el mazo de cables que las une
+    const boxes: THREE.BufferGeometry[] = [];
+    for (const [d, w] of [[7.4, 0.36]] as [number, number][]) boxes.push(new THREE.BoxGeometry(w, 0.3, 0.5).applyMatrix4(new THREE.Matrix4().makeBasis(f.t, Z, f.n).setPosition(O(s0, z0 - 0.42, d))));
+    mk(boxes, mli);
+    mk([rod(O(s0 + 0.05, z0 - 0.27, dA), O(s0 + 0.05, z0 - 0.27, dB - 0.4), 0.02)], new THREE.MeshStandardMaterial({ color: 0x23252a, roughness: 0.7 }));
+  }
+  // plato de la antena: paraboloide de 2,6 m sobre una horquilla, apuntando hacia arriba y hacia afuera
+  const dishC = O(s0 + 0.2, z0 + 1.1, dB + 0.3);
+  {
+    const ax = f.n.clone().multiplyScalar(0.55).addScaledVector(Z, 0.7).addScaledVector(f.t, 0.45).normalize();
+    const q = new THREE.Quaternion().setFromUnitVectors(V3(0, 1, 0), ax), M4 = new THREE.Matrix4().compose(dishC, q, V3(1, 1, 1));
+    const prof: THREE.Vector2[] = []; for (let i = 0; i <= 10; i++) { const r = (i / 10) * 1.3; prof.push(new THREE.Vector2(r, (r * r) / (4 * 0.9))); }
+    mk([new THREE.LatheGeometry(prof, 40).applyMatrix4(M4)], white);
+    // costillas del reverso (ocho, del cubo al borde) y el aro del borde: el plato visto de atrás deja de ser un disco liso
+    const back: THREE.BufferGeometry[] = [];
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2, rim2 = V3(Math.cos(a) * 1.28, 0.44, Math.sin(a) * 1.28).applyQuaternion(q).add(dishC).addScaledVector(ax, -0.03);
+      back.push(rod(dishC.clone().addScaledVector(ax, -0.06), rim2, 0.016, 5));
+    }
+    back.push(new THREE.TorusGeometry(1.3, 0.02, 6, 48).rotateX(Math.PI / 2).translate(0, 0.468, 0).applyMatrix4(M4));
+    mk(back, alu);
+    const feed = dishC.clone().addScaledVector(ax, 0.9), rim = [0, 1, 2].map(i => { const a = (i / 3) * Math.PI * 2; const v = V3(Math.cos(a) * 1.25, 0.43, Math.sin(a) * 1.25).applyQuaternion(q); return dishC.clone().add(v); });
+    mk([...rim.map(p => rod(p, feed, 0.012)), new THREE.CylinderGeometry(0.07, 0.1, 0.22, 12).applyMatrix4(new THREE.Matrix4().compose(feed, q, V3(1, 1, 1))),
+      rod(tri(dB)[0], dishC, 0.05, 10), rod(tri(dB)[1], dishC.clone().addScaledVector(ax, -0.1), 0.035), rod(tri(dB)[2], dishC.clone().addScaledVector(ax, -0.1), 0.035)], alu);
+  }
+  // balizas: roja de navegación en el plato (destello cada 2 s) y blanca intermitente al pie del botalón
+  const glow = (() => {
+    const c = canvas(64, 64), g = c.x.createRadialGradient(32, 32, 0, 32, 32, 32);
+    g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.18, 'rgba(255,255,255,0.55)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+    c.x.fillStyle = g; c.x.fillRect(0, 0, 64, 64); const t = new THREE.CanvasTexture(c.c); return t;
+  })();
+  const beacon = (p: V, col: number, size: number) => {
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: glow, color: col, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, toneMapped: false }));
+    sp.position.copy(p); sp.scale.setScalar(size); parent.add(sp); return sp;
+  };
+  const red = beacon(dishC.clone().addScaledVector(Z, -0.25).addScaledVector(f.n, 1.1), 0xff2a18, 0.55);
+  const wht = beacon(O(s0, z0 + 0.32, dA + 0.25), 0xdfe8ff, 0.35);
+  return now => {
+    const a = now % 2, b = (now + 0.7) % 1.4;
+    red.material.opacity = a < 0.12 ? 1 : a < 0.5 ? 0.25 * (1 - (a - 0.12) / 0.38) : 0;
+    wht.material.opacity = b < 0.06 ? 1 : 0;
+  };
 }
 
 // ── consola ─────────────────────────────────────────────────────────────────────
@@ -1475,6 +1652,30 @@ function photoTexture() {
 }
 
 /** Cinta de rotuladora (letras blancas repujadas sobre cinta negra). */
+/** Cinta gris con texto a mano, cinta de enmascarar rotulada o tarjeta de bloqueo roja y blanca. */
+function tagTexture(kind: 'tape' | 'mask' | 'tag', s: string) {
+  const [W, H] = kind === 'tag' ? [128, 244] : kind === 'tape' ? [280, 102] : [240, 64];
+  const { c, x } = canvas(W, H), R = rng(s.length * 97 + W);
+  if (kind === 'tag') {
+    x.fillStyle = '#f1ede2'; x.fillRect(0, 0, W, H); x.fillStyle = '#c8281f'; x.fillRect(0, 26, W, 62);
+    x.fillStyle = '#fff'; x.font = '900 26px Arial'; x.textAlign = 'center'; x.fillText(s, W / 2, 66);
+    x.fillStyle = '#1b1b1b'; x.font = '700 15px Arial'; x.fillText('NO OPERAR', W / 2, 118); x.font = 'italic 600 16px "Segoe Print", "Comic Sans MS", cursive';
+    x.fillText('falla aislac.', W / 2, 158); x.fillText('— R. Ibáñez', W / 2, 186);
+    x.fillStyle = '#9a9a9a'; x.beginPath(); x.arc(W / 2, 12, 6, 0, Math.PI * 2); x.fill(); x.fillStyle = '#333'; x.beginPath(); x.arc(W / 2, 12, 3, 0, Math.PI * 2); x.fill();
+  } else {
+    x.fillStyle = kind === 'tape' ? '#8d9196' : '#e3d6ad'; x.fillRect(0, 0, W, H);
+    // trama de la cinta y bordes rasgados
+    for (let i = 0; i < W; i += 3) { x.fillStyle = `rgba(255,255,255,${0.03 + R() * 0.04})`; x.fillRect(i, 0, 1, H); }
+    x.fillStyle = 'rgba(0,0,0,0)'; x.globalCompositeOperation = 'destination-out';
+    for (const ex of [0, W]) for (let y = 0; y < H; y += 4) { x.fillStyle = '#000'; x.fillRect(ex === 0 ? 0 : W - 2 - R() * 5, y, 2 + R() * 5, 4); }
+    x.globalCompositeOperation = 'source-over';
+    x.fillStyle = kind === 'tape' ? '#151515' : '#202a55'; x.textAlign = 'center';
+    x.font = `${kind === 'tape' ? 700 : 600} ${kind === 'tape' ? 40 : 30}px "Segoe Print", "Comic Sans MS", cursive`;
+    x.save(); x.translate(W / 2, H * 0.68); x.rotate((R() - 0.5) * 0.06); x.fillText(s, 0, 0); x.restore();
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t;
+}
+
 function dymoTexture(s: string) {
   const { c, x } = canvas(512, 46);
   x.fillStyle = '#101113'; x.fillRect(0, 0, 512, 46);

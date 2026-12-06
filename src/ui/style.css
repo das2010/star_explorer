@@ -172,14 +172,30 @@ canvas.map { width: 100%; background: #04070b; border: 1px solid var(--line); bo
 .con-tabs button:hover { color: #f4e3c2; border-color: rgba(255,179,71,.3); background: rgba(255,179,71,.05); }
 .con-tabs button.on { color: #fff6e4; background: linear-gradient(180deg, rgba(255,179,71,.26), rgba(255,179,71,.1)); border-color: rgba(255,179,71,.55); box-shadow: inset 0 -2px 0 #ffb347, 0 0 10px rgba(255,170,60,.18); }
 .con-key { font: 600 12px var(--hud); color: #8a7650; border: 1px solid #3a3020; border-radius: 2px; padding: 0 5px; }
-.con-body { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 10px 14px 34px; scrollbar-width: thin; scrollbar-color: #5a4422 transparent;
-  /* lo que sigue más abajo se funde en el borde en lugar de quedar cortado */
-  -webkit-mask-image: linear-gradient(180deg, #000 calc(100% - var(--fade)), rgba(0,0,0,.35) calc(100% - var(--fade) * .35), transparent);
-  mask-image: linear-gradient(180deg, #000 calc(100% - var(--fade)), rgba(0,0,0,.35) calc(100% - var(--fade) * .35), transparent);
+.con-body { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 10px 14px 18px; margin-bottom: 21px; scrollbar-width: thin; scrollbar-color: #5a4422 transparent;
+  /* lo que sigue más abajo se funde contra la regla del pie (corto: sólo el margen inferior, no una fila entera) */
+  -webkit-mask-image: linear-gradient(180deg, #000 calc(100% - var(--fade)), transparent);
+  mask-image: linear-gradient(180deg, #000 calc(100% - var(--fade)), transparent);
   /* al llegar al final del desplazamiento el fundido desaparece: la última fila nunca queda tapada a medias */
-  animation: conFade linear both; animation-timeline: scroll(self); }
-@property --fade { syntax: '<length>'; inherits: false; initial-value: 22px; }
-@keyframes conFade { 0%, 92% { --fade: 22px; } 100% { --fade: 0px; } }
+  scroll-timeline: --conbody block; animation: conFade linear both; animation-timeline: --conbody; }
+@property --fade { syntax: '<length>'; inherits: false; initial-value: 14px; }
+@keyframes conFade { 0%, 94% { --fade: 14px; } 100% { --fade: 0px; } }
+/* pie de la pantalla: franja fija bajo el cuerpo (fuera del área que se desplaza, nunca encima del texto) con la
+   regla ámbar; mientras quede contenido abajo muestra «MÁS ▾» (sin desplazamiento, la franja queda muda) */
+.console { timeline-scope: --conbody;
+  /* paleta propia de la pantalla: los grises azulados de la interfaz general (tenues, líneas, cajas, barras de
+     progreso, hipótesis) se pasan a tonos ámbar apagados para que nada rompa la familia de color del fósforo */
+  --dim: #a8977a; --faint: #5e5038; --line: #33291a; --panel2: #120f0a; --ink: #ece5d6; }
+.console .hyp { background: rgba(255,179,71,.035); }
+.console .prog { background: #17120b; }
+.console::before { content: '▾  MÁS ABAJO'; position: absolute; left: 0; right: 0; bottom: 0; height: 21px; z-index: 2; pointer-events: none; box-sizing: border-box;
+  display: flex; align-items: center; justify-content: flex-end; padding: 0 18px 0 14px;
+  font: 700 9.5px var(--hud); letter-spacing: .24em; color: transparent; text-shadow: none;
+  border-top: 1px solid rgba(255,179,71,.22); box-shadow: 0 -1px 0 rgba(0,0,0,.6);
+  background: linear-gradient(180deg, rgba(255,179,71,.06), rgba(255,179,71,.015)),
+    repeating-linear-gradient(90deg, rgba(255,179,71,.07) 0 1px, transparent 1px 6px) left center / 40% 5px no-repeat;
+  animation: conMore linear both; animation-timeline: --conbody; }
+@keyframes conMore { 0%, 92% { color: #ffc06a; text-shadow: 0 0 8px rgba(255,170,60,.55); } 100% { color: transparent; text-shadow: none; } }
 .console .kv, .console .num, .console input, .console select, .console .logbox { font-family: var(--hud); }
 .console .kv > *, .console .note, .console p { text-wrap: pretty; }
 .console .num { white-space: nowrap; }

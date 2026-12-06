@@ -7,6 +7,7 @@ import { orbitRadiusFor } from './sim/orbiter.ts';
 import { PERF } from './render/perf.ts';
 import { setUltraMaps } from './render/planets.ts';
 import { preloadGame } from './render/preload.ts';
+import { setStreamRenderer } from './render/texStream.ts';
 import { STATIONS } from './universe/stations.ts';
 import { CockpitScene } from './render/scene.ts';
 import { Cockpit } from './render/cockpit/cockpit.ts';
@@ -51,6 +52,7 @@ const PREF_KEY = 'star-explorer-prefs';
 let msaaBoot = true;
 try { msaaBoot = (JSON.parse(localStorage.getItem(PREF_KEY) ?? '{}') as Partial<Prefs>).msaa ?? true; } catch { /* sin preferencias */ }
 const scene = new CockpitScene(glCanvas, cockpit, { antialias: msaaBoot });
+setStreamRenderer(scene.renderer);   // mapas máximos de los planetas: subida por partes
 const audio = new ShipAudio();
 
 // ── consolas (las antiguas pestañas, ahora en la cabina) ──

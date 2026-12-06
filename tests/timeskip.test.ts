@@ -91,7 +91,11 @@ test('El salto se niega con motivo (trayectoria abierta, encendido antes) y avis
   // sin asistente de actitud y girando: el salto (que sostiene la actitud sobre rieles) le borraría el momento angular
   sim.ap.point = 'off'; sim.ship.w = v3(0, 0, 0.01);
   assert.match(sim.skipBlocker(sim.t + 30 * DAY) ?? '', /gira sin asistente/);
-  sim.ap.point = 'hold';
+  // con asistente pero todavía girando, tampoco: antes el salto congelaba la actitud y borraba el giro gratis; ahora el
+  // asistente tiene que frenarlo (con las ruedas y el RCS, pagando la hidracina) antes de ir sobre rieles
+  sim.ap.point = 'hold'; sim.ap.holdQ = null;
+  assert.match(sim.skipBlocker(sim.t + 30 * DAY) ?? '', /asistente de actitud todavía/);
+  for (let i = 0; i < 100 && sim.attitudeUnsettled(); i++) { sim.warpIdx = 5; sim.advance(0.1); }
   assert.equal(sim.skipBlocker(sim.t + 30 * DAY), null);
   const m = sim.u.sys('sol').stateOf('luna', sim.t);
   sim.ship.v = add(m.v, scale(sub(sim.ship.v, m.v), 2));   // al doble de la velocidad orbital: escape

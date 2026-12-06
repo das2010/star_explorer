@@ -18,7 +18,7 @@ import { atmosphereOf, atmoTop, density } from '../universe/atmosphere.ts';
 import type { Atmosphere } from '../universe/atmosphere.ts';
 import { aeroRails, shipBeta, aeroSkipRa } from './aerobrake.ts';
 import type { ShipState, Controls, Actuation, InstrumentId } from '../ship/ship.ts';
-import { newShip, actuate, stepAttitude, stepSystems, shipMass, zeroControls, thrustAccelInertial, lh2Total, drawLH2, inertia, gravityGradientTorque, desatOnRails, holdOnRails } from '../ship/ship.ts';
+import { newShip, actuate, stepAttitude, stepSystems, shipMass, zeroControls, thrustAccelInertial, lh2Total, drawLH2, inertia, gravityGradientTorque, desatOnRails, holdOnRails, attitudeAuthority } from '../ship/ship.ts';
 import type { TidalSource } from '../ship/ship.ts';
 import type { WarpState, WarpPlan } from '../ship/warp.ts';
 import { newWarpState, formationBlockers, beginFormation, stepFormation, resolveExit, transitLoads, tensionReading, transitProgress, holdPower } from '../ship/warp.ts';
@@ -382,7 +382,8 @@ export class Simulation {
    */
   attitudeUnsettled(): string | null {
     const s = this.ship;
-    if (s.docked || this.ap.point === 'off') return null;
+    // sin con qué moverla (ruedas saturadas o rotas y sin RCS), esperar no sirve: sobre rieles el asistente se desconecta
+    if (s.docked || this.ap.point === 'off' || !attitudeAuthority(s)) return null;
     const tg = this.railsTarget(this.t);
     if (!tg) return 'el asistente de actitud todavía está anulando la rotación';
     const dw = len(sub(s.w, tg.w)), err = len(qErrorBody(s.q, tg.q));
@@ -400,13 +401,14 @@ export class Simulation {
   private railsTarget(t: number): { q: Quat; w: Vec3 } | null {
     const s = this.ship;
     if (this.ap.point === 'killrot') return { q: s.q, w: v3() };
+    if (this.ap.point === 'hold') return this.ap.holdQ ? { q: this.ap.holdQ, w: v3() } : null;
     const tS = this.t;
     this.t = t;
     try {
       const nav = this.computeNav();
       if (this.ap.burn?.active && len(this.ap.burn.dvRemaining) > 1e-6) nav.nodeDir = norm(this.ap.burn.dvRemaining);
       const q = pointTarget(this.ap, nav);
-      if (!q) return this.ap.point === 'hold' ? null : { q: s.q, w: v3() };
+      if (!q) return { q: s.q, w: v3() };
       const ref = this.reference(), r = nav.rRelRef, v = nav.vRelRef, e = 1, lr = len(r);
       const a = ref && ref.mu > 0 && lr > 0 ? scale(r, -ref.mu / lr ** 3) : v3();
       const nav2: NavContext = { ...nav, rRelRef: add(r, scale(v, e)), vRelRef: add(v, scale(a, e)), target: nav.target ? { ...nav.target, rRel: add(nav.target.rRel, scale(nav.target.vRel, e)) } : null };
@@ -451,11 +453,10 @@ export class Simulation {
     if (this.flags.crashed) return 'la nave se estrelló';
     if (this.pilot.throttle > 0 || len(this.pilot.trans) > 0.01 || len(this.pilot.rot) > 0.01) return 'estás pilotando a mano';
     if (this.ap.trans !== 'off') return 'el asistente está maniobrando con el RCS';
-    // sobre rieles la actitud la sostiene un asistente (y la rotación se anula); sin asistente, la nave que gira perdería
-    // su momento angular en el salto sin que nada lo quite: ≈ 0,006 °/s es una vuelta cada 17 h
+    // al final de los rieles keplerianos del salto el giro se reinicia (el de la actitud que pide el asistente, o nada):
+    // sin asistente, la nave que gira perdería su momento angular sin que nada lo quite (≈ 0,006 °/s es una vuelta cada
+    // 17 h); con asistente, éste tiene que haber convergido (al final, attitudeUnsettled)
     if (!s.docked && this.ap.point === 'off' && len(s.w) > 1e-4) return 'la nave gira sin asistente de actitud (activá mantener o anular rotación)';
-    const un = this.attitudeUnsettled();
-    if (un) return un;
     if (this.ap.burn?.active && this.ap.burn.tStart < tEnd + 600) return 'hay un encendido programado antes';
     if (this.dockCapture) return 'el acople todavía no terminó';
     if (s.tankRelease) return 'se están soltando tanques vacíos';
@@ -473,7 +474,8 @@ export class Simulation {
       if (sum.rp < ref.radius + 100e3 && !aeroOk) return `el periastro pasa a menos de 100 km de ${ref.name}`;
       if (sum.ra > 0.7 * sys.soiRadius(ref.id)) return `la órbita llega al borde de la esfera de influencia de ${ref.name}`;
     }
-    return null;
+    // sobre rieles la actitud se sostiene sin integrar el giro: el asistente tiene que haber convergido antes
+    return this.attitudeUnsettled();
   }
 
   /** Aviso (no impide el salto): en órbita, los suministros de a bordo no alcanzan para la espera. Acoplada, la
@@ -757,7 +759,12 @@ export class Simulation {
           }
           const held = holdOnRails(s, L, tg.q, tg.w, h);
           ex = held;
-          if (!held.held && !this.railsLost) this.say('alarma', 'Ruedas saturadas y el RCS no alcanza a desaturarlas: la nave ya no sostiene la actitud y empieza a girar.');
+          // sin con qué sostenerla, el asistente se desconecta y la nave queda en giro libre con la marea (integrado a
+          // cualquier aceleración temporal): antes las ruedas se recortaban en el tope y la actitud seguía fija gratis
+          if (!held.held) {
+            if (!this.railsLost) this.say('alarma', 'Ruedas saturadas y sin RCS para desaturarlas: el asistente de actitud se desconecta y la nave queda girando libre.');
+            this.ap.point = 'off'; this.ap.holdQ = null;
+          }
           this.railsLost = !held.held;
         }
         act = { ...act, torqueRcs: add(act.torqueRcs, ex.torqueRcs), torqueWheel: add(act.torqueWheel, ex.torqueWheel), mdotRcs: act.mdotRcs + ex.mdotRcs };
