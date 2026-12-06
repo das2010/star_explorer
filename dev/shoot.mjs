@@ -69,6 +69,7 @@ await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
 let seq = 0; const pending = new Map(); const logs = [];
 ws.onmessage = ev => {
   const m = JSON.parse(ev.data);
+  if (process.env.SHOOT_VERBOSE && m.method === 'Runtime.consoleAPICalled' && m.params.args[0]?.value?.startsWith?.('PRECARGA')) console.error(m.params.args[0].value);
   if (m.id && pending.has(m.id)) { const p = pending.get(m.id); pending.delete(m.id); m.error ? p.j(new Error(m.error.message)) : p.r(m.result); return; }
   if (m.method === 'Runtime.consoleAPICalled' && (m.params.type === 'error' || m.params.type === 'warning')) logs.push(`[${m.params.type}] ` + m.params.args.map(a => a.value ?? a.description ?? '').join(' ').slice(0, 400));
   if (m.method === 'Runtime.exceptionThrown') logs.push('[exception] ' + (m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text).slice(0, 600));

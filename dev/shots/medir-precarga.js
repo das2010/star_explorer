@@ -5,9 +5,20 @@ const progs = () => (R.info.programs ?? []).length;
 const tex = () => R.info.memory.textures;
 const el = [...document.body.children].find(e => e.textContent.startsWith('PREPARANDO'));
 const t0 = performance.now();
+let phase = '';
+const observer = new MutationObserver(() => {
+  const label = el.children[2].textContent;
+  if (label === phase) return;
+  phase = label;
+  console.warn(`PRECARGA ${Math.round(performance.now() - t0)} ms · ${phase} · programas ${progs()}`);
+});
+observer.observe(el, { subtree: true, childList: true });
 document.getElementById('start-a').click();
 // el bucle de la página no corre en segundo plano: se empujan cuadros a mano mientras dura la pantalla de carga
-for (let i = 0; i < 600 && el.style.display !== 'none'; i++) { D.frames(1, 33); await wait(40); }
+while (el.style.display !== 'none' && performance.now() - t0 < 360_000) { D.frames(1, 33); await wait(40); }
+observer.disconnect();
+if (el.style.display !== 'none') throw new Error(`La precarga no terminó: ${phase}`);
+console.warn('PRECARGA etapas ' + JSON.stringify(performance.getEntriesByType('measure').filter(e => e.name.startsWith('precarga:')).map(e => ({ etapa: e.name, ms: Math.round(e.duration) }))));
 console.warn(`TIRON precarga ${Math.round(performance.now() - t0)} ms · pantalla ${el.style.display} · programas ${progs()} · texturas ${tex()}`);
 const step = (name, fn, n = 3) => {
   const p0 = progs(), t1 = tex();

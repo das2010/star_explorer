@@ -2,6 +2,7 @@
 // o tamaño angular, en su posición retardada. Etiquetas y marcadores salen del modelo (HUD), no de acá.
 import * as THREE from 'three';
 import { PERF } from './perf.ts';
+import { blackEnvironment, compileCapture, compileSelection } from './shaderWarmup.ts';
 import { ROOMS } from './roomSpecs.ts';
 import type { RoomSpec } from './roomSpecs.ts';
 import type { StationRoom } from './stationRoom.ts';
@@ -46,6 +47,8 @@ export class CockpitScene {
   scene = new THREE.Scene();
   camera: THREE.PerspectiveCamera;
   external = false;
+  /** El precargador controla los cuadros mientras espera a la GPU; el RAF normal no puede adelantarse. */
+  preloading = false;
   extYaw = 2.5; extPitch = 0.3; extDist = 52;
   /** Punto de la nave (marco propio) alrededor del cual orbita la cámara externa (doble clic sobre una parte). */
   extTarget = new THREE.Vector3();
@@ -455,10 +458,10 @@ export class CockpitScene {
   }
   sizeScale(d: number) { return d <= NEAR_LIMIT ? 1 : compress(d) / d; }
 
-  private buildStars(sim: Simulation) {
+  private buildStars(sim: Simulation, prepareOnly = false) {
     const sid = sim.ship.systemId === 'transito' ? sim.warp.transit?.fromSystem ?? 'hr7703' : sim.ship.systemId;
     // hornea la Vía Láctea la primera vez (y si cambia la calidad o se pasa a otro sistema: paralaje de las nubes cercanas)
-    this.sky.prepare(this.renderer, this.renderScale, sim.u.sys(sid).def.galPos);
+    if (!prepareOnly) this.sky.prepare(this.renderer, this.renderScale, sim.u.sys(sid).def.galPos);
     if (this.starsSys === sid || !sim.u.catalog) return;
     this.starsSys = sid;
     if (this.stars) { this.scene.remove(this.stars); this.stars.geometry.dispose(); (this.stars.material as THREE.Material).dispose(); }
@@ -499,7 +502,20 @@ export class CockpitScene {
   takeWarpJolt() { return this.tunnel.takeJolt(); }
 
   render(sim: Simulation, dtReal: number) {
-    this.buildStars(sim);
+    if (!this.preloading) this.renderFrame(sim, dtReal);
+  }
+
+  /** Configura la vista y sus luces sin dibujar ni capturar reflejos. */
+  prepareFrame(sim: Simulation) { this.renderFrame(sim, 0, true); }
+
+  /** Avanza sólo el trabajo pendiente del cielo, sin dibujar la vista que todavía se está compilando. */
+  preloadSky(sim: Simulation): boolean { this.buildStars(sim); return this.sky.ready; }
+
+  /** Sólo el precargador dibuja mientras preloading está activo. */
+  preloadFrame(sim: Simulation) { this.renderFrame(sim, 0); }
+
+  private renderFrame(sim: Simulation, dtReal: number, prepareOnly = false) {
+    this.buildStars(sim, prepareOnly);
     if (this.post) { this.post.sun.on = false; this.post.veil.k = 0; }   // el destello se vuelve a pedir si la estrella está a la vista
     const s = sim.ship;
     const inTransit = s.systemId === 'transito';
@@ -534,8 +550,6 @@ export class CockpitScene {
     const outside = this.external || !!roomId || !!corridor;   // la nave se ve desde afuera (vista externa, sala o túnel)
     this.roomSpec = room ? room.spec : null;
     this.currentRoom = room;
-    // reflejos de la sala: su propio mapa de entorno (luz rebotada en los bastidores), capturado al entrar y al cambiar la luz
-    if (room && room.envDirty) { this.pmrem ??= new THREE.PMREMGenerator(this.renderer); room.captureEnv(this.renderer, this.scene, this.pmrem); }
     this.cockpit.hud.group.visible = !roomId && !corridor;
     this.shipMesh.visible = outside;
     this.exterior.jets.quaternion.copy(shipQ);
@@ -611,7 +625,7 @@ export class CockpitScene {
       this.skyFill.intensity = this.skyFillK * 0.4;
       this.cockpit.sunDirLocal = null;
       this.sunWorld = null; this.updateFlare();
-      this.finish(dtReal);
+      if (!prepareOnly) this.finish(dtReal);
       return;
     }
     if (this.stars) this.stars.rotation.set(0, 0, 0);
@@ -787,7 +801,7 @@ export class CockpitScene {
       this.rimLight.target.updateMatrixWorld();
       this.rimLight.intensity = this.rimK * (0.4 + 0.6 * illum);
     } else this.rimLight.intensity = 0;
-    if (this.external) this.updateEnv(sim);
+    if (this.external && !prepareOnly) this.updateEnv(sim);
     this.updateFlare();
     this.adaptEyes(dtReal);
     // ambiente interior: de noche, rojo y más tenue
@@ -808,7 +822,67 @@ export class CockpitScene {
     ia.position.copy(upW);
     // (de día algo más: con la oclusión ambiental el relleno ya no es plano, los rincones y marcos se hunden solos)
     ia.intensity += ((this.cockpit.night ? 0.045 : 0.12) + 0.22 * this.bounceK - ia.intensity) * Math.min(1, dtReal * 4);
-    this.finish(dtReal);
+    if (!prepareOnly) {
+      // La captura usa las luces de ESTA vista, ya actualizadas (también durante la precarga).
+      if (room && room.envDirty) { this.pmrem ??= new THREE.PMREMGenerator(this.renderer); room.captureEnv(this.renderer, this.scene, this.pmrem); }
+      this.finish(dtReal);
+    }
+  }
+
+  /** Compila las pasadas reales de la vista antes del primer cuadro. No incluye otras salas ocultas. */
+  async prepareView(sim: Simulation): Promise<void> {
+    this.prepareFrame(sim);
+    const r = this.renderer, camera = this.camera.clone();
+    if (this.external) {
+      this.pmrem ??= new THREE.PMREMGenerator(r);
+      if (!this.envRT) {
+        // La estación también entra en el cubo. Si se compila sin envMap en la primera captura,
+        // la siguiente (ya con reflejos) crea otra tanda de programas durante el juego.
+        this.envRT = blackEnvironment(r, this.pmrem);
+        this.exterior.setEnv(this.envRT.texture, 0);
+        for (const st of this.stations.values()) st.setEnv(this.envRT.texture, 0);
+      }
+      // PMREM dibuja el entorno con capa 0, destino lineal y sin nave/partículas.
+      const hidden = this.environmentHidden(), was = hidden.map(o => o.visible);
+      try {
+        hidden.forEach(o => { o.visible = false; });
+        camera.layers.set(0);
+        await compileCapture(r, this.scene, camera);
+      } finally { hidden.forEach((o, i) => { o.visible = was[i]; }); }
+      this.updateEnv(sim); // asigna el mapa definitivo antes de compilar los materiales del exterior
+    }
+    const room = this.currentRoom;
+    if (room) {
+      this.pmrem ??= new THREE.PMREMGenerator(r);
+      await room.prepareEnv(r, this.scene, this.pmrem);
+      room.captureEnv(r, this.scene, this.pmrem);
+    }
+    // La cámara normal termina cada cuadro en capa 0: compileAsync de toda la escena mezclaba los
+    // materiales de cabina/salas con las luces del exterior. Cada selección conserva su propia capa.
+    for (const layer of [0, COCKPIT_LAYER, GLASS_LAYER]) {
+      camera.layers.set(layer);
+      await compileSelection(r, this.scene, camera);
+    }
+    if (this.external) {
+      camera.layers.set(0);
+      await compileSelection(r, this.scene, camera, [this.shipMesh], true);
+      camera.layers.set(COCKPIT_LAYER);
+      // El interior también se ve por el vidrio al acercar la cámara exterior.
+      const wasRig = this.cockpit.rig.visible;
+      try {
+        this.cockpit.rig.visible = true; // incluye sus luces, igual que passes() al mirar por el vidrio
+        await compileSelection(r, this.scene, camera, [this.cockpit.model.group], true);
+      } finally { this.cockpit.rig.visible = wasRig; }
+    }
+  }
+
+  /** Recursos de uso posterior concretos, no un barrido de todos los materiales ocultos. */
+  async prepareEffects(): Promise<void> {
+    const camera = this.camera.clone();
+    camera.layers.set(0);
+    await compileSelection(this.renderer, this.scene, camera, [this.fx.group, this.tunnel.group, this.exterior.jets], true);
+    camera.layers.set(COCKPIT_LAYER);
+    await compileSelection(this.renderer, this.scene, camera, [this.cockpit.rig, this.cockpit.hud.group], true);
   }
 
   /**
@@ -1008,8 +1082,7 @@ export class CockpitScene {
     // sin las estrellas puntuales: en un cubo de 128 px cada una es un texel saturado que el prefiltrado no alcanza a
     // borrar y el metal y la MLI las devolvían como «luciérnagas» azules; queda la luz difusa de la galaxia, el sol y
     // los planetas (lo que de verdad ilumina)
-    const hide: THREE.Object3D[] = [this.shipMesh, this.exterior.jets, this.fx.group, this.sunHalo, this.cockpit.hud.group, ...this.flare.map(f => f.s)];
-    if (this.stars) hide.push(this.stars);
+    const hide = this.environmentHidden();
     const was = hide.map(o => o.visible);
     hide.forEach(o => { o.visible = false; });
     const exp = this.renderer.toneMappingExposure;
@@ -1026,6 +1099,11 @@ export class CockpitScene {
     this.exterior.setEnv(this.envRT.texture, sim.ship.systemId === 'transito' ? 0.4 : 1);
     for (const st of this.stations.values()) st.setEnv(this.envRT.texture, 1);
     old?.dispose();
+  }
+
+  private environmentHidden(): THREE.Object3D[] {
+    return [this.shipMesh, this.exterior.jets, this.fx.group, this.sunHalo, this.cockpit.hud.group,
+      ...this.flare.map(f => f.s), ...(this.stars ? [this.stars] : [])];
   }
 
   /** Adaptación ocular: con el sol cerca de la línea de vista, la cabina iluminada o las pantallas brillantes, el ojo
@@ -1132,7 +1210,7 @@ export class CockpitScene {
       this.post.render(this.renderer, this.vpScale, this.vw, this.vh, dtReal);
     } else if (scaled) this.upscale();
     this.gpuEnd();
-    this.regulate(dtReal);
+    if (!this.preloading) this.regulate(dtReal);
   }
 
   /** Mide el tiempo de GPU de las pasadas con una consulta de temporizador (sin bloquear: se lee cuadros después). */

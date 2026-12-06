@@ -3,21 +3,12 @@ import type { CockpitScene } from './scene.ts';
 import type { StationRoom } from './stationRoom.ts';
 import type { Simulation } from '../sim/simulation.ts';
 
-/**
- * Precarga al tomar el mando, detrás de la pantalla de carga: lo que antes se hacía la primera vez que hacía falta (y
- * congelaba el navegador en ese momento) se hace todo acá.
- *  · salas de mando de las estaciones: el módulo y su construcción (texturas pintadas por código incluidas);
- *  · un par de cuadros reales en cada configuración (vista exterior, sala si la nave está acoplada a una estación con
- *    sala): compila los sombreadores con las luces de verdad de cada una, sombras y reflejos incluidos;
- *  · los sombreadores de todo lo que todavía está oculto (efectos del pliegue, telescopio…), en paralelo con
- *    KHR_parallel_shader_compile donde el navegador lo ofrece;
- *  · las texturas (las imágenes de los planetas esperan a terminar de bajar) subidas a la GPU de una vez.
- * Los mapas máximos de resolución nativa (hasta 0,7 GB de video cada uno) siguen bajo demanda: precargarlos agotaría la
- * memoria de una GPU integrada.
- */
+/** Precarga de texturas y programas por vista, antes de permitir el primer cuadro de cada una.
+ * Se conservan cuadros reales para preparar sombras, geometrías y posproceso. Los mapas máximos
+ * de planetas siguen bajo demanda para no agotar la memoria de video. */
 export interface PreloadStep { label: string; k: number }
 
-/** Cuadros del bucle principal (que sigue dibujando detrás de la pantalla de carga). */
+/** Cede al navegador para pintar el progreso; el render 3D queda bajo control del precargador. */
 const frames = (n: number) => new Promise<void>(res => {
   let i = 0;
   const f = () => { if (++i >= n) setTimeout(res, 0); else requestAnimationFrame(f); };
@@ -48,15 +39,29 @@ interface RoomInternals { rooms?: Map<string, StationRoom>; buildRoom?: ((id: st
 
 export async function preloadGame(scene: CockpitScene, sim: () => Simulation, progress: (s: PreloadStep) => void): Promise<void> {
   const R = scene.renderer, S = scene as unknown as RoomInternals;
-  const t0 = performance.now();
-  const step = async (label: string, k: number) => { progress({ label, k }); await frames(2); };
-
-  // 1 · la escena arma los cuerpos del sistema, las estaciones y la nave elegida en sus primeros cuadros
-  await step('Armando el sistema y la nave', 0.05);
-
-  // 2 · salas de mando: el módulo aparte y las dos salas construidas (ocultas hasta que se entra)
-  await step('Construyendo las salas de mando', 0.15);
+  const t0 = performance.now(), wasExt = scene.external, wasRoom = scene.stationView;
+  const wasPreloading = scene.preloading;
+  const wasCockpitStarted = scene.cockpit.started;
+  let phase = '', phaseAt = t0;
+  const recordPhase = () => {
+    if (phase) performance.measure(`precarga: ${phase}`, { start: phaseAt, end: performance.now() });
+  };
+  const step = async (label: string, k: number) => {
+    recordPhase(); phase = label; phaseAt = performance.now();
+    progress({ label, k }); await frames(2);
+  };
+  const warmFrames = async (n: number) => {
+    for (let i = 0; i < n; i++) { scene.preloadFrame(sim()); await frames(1); }
+  };
+  scene.preloading = true;
   try {
+    // Preparar la cabina con alimentación: al encenderse aparece la luz del tablero y cambia el
+    // programa de sus materiales. go() reinicia la secuencia visual al quitar la pantalla de carga.
+    scene.cockpit.boot(performance.now() / 1000);
+    await step('Armando el sistema y la nave', 0.05);
+    scene.prepareFrame(sim());
+
+    await step('Construyendo las salas de mando', 0.15);
     const m = await import('./stationRoom.ts');
     if (S.rooms instanceof Map) {
       S.buildRoom ??= m.buildStationRoom;
@@ -69,38 +74,50 @@ export async function preloadGame(scene: CockpitScene, sim: () => Simulation, pr
         await frames(1);
       }
     }
-  } catch (e) { console.warn('precarga: salas', e); }
 
-  // 3 · texturas: espera a que bajen las imágenes y las sube a la GPU una por una (cada subida es un tirón, acá oculto)
-  await step('Cargando texturas', 0.3);
-  const deadline = performance.now() + 20_000;
-  let tex = sceneTextures(scene.scene);
-  while (performance.now() < deadline && [...tex].some(t => t.version === 0 && !t.image)) { await frames(4); tex = sceneTextures(scene.scene); }
-  let i = 0;
-  for (const t of tex) {
-    try { R.initTexture(t); } catch { /* textura que no se puede subir aún: se subirá al dibujarla */ }
-    if (++i % 6 === 0) { progress({ label: 'Subiendo texturas a la GPU', k: 0.3 + 0.3 * i / tex.size }); await frames(1); }
+    await step('Cargando texturas', 0.3);
+    const deadline = performance.now() + 20_000;
+    let tex = sceneTextures(scene.scene);
+    while (performance.now() < deadline && [...tex].some(t => t.version === 0 && !t.image)) {
+      await frames(4); tex = sceneTextures(scene.scene);
+    }
+    let i = 0;
+    for (const t of tex) {
+      try { R.initTexture(t); } catch { /* imagen aún no disponible: se intentará al dibujar */ }
+      if (++i % 6 === 0) { progress({ label: 'Subiendo texturas a la GPU', k: 0.3 + 0.3 * i / tex.size }); await frames(1); }
+    }
+
+    await step('Preparando el cielo', 0.6);
+    while (!scene.preloadSky(sim())) await frames(1);
+
+    await step('Preparando la vista exterior', 0.62);
+    scene.stationView = null; scene.external = true;
+    await scene.prepareView(sim());
+    await warmFrames(3);
+
+    const docked = sim().ship.docked;
+    if (docked && S.rooms?.has(docked)) {
+      await step('Preparando la sala de mando', 0.72);
+      scene.external = false; scene.stationView = docked;
+      await scene.prepareView(sim());
+      await warmFrames(4);
+    }
+
+    await step('Preparando la cabina', 0.82);
+    scene.external = false; scene.stationView = null;
+    await scene.prepareView(sim());
+    await step('Preparando efectos de vuelo', 0.9);
+    await scene.prepareEffects();
+    await warmFrames(2);
+    for (const t of sceneTextures(scene.scene)) {
+      try { R.initTexture(t); } catch { /* ídem: no bloquear el resto de la precarga */ }
+    }
+    await step('Listo', 1);
+  } finally {
+    recordPhase();
+    scene.external = wasExt; scene.stationView = wasRoom;
+    scene.cockpit.started = wasCockpitStarted;
+    scene.preloading = wasPreloading;
   }
-
-  // 4 · cuadros reales en cada configuración: compila con las luces, sombras y reflejos de cada una
-  await step('Preparando la vista exterior', 0.62);
-  const wasExt = scene.external;
-  scene.external = true; await frames(3);
-  scene.external = wasExt; await frames(2);
-  const docked = sim().ship.docked;
-  if (docked && S.rooms?.has(docked) && !scene.stationView) {
-    await step('Preparando la sala de mando', 0.72);
-    scene.stationView = docked; await frames(4);
-    scene.stationView = null; await frames(2);
-  }
-
-  // 5 · los sombreadores de lo que sigue oculto (efectos del pliegue, telescopio…), con las luces de la cabina. Las salas
-  // no se compilan aparte: con la luz de la cabina daban programas que la sala real nunca usa (medido: entrar a la sala
-  // ya no compila nada tras el paso 4)
-  await step('Compilando sombreadores', 0.8);
-  await R.compileAsync(scene.scene, scene.camera).catch(() => undefined);
-  // texturas creadas en los pasos 4 y 5 (reflejos de la sala, efectos recién armados)
-  for (const t of sceneTextures(scene.scene)) { try { R.initTexture(t); } catch { /* ídem */ } }
-  await step('Listo', 1);
   if (import.meta.env?.DEV) console.info(`precarga: ${Math.round(performance.now() - t0)} ms · ${(R.info.programs ?? []).length} programas · ${R.info.memory.textures} texturas`);
 }

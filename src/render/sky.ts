@@ -520,6 +520,8 @@ export class SkyBackground {
   /** Franjas por cara y franjas por cuadro. */
   private static readonly BAND_PX = 64;
   private static readonly PER_FRAME = 4;
+  /** Permite terminar el horneado durante la precarga, antes de capturar los reflejos. */
+  get ready() { return this.rt !== null && this.job === null; }
   /** Hornea el cubo si hace falta: 2048 px por cara (≈ 23 px/°, el detalle de la pantalla) desde la calidad Alta, 1024 en
    *  Media y Baja (≈ 11 px/°, la mitad de memoria y de horneado para una GPU integrada); y otra
    *  vez si el observador se movió más de 2 años luz (paralaje de las nubes cercanas). Mientras tanto sigue a la vista

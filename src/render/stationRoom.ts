@@ -18,6 +18,7 @@
 // de la sala (perilla de tres posiciones), focos del puerto y trasvases de propulsante con tapas de protección. Las
 // órdenes van a la operación de la estación (sim/stationOps.ts): se guardan con la partida y las ve el modelo exterior.
 import * as THREE from 'three';
+import { blackEnvironment, compileCapture } from './shaderWarmup.ts';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { COCKPIT_LAYER } from './cockpit/cockpit.ts';
@@ -59,6 +60,7 @@ export interface StationRoom {
   press(id: string): 'key' | 'switch' | null;
   /** Hay que (re)capturar el mapa de entorno: la sala recién armada, cambió la luz o pasó un rato (el sol se mueve). */
   envDirty: boolean;
+  prepareEnv(renderer: THREE.WebGLRenderer, scene: THREE.Scene, pmrem: THREE.PMREMGenerator): Promise<void>;
   captureEnv(renderer: THREE.WebGLRenderer, scene: THREE.Scene, pmrem: THREE.PMREMGenerator): void;
 }
 
@@ -982,6 +984,12 @@ float cwNoise(vec2 p) { vec2 i = floor(p), q = fract(p); q = q * q * (3.0 - 2.0 
   let sim: Simulation | null = null, stId = id, lastNow = 0, lastDraw = -1, lastLap = -1, lastSun = -1, hovered: string | null = null;
   let lightK = 1, lightMode = -1, envT = -1e9, lampTest = 0, reportT = -1e9;
   let envTex: THREE.WebGLRenderTarget | null = null;
+  // El mismo tipo/tamaño de entorno desde la primera compilación: no compilar primero sin envMap.
+  const initEnv = (renderer: THREE.WebGLRenderer, pmrem: THREE.PMREMGenerator) => {
+    if (envTex) return;
+    envTex = blackEnvironment(renderer, pmrem);
+    for (const m of allMats) { m.envMap = envTex.texture; m.envMapIntensity = 0; m.needsUpdate = true; }
+  };
   const room: StationRoom = {
     group, spec,
     frame: new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(spec.fwd, spec.up.clone().cross(spec.fwd), spec.up)),
@@ -1033,18 +1041,19 @@ float cwNoise(vec2 p) { vec2 i = floor(p), q = fract(p); q = q * q * (3.0 - 2.0 
       outside?.(now);
       if (now - lastLap > 1) { lastLap = now; drawLaptop(laptop.cv.x, s, sid, o); laptop.tex.needsUpdate = true; bridgeDraw?.(s, sid, o); }
     },
+    async prepareEnv(renderer, scene, pmrem) {
+      initEnv(renderer, pmrem);
+      const camera = new THREE.PerspectiveCamera();
+      camera.layers.set(COCKPIT_LAYER);
+      await compileCapture(renderer, scene, camera);
+    },
     captureEnv(renderer, scene, pmrem) {
       room.envDirty = false; envT = lastNow;
       aoU.value.copy(group.matrixWorld).invert();
       // la primera vez, un entorno negro del mismo tamaño antes de capturar: los sombreadores se compilan una sola vez
       // ya con mapa de entorno (si no, se compilaban todos para la captura y otra vez al recibir el entorno: el doble de
       // espera al entrar, y en una GPU integrada cargada eso llegaba a voltear el contexto de WebGL)
-      if (!envTex) {
-        const rt0 = new THREE.WebGLCubeRenderTarget(128, { type: THREE.HalfFloatType });
-        new THREE.CubeCamera(0.05, 1, rt0).update(renderer, new THREE.Scene());
-        envTex = pmrem.fromCubemap(rt0.texture); rt0.dispose();
-        for (const m of allMats) { m.envMap = envTex.texture; m.envMapIntensity = 0; m.needsUpdate = true; }
-      }
+      initEnv(renderer, pmrem);
       const rt = new THREE.WebGLCubeRenderTarget(128, { type: THREE.HalfFloatType });
       const cc = new THREE.CubeCamera(0.05, 40, rt);
       for (const c of cc.children) c.layers.set(COCKPIT_LAYER);
