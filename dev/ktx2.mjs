@@ -38,7 +38,7 @@ for (const f of srcs) {
   // múltiplos de 8 (bloques de 4 × 4 en todos los niveles grandes) y proporción 2:1 exacta
   const W = Math.floor(Math.min(CAP, w) / 8) * 8, H = W / 2;
   let input = src, tmp = null;
-  if (f.endsWith('.webp')) { tmp = join(tmpdir(), `ktx2-${name}.png`); execFileSync('ffmpeg', ['-v', 'error', '-y', '-i', src, '-pix_fmt', 'rgb24', tmp]); input = tmp; }
+  if (f.endsWith('.webp')) { tmp = join(tmpdir(), `ktx2-${name}.png`); execFileSync('ffmpeg', ['-v', 'error', '-y', '-i', src, '-pix_fmt', 'rgba', tmp]); input = tmp; }
   // se trabaja fuera de public/: un archivo a medio escribir (bloqueado por toktx) ahí adentro tumba el vigilante de Vite
   const work = join(tmpdir(), `ktx2-${name}.ktx2`);
   const t0 = Date.now();

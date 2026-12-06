@@ -62,23 +62,28 @@ export function dopri5Attempt(f: Deriv, t: number, y: Float64Array, h: number, a
 
 /**
  * Integra de t0 a t1 con DOPRI5 adaptativo. hInit sugiere el primer paso; hMax lo limita.
- * Devuelve el estado final y el último paso aceptado (para reusar como sugerencia).
+ * Devuelve el estado final y el último paso aceptado (para reusar como sugerencia). Un paso que ya está en hMin se
+ * acepta aunque su error pase la tolerancia (si no, el control de paso se trabaría): `forced` cuenta esos pasos y
+ * `errMax` es el mayor error escalado aceptado (≤ 1 si todo quedó dentro de la tolerancia). Antes se aceptaban en
+ * silencio: un periastro rasante o un cruce de esfera podía salir de la tolerancia sin que nada lo indicara.
  */
 export function dopri5Integrate(
   f: Deriv, t0: number, y0: Float64Array, t1: number,
   opts: { atol: Float64Array | number; rtol: number; hInit: number; hMax: number; hMin?: number; maxSteps?: number },
-): { y: Float64Array; h: number; steps: number } {
+): { y: Float64Array; h: number; steps: number; forced: number; errMax: number } {
   let t = t0, y = y0, h = Math.min(opts.hInit, opts.hMax, t1 - t0);
   const hMin = opts.hMin ?? 1e-6;
   const maxSteps = opts.maxSteps ?? 200_000;
-  let steps = 0;
-  if (t1 <= t0) return { y: y0, h: opts.hInit, steps };
+  let steps = 0, forced = 0, errMax = 0;
+  if (t1 <= t0) return { y: y0, h: opts.hInit, steps, forced, errMax };
   let lastH = h;
   while (t < t1 && steps < maxSteps) {
     if (t + h > t1) h = t1 - t;
     const res = dopri5Attempt(f, t, y, h, opts.atol, opts.rtol);
     steps++;
     if (res.err <= 1 || h <= hMin) {
+      if (res.err > 1) forced++;
+      if (res.err > errMax) errMax = res.err;
       t += h; y = res.y; lastH = h;
       const fac = res.err > 0 ? Math.min(5, Math.max(0.2, 0.9 * Math.pow(res.err, -0.2))) : 5;
       h = Math.min(opts.hMax, h * fac);
@@ -86,5 +91,5 @@ export function dopri5Integrate(
       h = Math.max(hMin, h * Math.max(0.1, 0.9 * Math.pow(res.err, -0.25)));
     }
   }
-  return { y, h: lastH, steps };
+  return { y, h: lastH, steps, forced, errMax };
 }

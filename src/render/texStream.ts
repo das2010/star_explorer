@@ -33,7 +33,8 @@ function ktx2For(file: string): Promise<string | null> {
   return manifest.then(m => m[file] ?? null);
 }
 
-interface Opts { srgb: boolean; cap: number; anisotropy: number; alive: () => boolean }
+/** channels: canales que lee el sombreador (1: R8, 2: RG8, 4: RGBA8): los mapas de datos grises ocupan 4 veces menos. */
+interface Opts { srgb: boolean; cap: number; anisotropy: number; channels?: 1 | 2 | 4; alive: () => boolean }
 type Level = { width: number; height: number };
 
 function chain(w: number, h: number): Level[] {
@@ -55,14 +56,16 @@ function allocate<T extends THREE.Texture>(t: T, o: Opts): T {
 const BMP_OPTS: ImageBitmapOptions = { premultiplyAlpha: 'none', colorSpaceConversion: 'none' };
 async function streamBitmapLevels(base: ImageBitmap, o: Opts): Promise<THREE.DataTexture | null> {
   const lv = chain(base.width, base.height);
-  const t = new THREE.DataTexture(null, base.width, base.height, THREE.RGBAFormat, THREE.UnsignedByteType);
+  const ch = o.channels ?? 4, fmt = ch === 1 ? THREE.RedFormat : ch === 2 ? THREE.RGFormat : THREE.RGBAFormat;
+  const t = new THREE.DataTexture(null, base.width, base.height, fmt, THREE.UnsignedByteType);
+  t.unpackAlignment = 1;
   t.mipmaps = lv.map(l => ({ data: null, width: l.width, height: l.height })) as unknown as THREE.DataTexture['mipmaps'];
   allocate(t, o);
   const pos = new THREE.Vector2();
   let img: ImageBitmap = base;
   for (let i = 0; i < lv.length; i++) {
     if (i > 0) { const prev = img; img = await createImageBitmap(prev, { ...BMP_OPTS, resizeWidth: lv[i].width, resizeHeight: lv[i].height, resizeQuality: 'high' }); if (prev !== base) prev.close(); }
-    const rows = Math.max(4, Math.floor(STRIP_BYTES / (img.width * 4) / 4) * 4);
+    const rows = Math.max(4, Math.floor(STRIP_BYTES / (img.width * ch) / 4) * 4);
     for (let y = 0; y < img.height; y += rows) {
       const h = Math.min(rows, img.height - y);
       const part = y === 0 && h === img.height ? img : await createImageBitmap(img, 0, y, img.width, h, BMP_OPTS);
@@ -133,7 +136,7 @@ export async function streamUltraMap(file: string, bitmap: () => Promise<ImageBi
   if (!o.alive()) { bmp0.close(); return true; }
   let bmp = bmp0;
   if (bmp0.width > o.cap) { bmp = await createImageBitmap(bmp0, { ...BMP_OPTS, resizeWidth: o.cap, resizeHeight: Math.round(o.cap * bmp0.height / bmp0.width), resizeQuality: 'high' }); bmp0.close(); }
-  if (bmp.width > STEP_W * 1.5) {
+  if (o.srgb && bmp.width > STEP_W * 1.5) {   // paso intermedio sólo para el color (los de datos ya son livianos)
     const small = await createImageBitmap(bmp, { ...BMP_OPTS, resizeWidth: STEP_W, resizeHeight: Math.round(STEP_W * bmp.height / bmp.width), resizeQuality: 'high' });
     const step = await streamBitmapLevels(small, o); small.close();
     if (!step) { bmp.close(); return true; }

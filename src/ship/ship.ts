@@ -227,12 +227,55 @@ export function tankSunExposure(q: Quat, starDir: Vec3): number {
 /** Exposición del tanque con la popa al Sol y el error de apuntado típico del asistente (≈ 2°). */
 export const SHADE_EXPOSURE = (SHIP.thermal.tankShade.endAft * Math.cos(2 * Math.PI / 180) + SHIP.thermal.tankShade.side * Math.sin(2 * Math.PI / 180)) / SHIP.thermal.tankShade.side;
 
-export function inertia(s: ShipState): Vec3 {
-  // seca + LH₂ del tanque central + cada desmontable acoplado (su estructura y lo que le queda de LH₂)
-  const D = SHIP.inertiaDry, P = SHIP.inertiaPropFull, T = SHIP.inertiaTank, f = s.lh2 / SHIP.lh2Max;
-  let k = 0;
-  for (const t of s.tanks ?? []) k += (t + SHIP.dropTank.dry) / (SHIP.dropTank.lh2 + SHIP.dropTank.dry);
-  return v3(D[0] + f * P[0] + k * T[0], D[1] + f * P[1] + k * T[1], D[2] + f * P[2] + k * T[2]);
+/** Tensor de inercia en ejes nave: la diagonal (x, y, z) y el elemento I_yz = −Σ m·y·z (los productos con x son nulos:
+ *  los desmontables van de a pares opuestos y sus centros a la misma x). */
+export interface Inertia extends Vec3 { yz: number }
+
+/**
+ * Tensor de inercia en ejes nave: seca + LH₂ del tanque central + cada desmontable acoplado (su estructura y lo que le
+ * queda de LH₂) en su puesto de la cuna. `inertiaTank` es un desmontable lleno promediado sobre la cuna; cada puesto
+ * suma lo que se aparta de ese promedio (Steiner con su ángulo a): m·R²·(sen²a − ½) en y, m·R²·(cos²a − ½) en z y el
+ * producto −m·R²·sen a·cos a. Con la cuna llena o vacía se anula; con un solo par (o cualquier ocupación parcial) el
+ * tensor deja de ser axisimétrico: un par a 10,5 m aporta ≈ 1,1·10⁷ kg·m² en un solo plano transversal, que cambia la
+ * actitud de equilibrio del gradiente y el eje intermedio. Antes se promediaba siempre (I_y = I_z, sin productos).
+ * El centro de masa se sigue suponiendo fijo en el eje (aproximación declarada), también con un par desparejo de LH₂.
+ */
+export function inertia(s: ShipState): Inertia {
+  const D = SHIP.inertiaDry, P = SHIP.inertiaPropFull, T = SHIP.inertiaTank, f = s.lh2 / SHIP.lh2Max, DT = SHIP.dropTank;
+  const tanks = s.tanks ?? [], sl = s.tankSlots && s.tankSlots.length === tanks.length ? s.tankSlots : null;
+  const mR2 = (DT.lh2 + DT.dry) * DT.arm * DT.arm;
+  let x = D[0] + f * P[0], y = D[1] + f * P[1], z = D[2] + f * P[2], yz = 0;
+  tanks.forEach((t, i) => {
+    const k = (t + DT.dry) / (DT.lh2 + DT.dry), a = DT.angles[sl ? sl[i] : i];
+    x += k * T[0]; y += k * T[1]; z += k * T[2];
+    if (a === undefined) return;
+    const c = Math.cos(a), sn = Math.sin(a);
+    y += k * mR2 * (sn * sn - 0.5); z += k * mR2 * (c * c - 0.5); yz -= k * mR2 * sn * c;
+  });
+  return { x, y, z, yz };
+}
+
+/** I·ω con el tensor completo. */
+export function inertiaMul(I: Inertia, w: Vec3): Vec3 {
+  return v3(I.x * w.x, I.y * w.y + I.yz * w.z, I.yz * w.y + I.z * w.z);
+}
+
+/** I⁻¹·L con el tensor completo (el bloque yz se invierte aparte). */
+export function inertiaSolve(I: Inertia, L: Vec3): Vec3 {
+  const det = I.y * I.z - I.yz * I.yz;
+  return v3(L.x / I.x, (I.z * L.y - I.yz * L.z) / det, (I.y * L.z - I.yz * L.y) / det);
+}
+
+/**
+ * Ejes principales: giro φ alrededor de x que diagonaliza el bloque yz (|φ| ≤ 45°, sin intercambiar ejes: con el tensor
+ * diagonal, φ = 0) y los momentos principales. Un vector en ejes nave pasa a principales con
+ * (x, c·y + s·z, −s·y + c·z), c = cos φ, s = sen φ.
+ */
+export function principalAxes(I: Inertia): { I: Vec3; c: number; s: number } {
+  if (I.yz === 0) return { I: v3(I.x, I.y, I.z), c: 1, s: 0 };
+  const phi = I.y === I.z ? Math.sign(I.yz) * Math.PI / 4 : 0.5 * Math.atan((2 * I.yz) / (I.y - I.z));
+  const c = Math.cos(phi), s = Math.sin(phi);
+  return { I: v3(I.x, c * c * I.y + 2 * s * c * I.yz + s * s * I.z, s * s * I.y - 2 * s * c * I.yz + c * c * I.z), c, s };
 }
 
 const ok = (s: ShipState, id: string) => s.components[id].status !== 'falla' && s.components[id].status !== 'aislado';
@@ -305,7 +348,8 @@ export interface TidalSource { mu: number; r0: Vec3; r1: Vec3 }
  * en la Golondrina, ≈ 150 N·m en la Albatros cargada; sin él las ruedas no se cargaban nunca y las estaciones radiales
  * no tenían por qué estar así. `f` es la fracción del paso (0…1).
  */
-export function gravityGradientTorque(q: Quat, I: Vec3, src: readonly TidalSource[] | undefined, f = 0): Vec3 {
+export function gravityGradientTorque(q: Quat, I: Vec3 & { yz?: number }, src: readonly TidalSource[] | undefined, f = 0): Vec3 {
+  const Iyz = I.yz ?? 0;
   let tx = 0, ty = 0, tz = 0;
   if (!src) return v3();
   for (const c of src) {
@@ -317,7 +361,7 @@ export function gravityGradientTorque(q: Quat, I: Vec3, src: readonly TidalSourc
     if (lp > 0) p = scale(p, (l0 + (l1 - l0) * f) / lp);
     const r = qRotateInv(q, p);
     const r2 = r.x * r.x + r.y * r.y + r.z * r.z, k = (3 * c.mu) / (r2 * r2 * Math.sqrt(r2));
-    const ix = I.x * r.x, iy = I.y * r.y, iz = I.z * r.z;
+    const ix = I.x * r.x, iy = I.y * r.y + Iyz * r.z, iz = Iyz * r.y + I.z * r.z;
     tx += k * (r.y * iz - r.z * iy); ty += k * (r.z * ix - r.x * iz); tz += k * (r.x * iy - r.y * ix);
   }
   return v3(tx, ty, tz);
@@ -330,6 +374,12 @@ export interface AttitudeOpts {
    *  del movimiento (la rotación más rápida que permite la energía, o la libración por marea), de 0,05 a 10 s, en vez
    *  de 0,05 s fijos. */
   free?: boolean;
+  /** Tope del subpaso del giro libre (s; por omisión 10). El salto de tiempo lo sube: con la nave casi quieta, la escala
+   *  de la libración en órbita baja es de minutos. */
+  hsMax?: number;
+  /** Piso del subpaso del giro libre (s; por omisión 0,05; nunca más de 1,5 rad de giro por subpaso): el salto de tiempo
+   *  acota así su costo. */
+  hsMin?: number;
 }
 
 /**
@@ -345,12 +395,18 @@ export interface AttitudeOpts {
  * La rueda no pasa de su momento máximo (|h| ≤ hMax): el torque que no puede dar no llega al casco.
  */
 export function stepAttitude(s: ShipState, act: Actuation, dt: number, opts: AttitudeOpts = {}) {
-  const I = inertia(s), Ix = I.x, Iy = I.y, Iz = I.z;
+  // se integra en ejes principales (un giro φ alrededor de x; con el tensor diagonal, φ = 0): q_p = q ⊗ R(x, φ) y los
+  // vectores del marco nave pasan a principales; al final se vuelve al marco nave
+  const P = principalAxes(inertia(s)), I = P.I, Ix = I.x, Iy = I.y, Iz = I.z, pc = P.c, ps = P.s;
+  const toP = (v: Vec3) => (ps === 0 ? v : v3(v.x, pc * v.y + ps * v.z, -ps * v.y + pc * v.z));
+  const fromP = (x: number, y: number, z: number) => (ps === 0 ? v3(x, y, z) : v3(x, pc * y - ps * z, ps * y + pc * z));
+  const ch = Math.sqrt((1 + pc) / 2), sh = ps / (2 * ch);
   const hMax = SHIP.wheels.hMax;
   const tidal = opts.tidal && opts.tidal.length ? opts.tidal : undefined;
-  let qw = s.q.w, qx = s.q.x, qy = s.q.y, qz = s.q.z;
-  let hx = s.hw.x, hy = s.hw.y, hz = s.hw.z;
-  let Lx = Ix * s.w.x + hx, Ly = Iy * s.w.y + hy, Lz = Iz * s.w.z + hz;
+  let qw = s.q.w * ch - s.q.x * sh, qx = s.q.x * ch + s.q.w * sh, qy = s.q.y * ch + s.q.z * sh, qz = s.q.z * ch - s.q.y * sh;
+  const hw0 = toP(s.hw), w0 = toP(s.w);
+  let hx = hw0.x, hy = hw0.y, hz = hw0.z;
+  let Lx = Ix * w0.x + hx, Ly = Iy * w0.y + hy, Lz = Iz * w0.z + hz;
   let hs = 0.05;
   if (opts.free) {
     // la rotación más rápida que permite la energía del casco (en un tumbo, ω pasa de un eje a otro: con la ω inicial
@@ -359,11 +415,14 @@ export function stepAttitude(s: ShipState, act: Actuation, dt: number, opts: Att
     for (const c of tidal ?? []) { const r = len(c.r0); tid += c.mu / (r * r * r); }
     const ke2 = (Lx - hx) ** 2 / Ix + (Ly - hy) ** 2 / Iy + (Lz - hz) ** 2 / Iz;
     const rate = Math.sqrt(ke2 / Math.min(Ix, Iy, Iz)) + Math.sqrt(3 * tid);
-    hs = clamp(0.5 / Math.max(rate, 1e-12), 0.05, 10);
+    // el piso nunca pasa de 1,5 rad por subpaso: cerca de π la partición se vuelve inestable (un tumbo de 0,03 rad/s
+    // cerca del eje intermedio con subpasos de 26 s pasaba en 30 días a 0,37 rad/s sobre el eje menor)
+    const lo = Math.max(0.05, Math.min(opts.hsMin ?? 0.05, 1.5 / Math.max(rate, 1e-12)));
+    hs = clamp(0.5 / Math.max(rate, 1e-12), lo, Math.max(lo, opts.hsMax ?? 10));
   }
   const n = Math.min(20_000, Math.max(1, Math.ceil(dt / hs)));
   const h = dt / n;
-  const tw = act.torqueWheel, tr = act.torqueRcs;
+  const tw = toP(act.torqueWheel), tr = toP(act.torqueRcs);
   // medio paso de actuadores: torques externos (RCS, marea) al total; el de las ruedas mueve h_ruedas (con su tope)
   const kick = (hk: number, f: number) => {
     let ex = tr.x, ey = tr.y, ez = tr.z;
@@ -408,8 +467,9 @@ export function stepAttitude(s: ShipState, act: Actuation, dt: number, opts: Att
       leap(W1 * h, f0, fa); leap(W0 * h, fa, fb); leap(W1 * h, fb, f1);
     }
   }
-  s.hw = v3(hx, hy, hz); s.q = { w: qw, x: qx, y: qy, z: qz };
-  s.w = v3((Lx - hx) / Ix, (Ly - hy) / Iy, (Lz - hz) / Iz);
+  s.hw = fromP(hx, hy, hz);
+  s.q = { w: qw * ch + qx * sh, x: qx * ch - qw * sh, y: qy * ch - qz * sh, z: qz * ch + qy * sh };
+  s.w = fromP((Lx - hx) / Ix, (Ly - hy) / Iy, (Lz - hz) / Iz);
 }
 
 /** ¿Le queda a la nave con qué mover su actitud? Ruedas sanas y no saturadas, o RCS con hidracina. */
@@ -449,7 +509,7 @@ export function holdOnRails(s: ShipState, L: Vec3, qT: Quat, wT: Vec3, dt: numbe
   const I = inertia(s), W = SHIP.wheels, R = SHIP.rcs;
   const wOk = ok(s, 'wheels'), rOk = ok(s, 'rcs') && s.n2h4 > 0;
   const hw0 = s.hw;
-  let hw = sub(qRotateInv(qT, L), v3(I.x * wT.x, I.y * wT.y, I.z * wT.z));
+  let hw = sub(qRotateInv(qT, L), inertiaMul(I, wT));
   const cap = wOk ? W.hMax : 0, lim = wOk ? 0.8 * W.hMax : 0;
   let tr = v3(), mdot = 0;
   const hl = len(hw);
@@ -467,7 +527,7 @@ export function holdOnRails(s: ShipState, L: Vec3, qT: Quat, wT: Vec3, dt: numbe
   const l2 = len(hw);
   if (l2 > cap * (1 + 1e-12) + 1e-9) {
     const k = cap / l2, ex = scale(hw, 1 - k);
-    hw = scale(hw, k); w = add(wT, v3(ex.x / I.x, ex.y / I.y, ex.z / I.z));
+    hw = scale(hw, k); w = add(wT, inertiaSolve(I, ex));
     held = len(sub(w, wT)) < 1e-5;   // un sobrante ínfimo (el redondeo, el error de la navegación) no cuenta como perderla
   }
   s.q = qT; s.w = w; s.hw = hw;

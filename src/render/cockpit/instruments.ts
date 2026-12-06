@@ -28,6 +28,12 @@ function rgba(hex: string, a: number) {
   const n = parseInt(hex.slice(1), 16);
   return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
 }
+/** Mezcla de dos colores hexadecimales (k = peso del segundo) con opacidad. */
+function mix(a: string, b: string, k: number, alpha = 1) {
+  const p = parseInt(a.slice(1), 16), q = parseInt(b.slice(1), 16);
+  const ch = (s: number) => Math.round(((p >> s) & 255) * (1 - k) + ((q >> s) & 255) * k);
+  return `rgba(${ch(16)},${ch(8)},${ch(0)},${alpha})`;
+}
 
 /**
  * Fondo y marco de una pantalla multifunción: negro profundo con la retroiluminación apenas desigual de un panel real,
@@ -151,8 +157,9 @@ function finish(scr: Screen, k = 1) {
   }
   x.save();
   x.globalCompositeOperation = 'lighter'; x.imageSmoothingEnabled = true;
-  x.globalAlpha = 0.16 * k; x.drawImage(lv[1], 0, 0, W, H);
-  x.globalAlpha = 0.26 * k; x.drawImage(lv[2], 0, 0, W, H);
+  // el halo cercano (1/4) va bajo: con más, el texto chico se veía blando de cerca; el amplio (1/10) da la emisión
+  x.globalAlpha = 0.075 * k; x.drawImage(lv[1], 0, 0, W, H);
+  x.globalAlpha = 0.24 * k; x.drawImage(lv[2], 0, 0, W, H);
   x.restore();
   // estructura de píxeles del panel (rejilla oscura de 3 px con las columnas de subpíxel apenas teñidas): de lejos se
   // promedia en el mipmap y no se ve; de cerca, la pantalla se lee como una matriz real y no como una calcomanía
@@ -612,7 +619,7 @@ export function drawStrip(scr: Screen, sim: Simulation) {
   x.fillStyle = 'rgba(255,190,110,0.16)';
   for (const sx of [0.172, 0.575]) x.fillRect(W * sx, H * 0.16, 2, H * 0.68);
   // empuje solicitado / aplicado
-  label(x, 'EMPUJE', W * 0.008, H * 0.42, H * 0.28);
+  label(x, 'EMPUJE', W * 0.008, H * 0.42, H * 0.31);
   bar(x, W * 0.008, H * 0.55, W * 0.15, H * 0.15, sim.pilot.throttle, COL.amberDim);
   bar(x, W * 0.008, H * 0.75, W * 0.15, H * 0.15, applied, COL.white);
   txt(x, `${fmt(applied * 100, 0)} %`, W * 0.16, H * 0.42, fs, applied > 0 ? COL.white : COL.grey, 'right', MONO, 600);
@@ -921,9 +928,12 @@ export function drawAnn(scr: Screen, title: string, state: (id: string) => { on:
     const cx = k.x + k.w / 2, cy = k.y + k.h / 2 + 2;
     if (lit) { x.fillStyle = 'rgba(255,255,255,0.35)'; x.fillText(k.label, cx, cy + 1.5); x.fillStyle = '#0a0806'; x.fillText(k.label, cx, cy); }
     else {
-      x.fillStyle = 'rgba(0,0,0,0.7)'; x.fillText(k.label, cx + 1, cy + 2);
-      x.save(); x.shadowColor = rgba(k.color, 0.45); x.shadowBlur = 8;
-      x.fillStyle = rgba(k.color, 0.64); x.fillText(k.label, cx, cy); x.restore();
+      // leyenda apagada: grabada en la lente con su color aclarado hacia el blanco (el rojo puro sobre el negro
+      // ahumado quedaba casi ilegible tras el tonemapping) y una barra fina del color de la alarma debajo
+      x.fillStyle = 'rgba(0,0,0,0.75)'; x.fillText(k.label, cx + 1, cy + 2);
+      x.save(); x.shadowColor = rgba(k.color, 0.5); x.shadowBlur = 8;
+      x.fillStyle = mix(k.color, '#f4f1ea', 0.42, 0.9); x.fillText(k.label, cx, cy); x.restore();
+      x.fillStyle = rgba(k.color, 0.55); x.fillRect(k.x + k.w * 0.3, k.y + k.h - 9, k.w * 0.4, 3);
     }
   }
   x.letterSpacing = '0px';

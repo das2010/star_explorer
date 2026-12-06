@@ -98,11 +98,11 @@ export function buildAlbatrosExterior(): ShipExterior {
     glass: new THREE.MeshPhysicalMaterial({ color: 0x0c1218, roughness: 0.04, metalness: 0.1, clearcoat: 1, clearcoatRoughness: 0.02, emissive: 0x081420, emissiveIntensity: 0.35, transparent: true, opacity: 0.6, depthWrite: false, side: THREE.DoubleSide }),
     // radiadores: chapa con pintura blanca de alta emisividad y los tubos del fluido en relieve
     // (capa vítrea del recubrimiento: un brillo especular aparte que barre los paneles con el sol y refleja el entorno)
-    rad: (() => { const t = memoTex('radPBR', radiatorPBR); return new THREE.MeshPhysicalMaterial({ map: t.map, normalMap: t.normal, normalScale: new THREE.Vector2(1.5, 1.5), roughnessMap: t.orm, roughness: 1, metalness: 0, clearcoat: 0.3, clearcoatRoughness: 0.34, side: THREE.DoubleSide }); })(),
+    rad: (() => { const t = memoTex('radPBR', radiatorPBR); return new THREE.MeshPhysicalMaterial({ map: t.map, normalMap: t.normal, normalScale: new THREE.Vector2(1.0, 1.0), roughnessMap: t.orm, roughness: 1, metalness: 0, clearcoat: 0.3, clearcoatRoughness: 0.34, side: THREE.DoubleSide }); })(),
     // tanques desmontables: espuma aislante blanca pintada (se cargan y se sueltan: sin mantas cosidas a mano)
     // tanques desmontables: aislamiento multicapa con la capa exterior de tela beta blanca (diez años con LH₂: la espuma
     // pintada de las etapas de lanzamiento no alcanza en el vacío)
-    tank: (() => { const t = betaClothTextures(); t.map.repeat.set(14, 4); t.bump.repeat.set(14, 4); return new THREE.MeshStandardMaterial({ color: 0xf2f0ea, map: t.map, bumpMap: t.bump, bumpScale: 1.8, roughness: 0.92, metalness: 0 }); })(),
+    tank: (() => { const t = betaClothTextures(); t.map.repeat.set(14, 4); t.bump.repeat.set(14, 4); return new THREE.MeshStandardMaterial({ color: 0xf2f0ea, map: t.map, bumpMap: t.bump, bumpScale: 1.8, roughness: 0.84, metalness: 0 }); })(),   // (un brillo satinado de la tela con el sol rasante)
     stripe: (() => { const { c, x } = canvas(256, 32); for (let i = -2; i < 20; i++) { x.fillStyle = i % 2 ? '#1a1a1a' : '#e8b41c'; x.beginPath(); x.moveTo(i * 16, 32); x.lineTo(i * 16 + 16, 32); x.lineTo(i * 16 + 32, 0); x.lineTo(i * 16 + 16, 0); x.fill(); } const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = THREE.RepeatWrapping; t.repeat.set(8, 1); return new THREE.MeshStandardMaterial({ map: t, roughness: 0.6 }); })(),
     // tobera: camisa de tubos regenerativos y extensión de niobio; el brillo es de cuerpo negro según el perfil de
     // temperatura (heatGlow), no un color fijo
@@ -114,7 +114,9 @@ export function buildAlbatrosExterior(): ShipExterior {
     })(),
     nozzleIn: (() => {
       const t = nozzleInnerTextures();
-      return new THREE.MeshStandardMaterial({ map: t.map, bumpMap: t.bump, bumpScale: 0.3, roughnessMap: t.rough, roughness: 1, metalness: 0.4, side: THREE.DoubleSide, emissive: 0xffffff, emissiveMap: nozzleHeatProfile(true) });
+      // (sin el relieve de los 360 tubos: de lejos, con las marcas del repulsado, titilaba en anillos concéntricos; los
+      // tubos ya se leen en el color, que con los mipmaps se promedia limpio)
+      return new THREE.MeshStandardMaterial({ map: t.map, roughnessMap: t.rough, roughness: 1, metalness: 0.4, side: THREE.DoubleSide, emissive: 0xffffff, emissiveMap: nozzleHeatProfile(true) });
     })(),
     coreFace: new THREE.MeshStandardMaterial({ color: 0x3a3430, roughness: 0.85, metalness: 0.15, emissive: 0x000000, side: THREE.DoubleSide }),
   };
@@ -136,11 +138,30 @@ export function buildAlbatrosExterior(): ShipExterior {
         .replace('#include <common>', '#include <common>\nuniform float uThroatIdle;')
         .replace('#include <lights_fragment_begin>', `#ifdef USE_EMISSIVEMAP
   { float tv = vEmissiveMapUv.y;
-    totalEmissiveRadiance += uThroatIdle * (vec3(1.0, 0.3, 0.06) * 1.6 * exp(-tv / 0.07) + vec3(0.9, 0.32, 0.1) * 0.22 * exp(-tv / 0.3)); }
+    // (ronda 4: el resplandor del núcleo baja más por la camisa de tubos: visto de costado, por la boca se ve el
+    // fondo de cada campana encendido en naranja que se apaga en rojo hacia el labio: el foco térmico de la popa)
+    totalEmissiveRadiance += uThroatIdle * (vec3(1.0, 0.34, 0.07) * 3.2 * exp(-tv / 0.09) + vec3(1.0, 0.3, 0.08) * 0.75 * exp(-tv / 0.32) + vec3(0.8, 0.22, 0.06) * 0.12 * exp(-tv / 0.9)); }
 #endif
 #include <lights_fragment_begin>`);
     };
     M.nozzleIn.customProgramCacheKey = () => pk() + '|throatIdle';
+  }
+  // por fuera, el arranque de la campana (la garganta y el primer tramo de la camisa, pegados al núcleo a ≈ 1.150 K)
+  // queda tibio en modo eléctrico: un rojo cereza apagado que se pierde antes del primer aro de rigidez. Desde
+  // cualquier ángulo marca los ocho reactores como lo único caliente de la nave
+  { const prev = M.nozzle.onBeforeCompile, pk = M.nozzle.customProgramCacheKey.bind(M.nozzle);
+    M.nozzle.onBeforeCompile = (sh, r) => {
+      prev.call(M.nozzle, sh, r);
+      sh.uniforms.uThroatIdle = throatIdleU;
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', '#include <common>\nuniform float uThroatIdle;')
+        .replace('#include <lights_fragment_begin>', `#ifdef USE_EMISSIVEMAP
+  { float tv = vEmissiveMapUv.y;
+    totalEmissiveRadiance += uThroatIdle * (vec3(1.0, 0.15, 0.03) * 0.55 * exp(-tv / 0.09) + vec3(0.6, 0.1, 0.02) * 0.08 * exp(-tv / 0.3)); }
+#endif
+#include <lights_fragment_begin>`);
+    };
+    M.nozzle.customProgramCacheKey = () => pk() + '|throatIdleOut';
   }
   // radiadores del primario: caños de calor de potasio que salen del colector de la raíz a ≈ 850 K (apenas por encima
   // del punto de Draper) y llegan a la punta a ≈ 600 K. Al sol, la pintura blanca tapa todo; a la sombra, los caños
@@ -450,7 +471,7 @@ export function buildAlbatrosExterior(): ShipExterior {
     const tr = rng(311);
     const ids = Array.from({ length: 12 }, (_, i) => decalTexture([{ text: `T-${String(i + 1).padStart(2, '0')}`, size: 170, color: '#1f2a38', weight: 800 }, { text: `LH₂ · 46 t · ${ORIG[Math.floor(tr() * ORIG.length)]}`, size: 46, color: '#8a2a1a', weight: 700 }], 1024, 280));
     const tankMats = Array.from({ length: 12 }, (_, i) => {
-      const m = M.tank.clone(), age = tr(); m.color.setRGB(1.04 - 0.03 * age, 1.03 - 0.06 * age, 1.02 - 0.14 * age);
+      const m = M.tank.clone(), age = tr(); m.color.setRGB(1.04 - 0.06 * age, 1.03 - 0.11 * age, 1.02 - 0.24 * age);   // (más variación entre tanques: cada uno de su depósito y su edad)
       // (sin el relieve de la trama: en los domos las columnas de la textura convergen al polo y el relieve hacía un
       // moiré en abanico; el arrugado de la manta lo da el microrrelieve, que se apaga con la distancia)
       const sk = tankSkin().clone(); sk.offset.set((i * 5) % 12 / 12 + 0.04, 0); m.map = sk; m.bumpMap = null;
@@ -466,7 +487,13 @@ export function buildAlbatrosExterior(): ShipExterior {
     })();
     const CAP = 0.85;   // casquete de manta dorada: hasta ≈ 49° del polo (cubre las conexiones del domo y su soporte)
     const domeCap = new THREE.SphereGeometry(TANK_R + 0.014, 40, 10, 0, Math.PI * 2, 0, CAP);
+    // (coordenadas de textura proyectadas sobre el plano del polo: con las de la esfera, la lámina arrugada convergía
+    // al polo en un abanico de rayas; así cada casquete muestra las mantas parejas)
+    { const p = domeCap.attributes.position, uv = domeCap.attributes.uv as THREE.BufferAttribute;
+      for (let i = 0; i < p.count; i++) uv.setXY(i, p.getX(i) / TANK_R * 0.7 + 0.5, p.getZ(i) / TANK_R * 0.7 + 0.5); uv.needsUpdate = true; }
     const domeLip = new THREE.TorusGeometry(TANK_R * Math.sin(CAP), 0.035, 6, 48);
+    const raceGeo = new THREE.BoxGeometry(1, 0.1, 0.2), jBoxGeo = new RoundedBoxGeometry(0.55, 0.22, 0.4, 2, 0.03), passGeo = new RoundedBoxGeometry(0.3, 0.2, 0.3, 2, 0.03);
+    const valveBoxGeo = new RoundedBoxGeometry(0.6, 0.4, 0.5, 2, 0.04), teeGeo = new THREE.CylinderGeometry(0.05, 0.05, 0.7, 10);
     const scuffMat = new THREE.MeshStandardMaterial({ map: scuffTex, transparent: true, opacity: 0.55, depthWrite: false, roughness: 0.95, polygonOffset: true, polygonOffsetFactor: -3 });
     for (let slot = 0; slot < 12; slot++) {
       const k = TANK_ORDER[slot], a = tankAng(k), d = radial(a);
@@ -511,9 +538,32 @@ export function buildAlbatrosExterior(): ShipExterior {
         const white = new THREE.MeshBasicMaterial({ color: 0xe8e8e8 });
         for (const [w, h] of [[0.4, 0.06], [0.06, 0.4]]) { const bar = new THREE.Mesh(new THREE.BoxGeometry(w, 0.02, h), white); bar.position.copy(tgt.position).addScaledVector(d, 0.025); bar.quaternion.copy(q); t.add(bar); }
       }
+      // canaleta de los sensores del tanque (nivel, temperatura, presión) a lo largo de un costado, con sus cajas de
+      // conexión, los pasacables a los domos y un par de cajas de válvulas de venteo: rompe la cápsula lisa y da la
+      // escala (cada caja mide como una valija). A 50° del frente: lejos del camino de los rayos al soltarse
+      {
+        const ph = 50 * Math.PI / 180, side = radial(a + Math.PI / 2), rd = d.clone().multiplyScalar(Math.cos(ph)).addScaledVector(side, Math.sin(ph));
+        const qd = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(V3(1, 0, 0), rd, new THREE.Vector3().crossVectors(V3(1, 0, 0), rd)));
+        const half = (TANK_X0 - TANK_X1) / 2 - TANK_R - 0.5;
+        const duct = new THREE.Mesh(raceGeo, M.darkAlu); duct.scale.x = 2 * half; duct.position.copy(rd).multiplyScalar(TANK_R + 0.08); duct.quaternion.copy(qd); t.add(duct);
+        for (let j = 0; j < 6; j++) {
+          const lx = -half + 1.4 + j * (2 * half - 2.8) / 5;
+          const jb = new THREE.Mesh(jBoxGeo, j % 3 === 1 ? M.gold : M.darkAlu); jb.position.set(lx, 0, 0).addScaledVector(rd, TANK_R + 0.19); jb.quaternion.copy(qd); t.add(jb);
+        }
+        for (const s of [1, -1]) { const pb = new THREE.Mesh(passGeo, M.alu); pb.position.set(s * (half + 0.15), 0, 0).addScaledVector(rd, TANK_R - 0.02); pb.quaternion.copy(qd); t.add(pb); }
+        // del otro lado, a −40°: la caja de la válvula de alivio con su caño de venteo hacia afuera (empuje nulo: en T)
+        const rv = d.clone().multiplyScalar(Math.cos(-0.7)).addScaledVector(side, Math.sin(-0.7));
+        const vb = new THREE.Mesh(valveBoxGeo, M.darkAlu); vb.position.set(half - 2.2, 0, 0).addScaledVector(rv, TANK_R + 0.2); vb.quaternion.setFromUnitVectors(V3(0, 1, 0), rv); t.add(vb);
+        const tee = new THREE.Mesh(teeGeo, M.alu); tee.position.set(half - 2.2, 0, 0).addScaledVector(rv, TANK_R + 0.52); tee.rotation.z = Math.PI / 2; t.add(tee);
+      }
       // rótulo hacia afuera
       const lbl = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 1.75), new THREE.MeshStandardMaterial({ map: ids[k], transparent: true, roughness: 0.8, polygonOffset: true, polygonOffsetFactor: -2 }));
-      lbl.position.set(4.0, 0, 0).addScaledVector(d, TANK_R + 0.02); lbl.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(V3(1, 0, 0), new THREE.Vector3().crossVectors(d, V3(1, 0, 0)), d));
+      // (el «arriba» del texto hacia el +Z de la nave: con d × X a secas, en los tanques de babor el rótulo quedaba cabeza
+      // abajo y «T-01» se leía «10-T»; para darlo vuelta sin mostrar el revés, el texto corre hacia popa)
+      // (verificado en captura: con la condición negada los rótulos del flanco quedan girados 180°)
+      { const up = new THREE.Vector3().crossVectors(d, V3(1, 0, 0)), flip = up.z < -1e-3 || (Math.abs(up.z) <= 1e-3 && up.y < 0);
+        lbl.position.set(4.0, 0, 0).addScaledVector(d, TANK_R + 0.02);
+        lbl.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(V3(flip ? -1 : 1, 0, 0), flip ? up.negate() : up, d)); }
       t.add(lbl);
       t.userData.base = t.position.clone(); t.userData.dir = d.clone();
       const puff = new THREE.Sprite(puffMat); puff.position.set(TANK_X1 - t.position.x - 0.9, 0, 0).addScaledVector(d, -0.6); puff.scale.setScalar(2.2); puff.visible = false; t.add(puff); puffs.push(puff);
@@ -545,7 +595,7 @@ export function buildAlbatrosExterior(): ShipExterior {
     // (pintura sobre el titanio: dieléctrica en su mayor parte, sólo las bridas desnudas reflejan como metal; con el
     // metal entero, de espaldas al sol el anillo era un tubo negro sin forma)
     return new THREE.MeshStandardMaterial({ color: 0x6a6f78, map: t.map, normalMap: t.normal, roughnessMap: t.orm, metalnessMap: t.orm, roughness: 1, metalness: 0.45 }); })();
-  const ringSeamMat = new THREE.MeshBasicMaterial({ color: 0x9a7dff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+  const ringSeamMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0x9a7dff).multiplyScalar(1.6), transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
   {
     const tor = new THREE.Mesh(new THREE.TorusGeometry(RING_MR, RING_TR, 24, 160), ringCase); tor.rotation.y = Math.PI / 2; tor.position.x = RING_X; add(tor);
     for (let k = 0; k < 24; k++) {
@@ -554,7 +604,7 @@ export function buildAlbatrosExterior(): ShipExterior {
       coil.position.set(RING_X, 0, 0).addScaledVector(d, RING_MR); coil.quaternion.setFromUnitVectors(V3(0, 0, 1), new THREE.Vector3().crossVectors(V3(1, 0, 0), d)); add(coil);
     }
     // junta luminosa en la cara de afuera del toroide
-    const seam = new THREE.Mesh(new THREE.TorusGeometry(RING_MR + RING_TR * 0.62, 0.07, 8, 200), ringSeamMat); seam.rotation.y = Math.PI / 2; seam.position.x = RING_X; g.add(seam);
+    const seam = new THREE.Mesh(new THREE.TorusGeometry(RING_MR + RING_TR * 0.62, 0.09, 8, 200), ringSeamMat); seam.rotation.y = Math.PI / 2; seam.position.x = RING_X; g.add(seam);
     for (let k = 0; k < 12; k++) {
       const d = radial(spokeAng(k));
       add(strut(V3(FRAMES[2], 0, 0).addScaledVector(d, OUT_R), V3(RING_X + RING_TR * 0.6, 0, 0).addScaledVector(d, RING_MR + 0.2), 0.11, M.alu));
@@ -709,7 +759,10 @@ export function buildAlbatrosExterior(): ShipExterior {
       x.fillStyle = 'rgba(150,152,158,0.9)';
       for (const rr of [0.93, 0.47]) { const n = rr > 0.5 ? 64 : 32; for (let k = 0; k < n; k++) { const a = (k / n) * Math.PI * 2; x.beginPath(); x.arc(cx0 + Math.cos(a) * rr * R, cy0 + Math.sin(a) * rr * R, 2.2, 0, 7); x.fill(); } }
       const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
-      return new THREE.MeshStandardMaterial({ map: t, roughness: 0.62, metalness: 0.8 });
+      // (menos metálico y con las juntas en relieve: de espaldas al sol, con el metal casi puro, reflejaba el negro del
+      // espacio y la cara se leía como un disco negro plano; así el relleno y el resplandor de las gargantas la modelan)
+      const bump = new THREE.CanvasTexture(c); bump.anisotropy = 8;
+      return new THREE.MeshStandardMaterial({ map: t, bumpMap: bump, bumpScale: 2.0, roughness: 0.56, metalness: 0.55 });
     })();
     cylX(xW, SHIELD_X - SHIELD_T, shadowR(xW) + 0.03, shadowR(SHIELD_X - SHIELD_T) + 0.03, tung, 64, false);
     // cara delantera (la lata de acero del hidruro de litio): doce gajos soldados, un aro de refuerzo, dos círculos de
@@ -742,6 +795,17 @@ export function buildAlbatrosExterior(): ShipExterior {
   for (let i = 0; i <= 24; i++) { const t = i / 24; bellPts.push(new THREE.Vector2(0.3 + (EXIT_R - 0.3) * Math.pow(t, 0.62), -t * BELL_L)); }
   const bellGeo = new THREE.LatheGeometry(bellPts, 48), bellInGeo = new THREE.LatheGeometry(bellPts.map(p => new THREE.Vector2(p.x - 0.012, p.y)), 64);
   const reactorGeo = new THREE.CylinderGeometry(ENG_R, ENG_R + 0.05, ENG_X - THROAT_X, 36);
+  /** Radio exterior de la campana a la fracción t de su largo (el mismo perfil del torno). */
+  const bellR = (t: number) => 0.3 + (EXIT_R - 0.3) * Math.pow(t, 0.62);
+  // aros de rigidez de la campana (sombreros soldados sobre la camisa de tubos y la extensión): el de la junta
+  // camisa–extensión, más grueso, es la brida atornillada; de lejos parten la campana lisa en tramos y le dan escala
+  const HATS: [number, number][] = [[0.2, 0.028], [0.55, 0.05], [0.8, 0.03]];
+  const hatGeos = HATS.map(([t, tube]) => new THREE.TorusGeometry(bellR(t) + tube * 0.55, tube, 6, 44));
+  // colector de entrada a la boca: el LH₂ de la turbobomba entra a la camisa de tubos por el labio de salida y sube
+  // hacia la garganta enfriándola (como en el NERVA); es el aro grueso que remata cada tobera
+  const manifoldGeo = new THREE.TorusGeometry(EXIT_R + 0.075, 0.075, 8, 48);
+  const voluteGeo = new THREE.TorusGeometry(0.3, 0.09, 8, 20);
+  const exhBellGeo = new THREE.CylinderGeometry(0.05, 0.12, 0.32, 12, 1, true);
   // recipiente del reactor: acero con la mitad de popa revenida por el calor (bronce y azul junto a la garganta)
   const vesselMat = (() => {
     const { c, x } = canvas(64, 256), r = rng(5), g0 = x.createLinearGradient(0, 0, 0, 256);
@@ -789,20 +853,48 @@ export function buildAlbatrosExterior(): ShipExterior {
     const throat = new THREE.Mesh(new THREE.CylinderGeometry(0.7, 0.36, 0.45, 28, 1, true), M.darkAlu); throat.rotation.z = Math.PI / 2; throat.position.set(THROAT_X + 0.18, c.y, c.z); add(throat);
     const face = new THREE.Mesh(new THREE.CircleGeometry(0.34, 32), M.coreFace); face.rotation.y = -Math.PI / 2; face.position.set(THROAT_X + 0.05, c.y, c.z); add(face);
     ringAt(THROAT_X - BELL_L, EXIT_R, 0.04, M.darkAlu, 48).position.set(THROAT_X - BELL_L, c.y, c.z);
+    // aros de rigidez y colector de la boca
+    HATS.forEach(([t], i) => { const hb = new THREE.Mesh(hatGeos[i], M.darkAlu); hb.rotation.y = Math.PI / 2; hb.position.set(THROAT_X - t * BELL_L, c.y, c.z); add(hb); });
+    { const mf = new THREE.Mesh(manifoldGeo, vesselMat); mf.rotation.y = Math.PI / 2; mf.position.set(THROAT_X - BELL_L + 0.14, c.y, c.z); add(mf); }
+    // línea de alimentación: de la descarga de la turbobomba baja por el costado de afuera de la campana (separada
+    // por ménsulas de los aros) hasta el colector de la boca
+    {
+      const at = (x: number, off: number, side = 0) => V3(x, c.y, c.z).addScaledVector(d, off).addScaledVector(radial(a + Math.PI / 2), side);
+      const path = [at(ENG_X - 1.05, 1.15), at(THROAT_X - 0.45, 1.02), ...[0.3, 0.55, 0.8].map(t => at(THROAT_X - t * BELL_L, bellR(t) + 0.19)), at(THROAT_X - BELL_L + 0.34, EXIT_R + 0.2), at(THROAT_X - BELL_L + 0.14, EXIT_R + 0.11)];
+      for (let i = 0; i < path.length - 1; i++) add(strut(path[i], path[i + 1], 0.065, M.gold, 10));
+      for (const p of path.slice(1, -1)) { const cl = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 8), M.darkAlu); cl.position.copy(p); add(cl); }
+      // ménsulas de la línea a los aros de rigidez
+      HATS.forEach(([t, tube]) => add(strut(at(THROAT_X - t * BELL_L, bellR(t) + 0.19), at(THROAT_X - t * BELL_L, bellR(t) + tube), 0.025, M.darkAlu, 6)));
+      // voluta de la turbobomba y escape de la turbina: un caño que sale de costado y termina en una toberita junto a
+      // la campana (el hidrógeno que movió la turbina también empuja)
+      { const vo = new THREE.Mesh(voluteGeo, M.darkAlu); vo.rotation.y = Math.PI / 2; vo.position.copy(at(ENG_X - 0.35, 1.15)); add(vo); }
+      const e0 = at(ENG_X - 0.95, 1.15, 0.26), e1 = at(THROAT_X - 0.9, 1.05, 0.34), e2 = at(THROAT_X - 1.7, bellR(0.33) + 0.42, 0.36);
+      add(strut(e0, e1, 0.055, M.alu, 8)); add(strut(e1, e2, 0.055, M.alu, 8));
+      { const eb = new THREE.Mesh(exhBellGeo, vesselMat); eb.position.copy(e2).add(V3(-0.16, 0, 0)); eb.rotation.z = -Math.PI / 2; add(eb); }
+    }
   }
   // plumas (casi invisibles: hidrógeno caliente), resplandor de cada boca y una luz que baña la popa
   const plumeMat = new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
     uniforms: { uT: { value: 0 }, uTime: { value: 0 } },
     vertexShader: `varying vec2 vUv; varying float vFacing; void main(){ vUv = uv; vec4 mv = modelViewMatrix*vec4(position,1.0); vec3 n = normalize(normalMatrix*normal); vFacing = abs(dot(n, normalize(-mv.xyz))); gl_Position = projectionMatrix*mv; }`,
+    // (el espesor óptico crece hacia el eje del cono, vFacing; las bandas de choque se apagan aguas abajo y un ruido que
+    // corre con el flujo rompe la superficie lisa del cono: de lejos se lee como un volumen, no como un embudo)
     fragmentShader: `uniform float uT; uniform float uTime; varying vec2 vUv; varying float vFacing;
+      float h21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+      float vn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y); }
       void main(){
         float along = vUv.y;
         float fade = exp(-along * 2.2) * smoothstep(0.0, 0.03, along);
-        float diamonds = 0.6 + 1.4 * pow(abs(sin(along * 22.0)), 8.0) * exp(-along * 3.0);
+        float diamonds = 0.55 + 1.6 * pow(abs(sin(along * 22.0)), 8.0) * exp(-along * 3.0);
+        float ang = vUv.x * 6.2831853;   // (por el seno y el coseno: sin costura donde se cierra el cono)
+        vec2 q = vec2(cos(ang) * 2.6 + along * 7.0 - uTime * 9.0, sin(ang) * 2.6 + along * 2.0);
+        float turb = 0.62 + 0.55 * (vn(q) * 0.65 + vn(q * 2.3 + 7.1) * 0.35);
         float flick = 0.93 + 0.07 * sin(uTime * 47.0 + along * 31.0);
-        vec3 col = mix(vec3(0.85, 0.92, 1.0), vec3(0.42, 0.45, 1.0), smoothstep(0.0, 0.7, along));
-        float a = uT * fade * diamonds * flick * 0.8 * pow(vFacing, 1.1);
+        vec3 col = mix(vec3(0.9, 0.95, 1.0), vec3(0.42, 0.45, 1.0), smoothstep(0.0, 0.7, along));
+        float th = pow(vFacing, 1.4);
+        float a = uT * fade * diamonds * flick * mix(1.0, turb, smoothstep(0.02, 0.25, along)) * 0.8 * th;
         gl_FragColor = vec4(col * a, a);
       }`,
   });
@@ -814,8 +906,17 @@ export function buildAlbatrosExterior(): ShipExterior {
   const exitMat = new THREE.SpriteMaterial({ map: glowTex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0 });
   const plumes: THREE.Mesh[] = [], exits: THREE.Sprite[] = [];
   const plumeGeo = new THREE.CylinderGeometry(2.9, 1.0, 24, 28, 1, true);
+  const coreGeo = new THREE.CylinderGeometry(0.75, 0.95, 7.2, 24, 1, true), plumeCoreMat = plumeMat.clone(), plumeCores: THREE.Mesh[] = [];
+  // resplandor de la garganta en modo eléctrico: la cara del núcleo a ≈ 1.150 K, vista por la boca desde atrás, es lo
+  // más brillante de la popa (un punto HDR que pasa por el resplandor de la cámara). Dentro de la campana, donde su
+  // radio ya lo contiene: de costado lo tapa la propia campana
+  const idleTex = (() => { const { c, x } = canvas(64, 64), gr = x.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,200,130,1)'); gr.addColorStop(0.3, 'rgba(255,120,40,0.55)'); gr.addColorStop(0.7, 'rgba(200,60,20,0.12)'); gr.addColorStop(1, 'rgba(160,40,10,0)'); x.fillStyle = gr; x.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })();
+  const idleMat = new THREE.SpriteMaterial({ map: idleTex, color: new THREE.Color(2.4, 1.5, 1.0), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false, opacity: 0 });
+  for (const c of engines) { const s = new THREE.Sprite(idleMat); s.position.set(THROAT_X - 1.25, c.y, c.z); s.scale.setScalar(1.05); g.add(s); }
   for (const c of engines) {
     const p = new THREE.Mesh(plumeGeo, plumeMat); p.rotation.z = Math.PI / 2; p.position.set(THROAT_X - BELL_L - 12, c.y, c.z); p.visible = false; g.add(p); plumes.push(p);
+    // núcleo: el chorro denso de los primeros metros, más angosto y brillante, con las bandas de choque apretadas
+    const pc = new THREE.Mesh(coreGeo, plumeCoreMat); pc.rotation.z = Math.PI / 2; pc.position.set(THROAT_X - BELL_L - 3.6, c.y, c.z); pc.visible = false; g.add(pc); plumeCores.push(pc);
     const e = new THREE.Sprite(exitMat); e.position.set(THROAT_X - BELL_L - 0.3, c.y, c.z); e.scale.set(4, 4, 1); g.add(e); exits.push(e);
   }
   const plumeLight = new THREE.PointLight(0xa8c0ff, 0, 70, 1.6); plumeLight.position.set(THROAT_X - BELL_L - 2, 0, 0); plumeLight.visible = false; g.add(plumeLight);
@@ -981,7 +1082,16 @@ export function buildAlbatrosExterior(): ShipExterior {
     sp.position.copy(p); sp.scale.setScalar(size); g.add(sp);
     navLights.push({ m: sp, kind, phase, p: p.clone(), size });
   };
-  light(V3(24.0, 3.55, 0), V3(0, 1, 0), 0xff2a1a, 'steady', 1.2); light(V3(24.0, -3.55, 0), V3(0, -1, 0), 0x2aff5a, 'steady', 1.2);
+  light(V3(24.0, 3.55, 0), V3(0, 1, 0), 0xff2a1a, 'steady', 1.8); light(V3(24.0, -3.55, 0), V3(0, -1, 0), 0x2aff5a, 'steady', 1.8);
+  // luces de punta de ala en los radiadores del primario (babor roja, estribor verde, como en un avión): van en el
+  // último panel de cada ala y siguen su despliegue; desplegadas marcan los 95 m de envergadura de la popa
+  for (const w of wings) {
+    const tip = w.segs[3], col = w.s > 0 ? 0xff2a1a : 0x2aff5a, lp = V3(-5.0, w.s * 11.25, 0);
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 6), new THREE.MeshBasicMaterial({ color: new THREE.Color(col).multiplyScalar(6), toneMapped: false })); bulb.position.copy(lp); tip.add(bulb);
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: glow, color: new THREE.Color(col).multiplyScalar(3.5), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
+    sp.position.copy(lp); sp.scale.setScalar(1.8); tip.add(sp);
+    navLights.push({ m: sp, kind: 'steady', phase: 0, p: lp.clone(), size: 1.8 });
+  }
   light(V3(FRAMES[0], 0, OUT_R + 0.3), V3(0, 0, 1), 0xffffff, 'strobe', 2.0, 0); light(V3(FRAMES[2], 0, -OUT_R - 0.3), V3(0, 0, -1), 0xffffff, 'strobe', 2.0, 0.6);
   light(V3(36.05, 0.5, 0.5), V3(1, 0, 0), 0xfff2d0, 'steady', 0.8); light(V3(36.05, -0.5, 0.5), V3(1, 0, 0), 0xfff2d0, 'steady', 0.8);
 
@@ -989,27 +1099,31 @@ export function buildAlbatrosExterior(): ShipExterior {
   // rojas de zona de radiación en el borde del escudo (latido), violeta tenue sobre el anillo de pliegue y destellos
   // blancos en las puntas de las alas fijas. Un punto por luz (una sola llamada de dibujo); a cualquier distancia
   // miden un par de píxeles, como una lámpara real vista de lejos. Marcan la escala de la nave en la sombra.
+  // (pocas y agrupadas por función, con tamaño según su jerarquía: con una por rayo y por viga eran ochenta puntos
+  // iguales que de lejos se leían como confeti; ahora marcan sólo los extremos de la estructura)
   const mk: Marker[] = [];
-  for (const x of [FRAMES[0], FRAMES[2]]) for (let k = 0; k < 12; k++) mk.push({ p: V3(x + (x > 0 ? 0.24 : -0.24), 0, 0).addScaledVector(radial(spokeAng(k)), OUT_R + 0.12), color: x > 0 ? 0xffb04a : 0xff2a14, size: 0.05 });
-  for (let b = 0; b <= bays; b += 2) for (const c of corners) if ((b / 2 + (c.y > 0 ? 1 : 0)) % 2 === 0) mk.push({ p: V3(BOOM_X0 - b * bayL, c.y * 1.09, c.z * 1.09), color: 0xffb04a, size: 0.04 });
-  // a mitad de cada viga exterior de la cuna, una luz de gálibo (blanca cálida, fija) en el cordón de afuera
-  for (let k = 0; k < 12; k++) for (let f = 0; f < 2; f++) mk.push({ p: V3((FRAMES[f] + FRAMES[f + 1]) / 2, 0, 0).addScaledVector(radial(spokeAng(k)), OUT_R + 0.9), color: (k + f) % 2 ? 0xffd9a0 : 0xffb04a, size: 0.035, kind: (k + f) % 4 === 0 ? 2 : 0, phase: k / 12 });
-  for (let k = 0; k < 8; k++) mk.push({ p: V3(SHIELD_X + 0.12, 0, 0).addScaledVector(radial((k / 8) * Math.PI * 2 + Math.PI / 8), SHIELD_R + 0.04), color: 0xff3020, size: 0.07, kind: 2, phase: 0 });
-  for (let k = 0; k < 12; k++) mk.push({ p: V3(RING_X, 0, 0).addScaledVector(radial((k / 12) * Math.PI * 2), RING_MR + RING_TR + 0.08), color: 0xbfb0ff, size: 0.04, kind: 2, phase: k / 12 });
-  for (const s of [1, -1]) mk.push({ p: V3(23.1, 0, s * 43.75), color: 0xffffff, size: 0.16, kind: 1, phase: s > 0 ? 0.2 : 0.75 });
+  // gálibo de la cuna: ámbar a proa y rojo a popa, sólo en las cuatro puntas cardinales de cada cuadro extremo
+  for (const x of [FRAMES[0], FRAMES[2]]) for (let k = 0; k < 12; k += 3) mk.push({ p: V3(x + (x > 0 ? 0.24 : -0.24), 0, 0).addScaledVector(radial(spokeAng(k)), OUT_R + 0.12), color: x > 0 ? 0xffb04a : 0xff2a14, size: 0.07 });
+  // celosía de popa: un par en el primer cuadro y otro en el último
+  for (const b of [0, bays]) for (const c of [corners[0], corners[2]]) mk.push({ p: V3(BOOM_X0 - b * bayL, c.y * 1.09, c.z * 1.09), color: 0xffb04a, size: 0.045 });
+  // escudo: cuatro rojas de zona de radiación que laten despacio
+  for (let k = 0; k < 4; k++) mk.push({ p: V3(SHIELD_X + 0.12, 0, 0).addScaledVector(radial((k / 4) * Math.PI * 2 + Math.PI / 4), SHIELD_R + 0.04), color: 0xff3020, size: 0.09, kind: 2, phase: 0 });
+  // destellos blancos en las puntas de las alas fijas (lo más lejos del eje: dan la envergadura en la sombra)
+  for (const s of [1, -1]) mk.push({ p: V3(23.1, 0, s * 43.75), color: 0xffffff, size: 0.22, kind: 1, phase: s > 0 ? 0.2 : 0.75 });
   for (const s of [1, -1]) mk.push({ p: V3(31.3, s * 2.5, 2.2), color: 0xfff2d0, size: 0.05, kind: 2, phase: s > 0 ? 0 : 0.5 });
   const markers = markerLights(mk); g.add(markers.points);
 
   // ── sombras y fusión de lo estático (los tanques, las alas, la antena y las plumas quedan aparte) ──
   g.traverse(o => { const m = o as THREE.Mesh; if (m.isMesh && !(m.material instanceof THREE.ShaderMaterial)) { m.castShadow = true; m.receiveShadow = true; } });
   dish.receiveShadow = false;
-  for (const p of plumes) p.castShadow = false;
+  for (const p of [...plumes, ...plumeCores]) p.castShadow = false;
   void noseHull; void coreTank;
   mergeStatic(fineG, new Set());
-  const keep = new Set<THREE.Object3D>([fineG, hga, opt, markers.points, ...dropTanks, ...wings.map(w => w.root), ...plumes]);
+  const keep = new Set<THREE.Object3D>([fineG, hga, opt, markers.points, ...dropTanks, ...wings.map(w => w.root), ...plumes, ...plumeCores]);
   mergeStatic(g, keep);
   // oclusión del haz de tanques: a lo largo de la cuna, entre el tanque central y la línea de los largueros exteriores
-  const aoF = aoFrame(V3(1, 0, 0), TANK_X1, TANK_X0, CORE_R - 0.5, OUT_R + 0.3);
+  // (con la sombra de contacto de los tres cuadros de la cuna sobre los tanques)
+  const aoF = aoFrame(V3(1, 0, 0), TANK_X1, TANK_X0, CORE_R - 0.5, OUT_R + 0.3, 1, FRAMES);
   applyExteriorFill(g, new Set([M.coreFace]), aoF);
 
   // modo eléctrico (Brayton, hasta 1,2 MW): sin empuje, el núcleo sigue a ≈ 1.150 K; su cara, al fondo de la garganta,
@@ -1064,7 +1178,7 @@ export function buildAlbatrosExterior(): ShipExterior {
       { const ph = sim.warp.phase, form = ph === 'forming' ? Math.min(1, sim.warp.formEnergyPaid / WARP.formationEnergy) : 0;
         // (en reposo, las bobinas superconductoras quedan en espera con una corriente de mantenimiento: la junta deja ver
         // un violeta tenue que respira despacio; marca el anillo en la sombra y da escala)
-        const standby = 0.2 + 0.05 * Math.sin(now * 0.8);
+        const standby = 0.3 + 0.06 * Math.sin(now * 0.8);
         const k = ph === 'transit' ? 0.85 + 0.15 * Math.sin(now * 2.1) : Math.max(standby, form * (0.75 + 0.25 * Math.sin(now * 9 * (0.4 + form))));
         ringSeamMat.opacity += (k - ringSeamMat.opacity) * Math.min(1, dt * 4);
         ringCase.emissive.setRGB(0.012 * ringSeamMat.opacity, 0.008 * ringSeamMat.opacity, 0.03 * ringSeamMat.opacity); }
@@ -1098,8 +1212,8 @@ export function buildAlbatrosExterior(): ShipExterior {
       // mismo ángulo (lazos de cable); plegar es lo mismo al revés. ≈ 1 min
       radDeploy += ((s.radDeployed ? 1 : 0) - radDeploy) * Math.min(1, dt * 0.12);
       const dRoot = THREE.MathUtils.smoothstep(radDeploy, 0, 0.35), dFold = THREE.MathUtils.smoothstep(radDeploy, 0.35, 1);
-      // plegados, sólo irradian las caras de afuera del paquete (y el lazo baja la potencia): más tenues
-      radHeatU.value = 0.4 + 0.6 * dFold;
+      // plegados, sólo irradian las caras de afuera del paquete (y el lazo baja la potencia): el rojo apenas se insinúa
+      radHeatU.value = 0.12 + 0.88 * dFold;
       for (const w of wings) w.segs.forEach((seg, k) => {
         // la charnela de arriba gira el panel hacia +z local, la de abajo hacia −z: así se cierran cara contra cara
         seg.rotation.x = k === 0 ? w.s * (1 - dRoot) * Math.PI / 2 : w.sig[k] * w.s * (1 - dFold) * Math.PI;
@@ -1111,9 +1225,11 @@ export function buildAlbatrosExterior(): ShipExterior {
       nozzleHeatU.value = Math.max(0, (nozzleHeat - IDLE_HEAT) / (1 - IDLE_HEAT)); nozzleInHeatU.value = nozzleHeat;
       { const on = thr > 0.001 ? 0.4 + 0.6 * thr : 0, cool = Math.max(0, nozzleHeat - IDLE_HEAT), idle = (1 - on) * Math.min(1, nozzleHeat / IDLE_HEAT);
         M.coreFace.emissive.setRGB(3.2 * on + 0.9 * cool + 2.6 * idle, 2.6 * on + 0.18 * cool * cool + 0.62 * idle, 1.8 * on + 0.02 * cool + 0.1 * idle);
-        throatIdleU.value = idle; }
+        throatIdleU.value = idle; idleMat.opacity = idle * 0.85; }
       const tv = thr > 0.001 ? 0.35 + 0.65 * thr : 0;
       plumeMat.uniforms.uT.value = tv; plumeMat.uniforms.uTime.value = now;
+      plumeCoreMat.uniforms.uT.value = tv * 1.6; plumeCoreMat.uniforms.uTime.value = now;
+      for (const p of plumeCores) p.visible = tv > 0;
       for (const p of plumes) { p.visible = tv > 0; p.scale.set(1, 0.75 + 0.45 * thr, 1); p.position.x = THROAT_X - BELL_L - 12 * (0.75 + 0.45 * thr); }
       exitMat.opacity = tv * (0.85 + 0.15 * Math.random());
       plumeLight.intensity = tv * 140; plumeLight.visible = tv > 0;
@@ -1133,7 +1249,7 @@ export function buildAlbatrosExterior(): ShipExterior {
       for (const l of navLights) {
         const on = l.kind === 'steady' ? 1 : (((now + l.phase) % 1.2) < 0.08 ? 1 : 0);
         l.m.material.opacity = on;
-        const dc = tmpV.copy(camL).sub(l.p).length();
+        const dc = g.worldToLocal(l.m.getWorldPosition(tmpV)).sub(camL).length();
         l.m.scale.setScalar(Math.max(l.size * 0.25, Math.min(l.size * 2.5, dc * 0.012 * (l.kind === 'strobe' ? 1.6 : 1))));
       }
       M.glass.emissive.setHex(s.docked ? 0x0b1824 : 0x081420);

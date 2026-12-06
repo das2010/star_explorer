@@ -59,7 +59,9 @@ const GOLONDRINA = {
   /** Volumen de la burbuja de pliegue respecto del de la Golondrina (≈ 20,5 m de radio: las alas de radiadores). */
   warpVolume: 1,
   /** Tanques desmontables: cuántos puede llevar, LH₂ y masa seca de cada uno (la Golondrina no lleva). */
-  dropTank: { slots: 0, lh2: 0, dry: 0 },
+  /** Tanques desmontables: puestos, LH₂ y estructura de cada uno, distancia de su eje al de la nave (m) y ángulo de cada
+   *  puesto de la cuna alrededor del eje x (rad, desde +y hacia +z). */
+  dropTank: { slots: 0, lh2: 0, dry: 0, arm: 0, angles: [] as number[] },
   crew: 2,
   /** Reserva de LH₂ que el piloto IA no planifica gastar (fracción del tanque central). */
   reserveFrac: 0.1,
@@ -102,8 +104,9 @@ const ALBATROS: ShipSpec = {
   inertiaDry: [1.9e6 + 15_000 * 12 ** 2, 6.5e7 + 15_000 * (12 ** 2 / 2 + 16 ** 2), 6.5e7 + 15_000 * (12 ** 2 / 2 + 16 ** 2)],
   inertiaPropFull: [1.8e6, 1.3e7, 1.3e7],
   // un desmontable lleno (46 t de LH₂ + 5,52 t), cilindro macizo de 2,57 m de radio y 32 m con el centro a 10,5 m del eje y
-  // 1 m delante del centro de masa: m·(R² + a²/2) de rolido y, promediado sobre la cuna (se sueltan de a pares opuestos),
-  // m·(L²/12 + a²/4 + R²/2 + x²) transversal. Antes 8,0·10⁶ transversal: un 8 % de más
+  // 1 m delante del centro de masa: m·(R² + a²/2) de rolido y, promediado sobre la cuna, m·(L²/12 + a²/4 + R²/2 + x²)
+  // transversal. Antes 8,0·10⁶ transversal: un 8 % de más. `inertia` le suma la parte que depende del puesto
+  // (m·R²·(sen² − ½), m·R²·(cos² − ½) y el producto −m·R²·sen·cos): con la cuna incompleta el tensor no es axisimétrico
   inertiaTank: [51_520 * (10.5 ** 2 + 2.57 ** 2 / 2), 51_520 * (32 ** 2 / 12 + 2.57 ** 2 / 4 + 10.5 ** 2 / 2 + 1), 51_520 * (32 ** 2 / 12 + 2.57 ** 2 / 4 + 10.5 ** 2 / 2 + 1)],
   reactor: { maxElectric: 1_200_000, efficiency: 0.25, thrustModeElectric: 300_000, thrustThermal: 1.1e10, decayFrac: 0.002, decayTau: 300 },
   battery: { capacity: 4e9, maxRate: 600_000 },
@@ -140,7 +143,9 @@ const ALBATROS: ShipSpec = {
   warp: true,
   warpVolume: 12,
   // 46 t (no 40): con el anillo de pliegue en la masa seca, 40 t dejaban 15,2 km/s; así vuelve a ≈ 16,8
-  dropTank: { slots: 12, lh2: 46_000, dry: 5_520 },
+  // puesto p de la cuna → rayo TANK_ORDER[p] (render/albatros.ts: [0, 6, 3, 9, 1, 7, 4, 10, 2, 8, 5, 11]), a 15° + 30°·k:
+  // los pares 2j y 2j+1 quedan opuestos
+  dropTank: { slots: 12, lh2: 46_000, dry: 5_520, arm: 10.5, angles: [0, 6, 3, 9, 1, 7, 4, 10, 2, 8, 5, 11].map(k => (15 + 30 * k) * Math.PI / 180) },
   crew: 4,
   reserveFrac: 0.04,
   /** Potencia eléctrica del reactor al arrancar (fracción de la máxima): los criorrefrigeradores piden 175 kW. */

@@ -118,6 +118,23 @@ canvas.map { width: 100%; background: #04070b; border: 1px solid var(--line); bo
 #intro .keys:hover { max-height: 420px; padding-bottom: 12px; background: rgba(4,8,13,.94); }
 #intro .keys b { color: #e6eef7; font-weight: 600; }
 #intro .note { grid-area: note; margin: 18px 0 0; max-width: 900px; color: #5f7590; font: 11px/1.5 var(--hud); letter-spacing: .02em; }
+/* escena de fondo de la pantalla de título: la vista se recorta a la estación tras el parabrisas (sin el tablero ni
+   los parantes de la cabina), con desenfoque de foco suave, gradación fría y un paneo lento de cámara. Sólo CSS sobre
+   el lienzo 3D mientras la presentación está a la vista: al tomar el mando, el lienzo vuelve a su estado normal. */
+body:has(#intro:not([style*="none"])) #gl {
+  transform-origin: 50% 30%; animation: introPan 48s ease-in-out infinite alternate;
+  filter: blur(.6px) saturate(1.12) contrast(1.14) brightness(.92) hue-rotate(-4deg); }
+@keyframes introPan {
+  0% { transform: scale(1.82) translate(1.6%, .4%) rotate(-.6deg); }
+  100% { transform: scale(1.95) translate(-1.8%, -.6%) rotate(.5deg); } }
+/* halo frío sobre la estación (dispersión de los proyectores) y un leve velo azul abajo, por encima de la escena */
+#intro .card::before { content: ''; position: fixed; inset: 0; pointer-events: none; z-index: -1;
+  background:
+    radial-gradient(ellipse 22% 26% at 60% 42%, rgba(120,190,255,.08), transparent 70%),
+    linear-gradient(180deg, transparent 70%, rgba(40,70,100,.08)); mix-blend-mode: screen;
+  animation: introFlare 9s ease-in-out infinite alternate; }
+@keyframes introFlare { 0% { opacity: .65; } 100% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { body:has(#intro:not([style*="none"])) #gl, #intro .card::before { animation: none; } body:has(#intro:not([style*="none"])) #gl { transform: scale(1.85); } }
 @media (max-width: 980px), (max-height: 620px) {
   #intro .card { display: block; padding: 24px 16px; }
   #intro h1 { font-size: 30px; letter-spacing: .2em; white-space: normal; }
@@ -223,6 +240,12 @@ canvas.map { width: 100%; background: #04070b; border: 1px solid var(--line); bo
 .logl { padding: 1px 0; border-bottom: 1px dotted #1d1a12; }
 .note.off { color: #6b5d40; text-align: center; margin-top: 40%; }
 #consoles { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+/* consola abierta: la cabina detrás queda fuera de foco y en penumbra (profundidad de campo de la vista de cerca),
+   así el panel se lee como el objeto en primer plano y no como una capa plana sobre la escena */
+#consoles::before { content: ''; position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity .35s;
+  background: radial-gradient(ellipse 70% 75% at 50% 48%, rgba(10,8,4,.18), rgba(2,2,2,.55)); }
+#consoles:has(.console.focused)::before { opacity: 1; backdrop-filter: blur(2.5px) saturate(.85); }
+#consoles:has(.console.focused) .console.dim { filter: brightness(.45) saturate(.7) blur(1px); }
 #consoles .console { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 
 /* aviso contextual (G · sala de mando): rótulo de HUD; con una consola abierta se oculta para no taparla */

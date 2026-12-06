@@ -18,7 +18,7 @@ import { atmosphereOf, atmoTop, density } from '../universe/atmosphere.ts';
 import type { Atmosphere } from '../universe/atmosphere.ts';
 import { aeroRails, shipBeta, aeroSkipRa } from './aerobrake.ts';
 import type { ShipState, Controls, Actuation, InstrumentId } from '../ship/ship.ts';
-import { newShip, actuate, stepAttitude, stepSystems, shipMass, zeroControls, thrustAccelInertial, lh2Total, drawLH2, inertia, gravityGradientTorque, desatOnRails, holdOnRails, attitudeAuthority } from '../ship/ship.ts';
+import { newShip, actuate, stepAttitude, stepSystems, shipMass, zeroControls, thrustAccelInertial, lh2Total, drawLH2, inertia, inertiaMul, gravityGradientTorque, desatOnRails, holdOnRails, attitudeAuthority } from '../ship/ship.ts';
 import type { TidalSource } from '../ship/ship.ts';
 import type { WarpState, WarpPlan } from '../ship/warp.ts';
 import { newWarpState, formationBlockers, beginFormation, stepFormation, resolveExit, transitLoads, tensionReading, transitProgress, holdPower } from '../ship/warp.ts';
@@ -69,6 +69,8 @@ export interface SimSettings { assisted: boolean; aiWarpConfirm?: boolean; aiUnd
 
 /** Captura: nariz a menos de esto del plano del puerto (contacto de los anillos, guiado por los pétalos). */
 export const DOCK_CONTACT = 0.4;
+/** Giro sin asistente de actitud a partir del cual el salto de tiempo se niega (rad/s, 0,5 °/s). */
+export const SKIP_TUMBLE = 0.5 * DEG;
 /** Segundos de retracción del anillo de captura hasta el acople rígido. */
 const DOCK_RETRACT = 6;
 
@@ -453,10 +455,11 @@ export class Simulation {
     if (this.flags.crashed) return 'la nave se estrelló';
     if (this.pilot.throttle > 0 || len(this.pilot.trans) > 0.01 || len(this.pilot.rot) > 0.01) return 'estás pilotando a mano';
     if (this.ap.trans !== 'off') return 'el asistente está maniobrando con el RCS';
-    // al final de los rieles keplerianos del salto el giro se reinicia (el de la actitud que pide el asistente, o nada):
-    // sin asistente, la nave que gira perdería su momento angular sin que nada lo quite (≈ 0,006 °/s es una vuelta cada
-    // 17 h); con asistente, éste tiene que haber convergido (al final, attitudeUnsettled)
-    if (!s.docked && this.ap.point === 'off' && len(s.w) > 1e-4) return 'la nave gira sin asistente de actitud (activá mantener o anular rotación)';
+    // sin asistente, el giro libre se integra sobre los rieles del salto (spinOnRails), pero un tumbo de más de 0,5 °/s
+    // (7 veces el movimiento medio de la órbita más baja) pediría subpasos de segundos durante meses: que lo frene antes.
+    // Con asistente, éste tiene que haber convergido (al final, attitudeUnsettled): sobre rieles la actitud pedida se
+    // sostiene sin integrarla
+    if (!s.docked && this.ap.point === 'off' && len(s.w) > SKIP_TUMBLE) return 'la nave tumba sin asistente de actitud a más de 0,5 °/s (activá anular rotación)';
     if (this.ap.burn?.active && this.ap.burn.tStart < tEnd + 600) return 'hay un encendido programado antes';
     if (this.dockCapture) return 'el acople todavía no terminó';
     if (s.tankRelease) return 'se están soltando tanques vacíos';
@@ -568,7 +571,12 @@ export class Simulation {
         const fin = cut ?? hist[hist.length - 1];
         tR = fin.t;
         const dtR = tR - this.t;
-        s.r = fin.r; s.v = fin.v; s.w = v3();
+        // sin asistente, el giro libre sigue sobre los rieles, con el gradiente gravitatorio (antes se borraba: ω = 0 y la
+        // actitud del final de la muestra quedaba congelada el resto del tramo)
+        const free = this.ap.point === 'off';
+        if (free) this.spinOnRails(sys, ref.id, mu, hist, tR);
+        s.r = fin.r; s.v = fin.v;
+        if (!free) s.w = v3();
         this.kb.ship.err = add(this.kb.ship.err, scale(this.kb.ship.errV, dtR));
         this.kb.ship.sigR += this.kb.ship.sigV * dtR;
         this.t = tR;
@@ -601,6 +609,45 @@ export class Simulation {
     return true;
   }
 
+  /**
+   * Giro libre durante el tramo del salto de tiempo que va sobre rieles (nave sin asistente de actitud): la misma
+   * partición de Lie–Poisson de 4.º orden que a gran aceleración temporal, con el gradiente gravitatorio de los cuerpos
+   * cercanos sobre la trayectoria del tramo. Entre dos muestras del control de esferas (`hist`), la posición respecto del
+   * cuerpo de referencia sale de la cónica desde la muestra anterior (exacta sobre los rieles keplerianos; en el crucero
+   * o el aerofrenado, una aproximación de horas que sólo usa el torque), y la de los demás cuerpos se interpola entre
+   * las dos muestras. Pasos de T/40 de la órbita y subpasos según la escala de la rotación o la libración (≈ 170 s en
+   * órbita baja con la nave casi quieta), con un piso que acota el costo a 5·10⁴ subpasos por tramo (≈ 0,2 s). Las
+   * ruedas quedan como estaban: sin asistente no absorben nada, y su desaturación de la muestra ya se extrapoló.
+   * Antes ω se ponía en cero y la actitud quedaba fija ≈ 30 días por tramo (y un umbral de 10⁻⁴ rad/s en el marco
+   * inercial impedía el salto a una nave estabilizada por gradiente en órbita baja, que gira con n ≈ 1,1·10⁻³ rad/s).
+   * Ahora sólo se niega un tumbo de más de SKIP_TUMBLE (skipBlocker).
+   */
+  private spinOnRails(sys: StarSystem, refId: string, mu: number, hist: { t: number; r: Vec3; v: Vec3 }[], tEnd: number) {
+    const s = this.ship, act: Actuation = { forceBody: v3(), torqueRcs: v3(), torqueWheel: v3(), mdotMain: 0, mdotRcs: 0, thrustMain: 0 };
+    const hsMin = Math.max(0.05, (tEnd - hist[0].t) / 5e4);
+    for (let k = 1; k < hist.length && hist[k - 1].t < tEnd - 1e-6; k++) {
+      const ta = hist[k - 1].t, tb = Math.min(hist[k].t, tEnd), span = tb - ta;
+      if (!(span > 0)) continue;
+      const ga = sys.gravBodies(ta), sa = sys.stateOf(refId, ta);
+      const rel = { r: sub(hist[k - 1].r, sa.r), v: sub(hist[k - 1].v, sa.v) };
+      const pa = ga.map(b => sub(b.p, sa.r));
+      const gb = sys.gravBodies(tb), sb = sys.stateOf(refId, tb), pb = gb.map(b => sub(b.p, sb.r));
+      // los cuerpos que pesan en el gradiente al principio del intervalo (el mismo criterio que tidalSources)
+      const kk = ga.map((b, i) => b.mu / len(sub(rel.r, pa[i])) ** 3), m = Math.max(...kk);
+      const use = ga.map((_, i) => i).filter(i => kk[i] >= 1e-3 * m);
+      const T = orbitSummary(rel, mu).T, H = Number.isFinite(T) && T > 0 ? Math.min(span, T / 40) : span;
+      const pos = (tau: number) => propagate(rel, mu, tau).r;
+      const body = (i: number, f: number) => add(pa[i], scale(sub(pb[i], pa[i]), f));
+      let r0 = rel.r;
+      for (let t = ta; t < tb - 1e-6;) {
+        const h = Math.min(H, tb - t), r1 = pos(t + h - ta), f0 = (t - ta) / span, f1 = (t + h - ta) / span;
+        const tidal: TidalSource[] = use.map(i => ({ mu: ga[i].mu, r0: sub(r0, body(i, f0)), r1: sub(r1, body(i, f1)) }));
+        stepAttitude(s, act, h, { tidal, free: true, hsMax: h, hsMin });
+        r0 = r1; t += h;
+      }
+    }
+  }
+
   setWarp(idx: number) {
     const mx = this.maxWarpIdx();
     this.warpIdx = Math.max(0, Math.min(idx, mx));
@@ -614,6 +661,9 @@ export class Simulation {
   private lastWarpLimit = '';
   /** Sobre rieles, la actitud ya no se pudo sostener (para avisarlo una vez). */
   private railsLost = false;
+  /** Pasos de DOPRI5 aceptados en su mínimo fuera de la tolerancia (propagateShipArc), y el último aviso. */
+  arcForced = 0;
+  private lastArcWarn = -Infinity;
 
   advance(realDt: number) {
     realDt = Math.min(realDt, 0.1);
@@ -712,6 +762,11 @@ export class Simulation {
       const arc = (ref: string, r: Vec3, v: Vec3, ta: number, tb: number, d: typeof dg) => {
         const o = propagateShipArc(sys, ref, r, v, ta, tb, { aT: thrust ? aT : undefined, drag: d, hInit: this.dopriH });
         if (!thrust) this.dopriH = o.h;
+        if (o.forced) {
+          // pasos que DOPRI5 aceptó en su mínimo (1 ms) fuera de la tolerancia: se cuentan y se avisa (una vez por hora)
+          this.arcForced += o.forced;
+          if (this.t - this.lastArcWarn > HOUR) { this.lastArcWarn = this.t; this.say('aviso', `Integrador de la trayectoria: ${o.forced} paso(s) en el mínimo de 1 ms fuera de la tolerancia (paso rasante o singular); la posición puede tener un error mayor que el nominal.`); }
+        }
         return o;
       };
       let out = arc(refId, s.r, s.v, t0, t0 + h, dg);
@@ -750,7 +805,7 @@ export class Simulation {
           stepAttitude(s, { ...act, torqueRcs: v3(), torqueWheel: v3() }, h, { tidal, free: true });
         } else {
           const I = inertia(s);
-          let L = qRotate(s.q, add(v3(I.x * s.w.x, I.y * s.w.y, I.z * s.w.z), s.hw));
+          let L = qRotate(s.q, add(inertiaMul(I, s.w), s.hw));
           // gradiente gravitatorio del paso (inercial), trapecio entre la actitud de partida y la del final, cada una con
           // su posición: en una actitud LVLH de equilibrio, nulo en los dos extremos
           if (tidal) {

@@ -768,15 +768,15 @@ export function coilPBR() {
   return { map: tex(cc.c), normal: tex(normalCanvas(hgt, W, H, 0.9), 1, 1, false), orm: tex(oc.c, 1, 1, false) };
 }
 
-/** Destello de luz de navegación: núcleo, halo y cuatro rayos finos de difracción (como en una foto real). */
+/** Destello de luz de navegación: un punto duro que satura (la lente de la luz, de ≈ 3 px a la distancia típica), un
+ *  resplandor corto de dispersión en la óptica y una corona ancha muy tenue. Sin rayos de difracción: con las cuatro
+ *  puntas se leía como un sprite de estrella genérico pegado encima de la nave. */
 export function navFlareTexture() {
   const S = 256, c0 = S / 2, { c, x } = canvas(S, S), img = x.createImageData(S, S);
   for (let y = 0; y < S; y++) for (let xx = 0; xx < S; xx++) {
     const dx = (xx - c0) / c0, dy = (y - c0) / c0, rr = Math.hypot(dx, dy);
-    // núcleo de ≈ 4 px a la distancia típica (satura y el posproceso lo hace florecer), halo ancho y rayos finos
-    const core = Math.exp(-rr * rr / 0.009), halo = Math.exp(-rr * rr / 0.06) * 0.5 + Math.exp(-rr / 0.3) * 0.16;
-    const spike = (Math.exp(-Math.abs(dy) / 0.008) * Math.exp(-Math.abs(dx) / 0.4) + Math.exp(-Math.abs(dx) / 0.008) * Math.exp(-Math.abs(dy) / 0.4)) * 0.4;
-    const a = Math.min(1, (core + halo + spike) * Math.max(0, 1 - rr));
+    const core = Math.exp(-rr * rr / 0.0035), glow = Math.exp(-rr * rr / 0.03) * 0.32, corona = Math.exp(-rr / 0.22) * 0.07;
+    const a = Math.min(1, (core + glow + corona) * Math.max(0, 1 - rr * rr));
     const i = (y * S + xx) * 4; img.data[i] = img.data[i + 1] = img.data[i + 2] = 255; img.data[i + 3] = a * 255;
   }
   x.putImageData(img, 0, 0);
@@ -891,6 +891,83 @@ export function radiatorOSRPBR() {
 }
 
 /**
+ * Cara activa de los radiadores de la Golondrina, como los de la ISS: chapa de aluminio con pintura blanca de alta
+ * emisividad (tipo Z-93, mate y apenas cálida), con los tubos de fluido en relieve a lo largo de la envergadura
+ * (≈ 14 cm entre tubos, la cresta un poco más satinada y gris: la pintura es más fina ahí), cuatro bahías separadas
+ * por las costillas con su fleje remachado, una banda de refuerzo en los bordes, grapas de los tubos, parches de
+ * reparación de otro blanco, picaduras de micrometeoritos, amarilleo por UV a lo largo del centro y una mancha parda de
+ * contaminación del RCS junto al borde de fuga (u bajo). BoxGeometry: u a lo largo de la cuerda (2,8 m), v de la
+ * envergadura (9,8 m). Colores en lineal.
+ */
+export function radiatorFaceG() {
+  const W = 512, H = 2048, r = rng(5311);
+  const hgt = new Float32Array(W * H), col = new Float32Array(W * H * 3), ro = new Float32Array(W * H), me = new Float32Array(W * H);
+  const nA = periodicNoise(5317, 16), nB = periodicNoise(5323, 64);
+  const NT = 20, pitch = W / NT, EDGE = 14, bays = [0, H / 4, H / 2, (3 * H) / 4, H];
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = y * W + x, u = x / W, v = y / H;
+    const big = fbm(nA, u * 4, v * 16, 3), fine = nB(u * 64, v * 256);
+    // tubo: semicilindro bajo la pintura, con la línea de unión (filete de adhesivo) algo hundida a cada lado
+    const ph = ((x + pitch / 2) % pitch) / pitch - 0.5, tw = 0.17;
+    const tube = Math.abs(ph) < tw ? Math.sqrt(1 - (ph / tw) * (ph / tw)) : 0;
+    const bond = Math.abs(Math.abs(ph) - tw) < 0.035 ? 1 : 0;
+    let h = tube * 2.2 - bond * 0.5 + (fine - 0.5) * 0.25;
+    // blanco Z-93: albedo lineal ≈ 0,7, tono algo cálido; manchas grandes de uso y amarilleo por UV hacia el centro
+    const yel = 0.07 * Math.sin(Math.PI * v) * (0.6 + 0.8 * big);
+    let k = 0.6 - 0.07 * (big - 0.5) - 0.04 * tube + 0.03 * fine - 0.08 * bond;
+    let cR = k, cG = k * (1 - yel * 0.35), cB = k * (1 - yel * 1.3);
+    let rough = 0.44 + 0.14 * (big - 0.5) - 0.2 * tube, metal = 0;   // satinada: el sol rasante corre por las crestas de los tubos
+    // bandas de refuerzo en los bordes de la chapa (cuerda y envergadura): metal anodizado gris, con remaches
+    const dE = Math.min(x, W - 1 - x);
+    if (dE < EDGE) { const e = dE < 2 ? 0.45 : 1; cR = cG = cB = 0.34 * e; cB *= 1.04; rough = 0.42; metal = 0.85; h = dE < 2 ? -1 : 1.2;
+      if ((y % 22) > 8 && (y % 22) < 13 && dE > 5 && dE < 10) { h = 2.2; cR = cG = cB = 0.55; rough = 0.3; } }
+    // costillas entre bahías: fleje con dos filas de remaches
+    for (const by of bays) { const d = Math.abs(y - by); if (d < 9 && dE >= EDGE) { cR = cG = cB = 0.5; rough = 0.5; metal = 0.6; h = d < 1.5 ? -1 : 1.4; if (d > 4 && d < 7 && (x % 18) < 4) { h = 2.4; cR = cG = cB = 0.68; } } }
+    // contaminación del RCS: parda, densa en el borde de fuga y desvaneciéndose hacia la cuerda (sólo en la pintura)
+    if (metal === 0) { const st = Math.exp(-u / 0.12) * (0.25 + 0.5 * big); cR *= 1 - st * 0.35; cG *= 1 - st * 0.45; cB *= 1 - st * 0.62; rough += st * 0.1; }
+    hgt[i] = h; col[i * 3] = cR; col[i * 3 + 1] = cG; col[i * 3 + 2] = cB; ro[i] = rough; me[i] = metal;
+  }
+  // grapas sobre los tubos (abrazaderas de aluminio, escalonadas)
+  for (let s = 0; s < NT; s++) for (let y = 60 + (s % 2) * 60; y < H - 20; y += 120) {
+    const cx = s * pitch;
+    if (cx < EDGE + 6 || cx > W - EDGE - 6) continue;
+    for (let yy = y; yy < y + 7; yy++) for (let x = Math.floor(cx - 6); x <= cx + 6; x++) { const i = yy * W + x; hgt[i] += 1.1; col[i * 3] = col[i * 3 + 1] = col[i * 3 + 2] = 0.5; ro[i] = 0.35; me[i] = 0.8; }
+  }
+  // parches de reparación: otro blanco (más frío y liso), con su borde de cinta
+  for (let k = 0; k < 7; k++) {
+    const w = 30 + r() * 60, hh = 40 + r() * 120, x0 = EDGE + 6 + r() * (W - 2 * EDGE - 12 - w), y0 = r() * (H - hh);
+    for (let y = Math.floor(y0); y < y0 + hh; y++) for (let x = Math.floor(x0); x < x0 + w; x++) {
+      const i = y * W + x, d = Math.min(x - x0, x0 + w - x, y - y0, y0 + hh - y);
+      if (d < 2) { hgt[i] += 0.6; col[i * 3] *= 0.86; col[i * 3 + 1] *= 0.86; col[i * 3 + 2] *= 0.86; }
+      else { col[i * 3] = 0.76; col[i * 3 + 1] = 0.77; col[i * 3 + 2] = 0.79; ro[i] = 0.5; }
+    }
+  }
+  // picaduras de micrometeoritos (cráter oscuro con el aluminio a la vista y labio claro)
+  for (let k = 0; k < 260; k++) {
+    const px = r() * W, py = r() * H, pr = 0.8 + r() * r() * 2.6;
+    for (let y = Math.floor(py - pr * 2); y <= py + pr * 2; y++) for (let x = Math.floor(px - pr * 2); x <= px + pr * 2; x++) {
+      if (y < 0 || y >= H) continue; const q = Math.hypot(x - px, y - py) / pr, i = y * W + ((x + W) % W);
+      if (q < 1) { hgt[i] -= 0.8; col[i * 3] = 0.3; col[i * 3 + 1] = 0.3; col[i * 3 + 2] = 0.31; me[i] = 0.7; ro[i] = 0.35; }
+      else if (q < 2) hgt[i] += 0.25 * (2 - q);
+    }
+  }
+  const cc = canvas(W, H), ci = cc.x.createImageData(W, H), oc = canvas(W, H), oi = oc.x.createImageData(W, H);
+  for (let i = 0; i < W * H; i++) {
+    ci.data[i * 4] = toSRGB(col[i * 3]); ci.data[i * 4 + 1] = toSRGB(col[i * 3 + 1]); ci.data[i * 4 + 2] = toSRGB(col[i * 3 + 2]); ci.data[i * 4 + 3] = 255;
+    oi.data[i * 4] = 255; oi.data[i * 4 + 1] = Math.max(0, Math.min(1, ro[i])) * 255; oi.data[i * 4 + 2] = me[i] * 255; oi.data[i * 4 + 3] = 255;
+  }
+  cc.x.putImageData(ci, 0, 0); oc.x.putImageData(oi, 0, 0);
+  // rótulos de servicio entre tubos (girados a lo largo de la envergadura) y número de panel
+  cc.x.save(); cc.x.font = '700 12px "Segoe UI", Arial'; cc.x.fillStyle = 'rgba(46,52,64,0.85)';
+  for (const [yy, t] of [[70, 'RAD · NO PISAR'], [H / 2 + 60, 'ATCS-2 · NH₃ · 26 bar'], [H - 260, 'RAD · NO PISAR']] as [number, string][]) {
+    cc.x.save(); cc.x.translate(W / 2 - pitch / 2 + 3, yy); cc.x.rotate(Math.PI / 2); cc.x.fillText(t, 0, 0); cc.x.restore();
+  }
+  cc.x.fillStyle = 'rgba(150,30,22,0.8)'; cc.x.fillRect(EDGE + 4, H / 2 - 18, 6, 36);
+  cc.x.restore();
+  return { map: tex(cc.c), normal: tex(normalCanvas(hgt, W, H, 1.3), 1, 1, false), orm: tex(oc.c, 1, 1, false) };
+}
+
+/**
  * Tela beta del módulo habitable (fibra de vidrio con teflón, blanca mate): trama fina de sarga, acolchado en rombos
  * cosido (pespunte, apenas hundido: de lejos casi no se ve, de cerca da escala), lotes de tela de tono algo distinto,
  * amarilleo leve y manchas de manipulación. Mapa de color, normales y rugosidad.
@@ -929,11 +1006,15 @@ export function betaClothG() {
  *  y la pared se enfría hacia el labio (blanco amarillento → naranja → rojo opaco); por fuera brilla sólo la
  *  extensión enfriada por radiación, desde la junta, y se apaga hacia la salida. Canal rojo = temperatura relativa. */
 export function nozzleHeatProfileG(inner: boolean) {
-  const W = 256, H = 256, JOINT = 0.55, r = rng(inner ? 177 : 178), { c, x } = canvas(W, H), img = x.createImageData(W, H);
+  const W = 512, H = 256, JOINT = 0.55, r = rng(inner ? 177 : 178), { c, x } = canvas(W, H), img = x.createImageData(W, H);
   const streak = Array.from({ length: 96 }, () => (r() - 0.5) * 0.07);
+  const TUBES = 128;   // pared de tubos de refrigeración regenerativa (por dentro): cada tubo, una costilla más fría
   for (let y = 0; y < H; y++) for (let xx = 0; xx < W; xx++) {
     const v = y / H, s = streak[Math.floor(xx / W * 96)];
-    let T = inner ? 0.3 + 0.72 * Math.exp(-v / 0.3) : (v < JOINT ? 0.3 * (1 - 0.3 * v / JOINT) : 0.74 * Math.exp(-(v - JOINT) / 0.45) + 0.05);
+    // por dentro: la garganta casi blanca y un descenso rápido hacia el labio (rojo opaco): con el perfil anterior la
+    // boca se leía como un disco emisivo parejo
+    let T = inner ? 0.24 + 0.82 * Math.exp(-v / 0.2) : (v < JOINT ? 0.3 * (1 - 0.3 * v / JOINT) : 0.74 * Math.exp(-(v - JOINT) / 0.45) + 0.05);
+    if (inner && v < JOINT) { const ph = (xx / W) * TUBES % 1; T *= 0.86 + 0.14 * Math.pow(Math.sin(ph * Math.PI), 0.6); }
     T = Math.max(0, Math.min(1, T + s * (0.5 + v)));
     const i = (y * W + xx) * 4; img.data[i] = img.data[i + 1] = img.data[i + 2] = T * 255; img.data[i + 3] = 255;
   }
@@ -946,37 +1027,117 @@ export function nozzleHeatProfileG(inner: boolean) {
  * las estrellas y la Vía Láctea, y algo de rebote), un contraluz de Fresnel muy débil que recorta la silueta contra el
  * negro y, si macro > 0, variación de tono y rugosidad a gran escala en espacio del objeto (rompe la repetición de las
  * teselas). Los uniforms se comparten: la nave los ajusta en cada cuadro.
+ *
+ * Además reparte el relleno de la escena: la luz «de cielo» (ambiente y hemisféricas con suelo, el relleno genérico)
+ * se escala por `sky` (en el vacío el lado en sombra tiene que quedar hondo: con todo el relleno el casco se lavaba en
+ * gris), y la luz devuelta por el planeta (la hemisférica sin suelo, con el color del planeta) por `planet`: así la
+ * sombra no es gris neutro sino teñida por lo que hay alrededor (azul bajo la Tierra, ocre junto a una luna).
+ *
+ * weather > 0 (pintura y tela del casco): desgaste a escala de metro en espacio del objeto: regueros de mugre hacia
+ * popa y el hollín pardo de los propulsores de control alrededor de cada cuádruple (manchas en cruz siguiendo las
+ * cuatro toberas tangenciales), con la pintura algo más áspera donde se manchó.
  */
-export interface ShipLookU { fill: { value: THREE.Color }; rim: { value: THREE.Color } }
-export function shipLookUniforms(): ShipLookU { return { fill: { value: new THREE.Color(0, 0, 0) }, rim: { value: new THREE.Color(0, 0, 0) } }; }
-export function shipLook(mat: THREE.MeshStandardMaterial, U: ShipLookU, macro = 0, macroFreq = 0.35) {
+export interface ShipLookU {
+  fill: { value: THREE.Color }; rim: { value: THREE.Color }; sky: { value: number }; planet: { value: number };
+  /** cuádruples del RCS sobre el casco: posición (w = intensidad), normal y eje tangente (marco de la nave) */
+  sootP: { value: THREE.Vector4[] }; sootN: { value: THREE.Vector3[] }; sootA: { value: THREE.Vector3[] };
+}
+export const SOOT_N = 8;
+export function shipLookUniforms(): ShipLookU {
+  return {
+    fill: { value: new THREE.Color(0, 0, 0) }, rim: { value: new THREE.Color(0, 0, 0) }, sky: { value: 1 }, planet: { value: 1 },
+    sootP: { value: Array.from({ length: SOOT_N }, () => new THREE.Vector4(0, 0, 1e4, 0)) },
+    sootN: { value: Array.from({ length: SOOT_N }, () => new THREE.Vector3(0, 0, 1)) },
+    sootA: { value: Array.from({ length: SOOT_N }, () => new THREE.Vector3(1, 0, 0)) },
+  };
+}
+export function shipLook(mat: THREE.MeshStandardMaterial, U: ShipLookU, macro = 0, macroFreq = 0.35, weather = 0, heat = 0, ao = false) {
   const prev = mat.onBeforeCompile;
+  const needPos = macro > 0 || weather > 0 || heat > 0 || ao;
   mat.onBeforeCompile = (sh, rr) => {
     prev?.call(mat, sh, rr);
-    sh.uniforms.uShipFill = U.fill; sh.uniforms.uShipRim = U.rim;
-    if (macro > 0) sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vLookPos;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvLookPos = transformed;');
-    const noise = macro > 0 ? `varying vec3 vLookPos;
+    sh.uniforms.uShipFill = U.fill; sh.uniforms.uShipRim = U.rim; sh.uniforms.uShipSky = U.sky; sh.uniforms.uShipPlanet = U.planet;
+    if (weather > 0) { sh.uniforms.uSootP = U.sootP; sh.uniforms.uSootN = U.sootN; sh.uniforms.uSootA = U.sootA; }
+    if (needPos) sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vLookPos;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvLookPos = transformed;');
+    const noise = needPos ? `varying vec3 vLookPos;
 float lkH(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
 float lkN(vec3 x) { vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
   return mix(mix(mix(lkH(i), lkH(i + vec3(1, 0, 0)), f.x), mix(lkH(i + vec3(0, 1, 0)), lkH(i + vec3(1, 1, 0)), f.x), f.y),
              mix(mix(lkH(i + vec3(0, 0, 1)), lkH(i + vec3(1, 0, 1)), f.x), mix(lkH(i + vec3(0, 1, 1)), lkH(i + vec3(1, 1, 1)), f.x), f.y), f.z); }` : '';
+    const soot = weather > 0 ? `uniform vec4 uSootP[${SOOT_N}]; uniform vec3 uSootN[${SOOT_N}]; uniform vec3 uSootA[${SOOT_N}];` : '';
     const vary = macro > 0 ? `float lkM = lkN(vLookPos * ${macroFreq.toFixed(3)}) * 0.65 + lkN(vLookPos * ${(macroFreq * 2.9).toFixed(3)}) * 0.35;
 roughnessFactor = clamp(roughnessFactor * (1.0 + (lkM - 0.5) * ${(1.4 * macro).toFixed(3)}), 0.04, 1.0);
 diffuseColor.rgb *= 1.0 + (lkM - 0.5) * ${(0.35 * macro).toFixed(3)};` : '';
+    const wear = weather > 0 ? `{
+  vec3 wp = vLookPos;
+  // regueros hacia popa: ruido estirado a lo largo del eje (las gotas de desgasificación y el polvo corren con el flujo
+  // del RCS y del acople), más densos en la mitad de abajo
+  float st = lkN(vec3(wp.x * 0.32, wp.y * 4.5, wp.z * 4.5)) * lkN(vec3(wp.x * 0.8 + 7.0, wp.y * 11.0, wp.z * 11.0));
+  float grime = smoothstep(0.1, 0.42, st) * (0.55 + 0.45 * smoothstep(1.0, -1.5, wp.z));
+  // hollín de los propulsores: cruz de manchas a lo largo de las toberas tangenciales, con borde deshilachado
+  float sootK = 0.0;
+  for (int i = 0; i < ${SOOT_N}; i++) {
+    vec3 d = wp - uSootP[i].xyz; float h = dot(d, uSootN[i]); vec3 t = d - h * uSootN[i]; float r = length(t);
+    vec3 tn = t / max(r, 1e-4), b = cross(uSootN[i], uSootA[i]);
+    float lobe = pow(max(abs(dot(tn, uSootA[i])), abs(dot(tn, b))), 10.0);
+    float fray = 0.6 + 0.8 * lkN(wp * 9.0 + float(i) * 3.1);
+    sootK += uSootP[i].w * exp(-r / (0.35 + 0.55 * lobe)) * (0.3 + 0.7 * lobe) * smoothstep(0.2, 0.3, r) * step(-0.8, h) * fray;
+  }
+  sootK = clamp(sootK, 0.0, 0.85);
+  float w = grime * ${(0.38 * weather).toFixed(3)};
+  diffuseColor.rgb *= (1.0 - w * vec3(0.9, 1.0, 1.15)) * (1.0 - sootK * vec3(0.62, 0.7, 0.8));
+  roughnessFactor = clamp(roughnessFactor + sootK * 0.25 + w * 0.3, 0.04, 1.0);
+}` : '';
+    // revenido del calor alrededor del reactor y la tobera (marco de la nave: garganta en x ≈ −15,25): el metal pasó
+    // por cientos de encendidos y queda pajizo-bronce cerca, azul violáceo un poco más lejos, con hollín del contraflujo
+    const heatK = heat > 0 ? `{
+  float dN = length(vLookPos - vec3(-15.2, 0.0, 0.0));
+  float ht = exp(-max(0.0, dN - 0.9) / 1.4) * ${heat.toFixed(3)} * (0.75 + 0.5 * lkN(vLookPos * 2.3));
+  vec3 temper = mix(vec3(0.6, 0.52, 1.0), vec3(1.1, 0.83, 0.5), smoothstep(0.35, 0.85, ht));
+  diffuseColor.rgb *= mix(vec3(1.0), temper, clamp(ht * 1.3, 0.0, 0.8)) * (1.0 - 0.35 * smoothstep(0.65, 1.1, ht));
+  roughnessFactor = clamp(roughnessFactor + ht * 0.18, 0.04, 1.0);
+}` : '';
+    // AO de contacto (anillos a lo largo del eje): juntas entre módulos, flejes del tanque, unión tanque-cono y domo
+    const aoK = ao ? `{
+  const vec4 AOR[11] = vec4[11](vec4(4.6, 0.0, 0.22, 0.45), vec4(9.0, 0.0, 0.2, 0.4), vec4(11.9, 0.0, 0.2, 0.4), vec4(3.0, 0.0, 0.3, 0.5),
+    vec4(-6.0, 0.0, 0.11, 0.42), vec4(-3.2, 0.0, 0.11, 0.42), vec4(-0.4, 0.0, 0.11, 0.42), vec4(2.0, 0.0, 0.11, 0.42), vec4(3.6, 0.0, 0.5, 0.25),
+    vec4(-9.4, 0.0, 0.35, 0.45), vec4(2.6, 0.0, 0.18, 0.3));
+  float ao = 1.0;
+  for (int i = 0; i < 11; i++) { float d = (vLookPos.x - AOR[i].x) / AOR[i].z; ao *= 1.0 - AOR[i].w * exp(-d * d); }
+  reflectedLight.indirectDiffuse *= ao; reflectedLight.indirectSpecular *= ao;
+  reflectedLight.directDiffuse *= mix(1.0, ao, 0.55); reflectedLight.directSpecular *= mix(1.0, ao, 0.4);
+}` : '';
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
-uniform vec3 uShipFill; uniform vec3 uShipRim;
-${noise}`)
+uniform vec3 uShipFill; uniform vec3 uShipRim; uniform float uShipSky; uniform float uShipPlanet;
+${noise}
+${soot}`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-${vary}`)
+${vary}
+${wear}
+${heatK}`)
+      .replace('#include <lights_fragment_begin>', `#include <lights_fragment_begin>
+#if defined( RE_IndirectDiffuse )
+{
+  vec3 lkSky = getAmbientLightIrradiance( ambientLightColor );
+  #if ( NUM_HEMI_LIGHTS > 0 )
+  for ( int i = 0; i < NUM_HEMI_LIGHTS; i ++ ) {
+    vec3 hi = getHemisphereLightIrradiance( hemisphereLights[ i ], geometryNormal );
+    if ( dot( hemisphereLights[ i ].groundColor, vec3( 1.0 ) ) > 1e-5 ) lkSky += hi; else irradiance += hi * ( uShipPlanet - 1.0 );
+  }
+  #endif
+  irradiance -= lkSky * ( 1.0 - uShipSky );
+}
+#endif`)
       .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
 {
   float lkV = saturate(dot(normal, normalize(vViewPosition)));
   reflectedLight.indirectDiffuse += material.diffuseContribution * uShipFill;
   reflectedLight.indirectSpecular += uShipRim * pow(1.0 - lkV, 4.0) * (material.specularColorBlended * 0.7 + material.diffuseContribution * 0.3);
-}`);
+}
+${aoK}`);
   };
   const pk = mat.customProgramCacheKey.bind(mat);
-  mat.customProgramCacheKey = () => pk() + '|look' + macro + '|' + macroFreq;
+  mat.customProgramCacheKey = () => pk() + '|look3' + macro + '|' + macroFreq + '|' + weather + '|' + heat + (ao ? '|ao' : '');
   mat.needsUpdate = true;
 }

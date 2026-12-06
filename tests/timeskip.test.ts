@@ -88,9 +88,12 @@ test('El salto se niega con motivo (trayectoria abierta, encendido antes) y avis
   sim.ap.burn = { active: true, dvRemaining: { x: 1, y: 0, z: 0 }, tStart: sim.t + 5 * DAY, label: 'prueba' };
   assert.match(sim.skipBlocker(sim.t + 30 * DAY) ?? '', /encendido/);
   sim.ap.burn = null;
-  // sin asistente de actitud y girando: el salto (que sostiene la actitud sobre rieles) le borraría el momento angular
-  sim.ap.point = 'off'; sim.ship.w = v3(0, 0, 0.01);
-  assert.match(sim.skipBlocker(sim.t + 30 * DAY) ?? '', /gira sin asistente/);
+  // sin asistente de actitud, el giro libre se integra en el salto (stationframe.test.ts); sólo un tumbo de más de
+  // 0,5 °/s lo impide, por costo
+  sim.ap.point = 'off'; sim.ship.w = v3(0, 0, 0.002);
+  assert.equal(sim.skipBlocker(sim.t + 30 * DAY), null);
+  sim.ship.w = v3(0, 0, 0.01);
+  assert.match(sim.skipBlocker(sim.t + 30 * DAY) ?? '', /tumba sin asistente/);
   // con asistente pero todavía girando, tampoco: antes el salto congelaba la actitud y borraba el giro gratis; ahora el
   // asistente tiene que frenarlo (con las ruedas y el RCS, pagando la hidracina) antes de ir sobre rieles
   sim.ap.point = 'hold'; sim.ap.holdQ = null;

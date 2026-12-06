@@ -18,7 +18,8 @@ export const PERF = {
    */
   viewportScale: true,
   /**
-   * Posproceso (effects.ts → PostFX): resplandor sobre la luz de escena estimada (inversa de la curva fílmica), destello
+   * Posproceso (effects.ts → PostFX): resplandor sobre la luz de escena estimada (inversa de la curva fílmica, con la
+   * dispersión del objetivo sin umbral en la cola ancha, que conserva la energía), destello
    * del sol (y su velo cuando queda apenas fuera de cuadro), pie de la curva, gradación, viñeteo, tramado, FXAA sin MSAA
    * y enfoque adaptativo con resolución reducida.
    * Una copia del lienzo y unas pasadas a media resolución o menos; con la resolución dinámica también hace el estirado.

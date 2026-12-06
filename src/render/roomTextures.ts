@@ -165,7 +165,7 @@ export class Painter {
   /** Las cuatro texturas (relieve → normales con la intensidad dada). */
   textures(normalK = 2.2, repeat = false): { map: THREE.Texture; normalMap: THREE.Texture; roughnessMap: THREE.Texture; emissiveMap: THREE.Texture } {
     const mk = (c: HTMLCanvasElement, srgb: boolean) => {
-      const t = new THREE.CanvasTexture(c); t.anisotropy = 8; if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+      const t = new THREE.CanvasTexture(c); t.anisotropy = 16; if (srgb) t.colorSpace = THREE.SRGBColorSpace;
       if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping;
       return t;
     };

@@ -19,9 +19,9 @@ export const COCKPIT_LAYER = 1;
 const NIGHT_RED = new THREE.Color(0xff3020), FLOOD_DAY = new THREE.Color(0xdfe7f2), DOME_DAY = new THREE.Color(0xd8e4ff), PANEL_DAY = new THREE.Color(0xffd7b0);
 const ENV_NIGHT = new THREE.Color(1, 0.32, 0.26), ENV_DAY = new THREE.Color(1, 1, 1), MAP_DAY = new THREE.Color(0xffe2c4);
 /** Escalas de las luces interiores: pantallas (por unidad de luminancia media del contenido), parabrisas (por unidad de radiancia del cuerpo que lo llena) y luz de lectura del techo. */
-const MFD_K = 1.6, WIN_K = 2.1, MAP_K = 1.3;
+const MFD_K = 2.4, WIN_K = 2.1, MAP_K = 2.0;
 /** Brillo del derrame de luz de cada pantalla sobre su marco y la consola. */
-const SPILL_K = 0.55;
+const SPILL_K = 0.8;
 /** Marco de la nave (x proa, y babor, z arriba) → marco del mapa de entorno (Y arriba, Z estribor). */
 const ENV_BASIS = new THREE.Matrix4().set(1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1);
 import { CabinDust } from './glass.ts';
@@ -390,7 +390,7 @@ export class Cockpit {
       fx.domeMat.emissiveIntensity = Math.min(1.2, k * 1.5); fx.domeMat.emissive.lerp(this.night ? NIGHT_RED : DOME_DAY, Math.min(1, dt * 4));
       fx.floorGlow.opacity = powered ? (this.night ? 0.6 : 0.35) : 0.75; }   // fotoluminiscentes: se notan más a oscuras
     // luz de tablero (proyector cálido sobre la fascia y las pantallas): sigue al brillo elegido; de noche, roja y tenue
-    L.panel.intensity += ((powered ? (this.night ? 0.08 : 0.34) * (0.55 + 0.45 * this.screenBright) : 0) - L.panel.intensity) * Math.min(1, dt * 3);
+    L.panel.intensity += ((powered ? (this.night ? 0.08 : 0.45) * (0.55 + 0.45 * this.screenBright) : 0) - L.panel.intensity) * Math.min(1, dt * 3);
     L.panel.color.lerp(this.night ? NIGHT_RED : PANEL_DAY, Math.min(1, dt * 4));
     L.panel.visible = L.panel.intensity > 0.003;
     // entorno reflejado por los metales: gira con la nave; su brillo sigue a la luz de la cabina y al sol que entra
@@ -517,9 +517,13 @@ export class Cockpit {
     const lumFactor = Math.min(3, Math.max(0.15, ((sys.star.lum ?? 3.8e26) / (4 * Math.PI * dStar * dStar)) / 400));
     let best = 0;
     for (const b of sys.order) {
-      if (b.kind === 'star' || b.kind === 'station' || b.kind === 'probe') continue;
-      const p = sys.posOf(b.id, t), rel = sub(p, s.r), d = len(rel);
-      if (d <= b.radius) continue;
+      if (b.kind === 'star' || b.kind === 'probe') continue;
+      const p = sys.posOf(b.id, t), rel = sub(p, s.r);
+      let d = len(rel);
+      // una estación cercana (acoplado o en la aproximación) llena el parabrisas de aluminio al sol: también ilumina
+      // la cabina. Desde el puerto el centro queda a menos de un radio: se toma el disco que se ve desde el borde
+      if (b.kind === 'station') { if (d > 3000 || d < 1) continue; d = Math.max(d, b.radius * 1.15); }
+      else if (d <= b.radius) continue;
       const toB = { x: rel.x / d, y: rel.y / d, z: rel.z / d }, sb = sub(starPos, p), ls = len(sb);
       const phase = Math.max(0, (1 - (toB.x * sb.x + toB.y * sb.y + toB.z * sb.z) / ls) / 2);
       const k = (b.surface.albedo ?? 0.3) * (b.radius / d) ** 2 * phase;
@@ -527,12 +531,13 @@ export class Cockpit {
       best = k;
       wb.dir.set(toB.x, toB.y, toB.z);
       wb.ang = Math.asin(Math.min(1, b.radius / d));
-      const c = shineColor(b), L = (b.surface.albedo ?? 0.3) * phase * (1.2 + lumFactor) * Math.min(1, sim.illumination + 0.02) * 0.9;
+      const c = b.kind === 'station' ? [0.88, 0.9, 0.94] : shineColor(b), L = (b.surface.albedo ?? 0.3) * phase * (1.2 + lumFactor) * Math.min(1, sim.illumination + 0.02) * 0.9;
       // la paleta del suelo no es el color con que el disco ilumina: con aire y océanos manda el azul de Rayleigh y el blanco
       // de las nubes (la Tierra vista de lejos es azul blanquecina, no beige); sin ella, el suelo se ve algo desaturado
       const grey = 0.3 * c[0] + 0.55 * c[1] + 0.15 * c[2];
       const atm = atmosphereOf(b);
-      if (atm && atm.h0 > 0 && (b.id === 'sol-d' || b.surface.composition.some(c => c.includes('H₂O')))) wb.col.setRGB(0.72, 0.84, 1).lerp(this.tmpC.setRGB(c[0], c[1], c[2]), 0.35);
+      if (b.kind === 'station') wb.col.setRGB(0.88, 0.9, 0.94);   // aluminio y paneles blancos al sol
+      else if (atm && atm.h0 > 0 && (b.id === 'sol-d' || b.surface.composition.some(c => c.includes('H₂O')))) wb.col.setRGB(0.72, 0.84, 1).lerp(this.tmpC.setRGB(c[0], c[1], c[2]), 0.35);
       else wb.col.setRGB(c[0], c[1], c[2]).lerp(this.tmpC.setRGB(grey, grey, grey), 0.3);
       wb.col.multiplyScalar(L);
     }

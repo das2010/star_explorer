@@ -34,6 +34,8 @@ import type { StationModel } from './station.ts';
 import { stationOps, thrustLevel } from '../sim/stationOps.ts';
 import type { ShipExterior } from './exterior.ts';
 
+/** Radio mínimo (px) con que se ve el disco de la estrella del sistema (sumado en cuadratura al real). */
+const STAR_MIN_PX = 4;
 const NEAR_LIMIT = 2e4;      // m: hasta acá, escala real
 const COMPRESS = 2e4;        // posición comprimida: r' = NEAR·(1 + ln(r/NEAR))
 
@@ -81,7 +83,9 @@ export class CockpitScene {
   private interiorAmbient = new THREE.HemisphereLight(0x26303f, 0x26303f, 0.09);
   private interiorTone = new THREE.Color(0x26303f);
   /** Intensidad del relleno exterior (skyFill). */
-  skyFillK = 0.9;
+  skyFillK = 0.4;
+  /** Relleno parejo en la vista externa (adentro sigue el de la cabina). */
+  ambientExt = 0.05;
   /** Relleno exterior (capa 0): luz difusa del cielo, la Vía Láctea y la dispersión del propio casco, orientada con el
    *  sol. El lado en sombra no queda en negro plano sino en un azul profundo con volumen (más claro hacia el limbo
    *  iluminado), como en las fotos de la EEI con la Tierra fuera de cuadro. Sólo naves y estaciones vistas desde afuera. */
@@ -91,7 +95,7 @@ export class CockpitScene {
    *  bordes del lado en sombra, como el «kicker» de la fotografía de producto. */
   private rimLight = new THREE.DirectionalLight(0x9db8ff, 0);
   /** Intensidad del contraluz exterior. */
-  rimK = 0.75;
+  rimK = 1.15;
   /** Luz devuelta por el planeta o la luna más brillante del cielo (capa 0: naves y estaciones). No direccional sino
    *  hemisférica: de cerca un planeta llena medio cielo, así que no sólo lo que lo mira de frente recibe su luz, también
    *  los costados (a medias) y nada lo que mira al lado opuesto. Con el color de su superficie al sol (la Tierra tiñe de
@@ -430,7 +434,9 @@ export class CockpitScene {
       const t = this.tier;
       // enfoque adaptativo sólo cuando se dibuja con menos resolución que la pantalla (Media 80 %, Baja 60 %)
       // oclusión ambiental: Baja sin ella; Media 8 muestras, Alta 12, Ultra 16 (a media resolución)
-      this.post.quality = { bloomLevels: [4, 5, 6, 7][t], glare: o.glow, glareFine: t >= 2, fxaa: !this.msaa, sharpen: THREE.MathUtils.clamp((1 - o.renderScale) * 1.4, 0, 0.55), aoSamples: [0, 8, 12, 16][t], ca: t >= 2 };
+      // (sin los rayos finos de la corona ciliar en el destello del sol: al ampliar eran un abanico de líneas de un píxel,
+      // una trama poco fotográfica; quedan las 6 puntas de difracción y el resplandor suave de StarCorona)
+      this.post.quality = { bloomLevels: [4, 5, 6, 7][t], glare: o.glow, glareFine: false, fxaa: !this.msaa, aaSteps: [5, 8, 10, 10][t], sharpen: THREE.MathUtils.clamp((1 - o.renderScale) * 1.4, 0, 0.55), aoSamples: [0, 8, 12, 16][t], ca: t >= 2, shafts: [0, 0, 20, 28][t] };
     }
     this.userExposure = o.exposure;
     this.glow = o.glow;
@@ -457,7 +463,8 @@ export class CockpitScene {
     this.starsSys = sid;
     if (this.stars) { this.scene.remove(this.stars); this.stars.geometry.dispose(); (this.stars.material as THREE.Material).dispose(); }
     // estrellas puntuales con su magnitud aparente desde este sistema (catálogo + campo sintético), ver sky.ts
-    this.stars = buildStarField(sim.u.catalog.stars, sim.u.sys(sid).def.galPos, this.sky, this.renderer.getPixelRatio() * this.vpScale);
+    // (en Media y Baja, la mitad de las estrellas débiles: el grano lo completa el polvo procedural del fondo)
+    this.stars = buildStarField(sim.u.catalog.stars, sim.u.sys(sid).def.galPos, this.sky, this.renderer.getPixelRatio() * this.vpScale, this.renderScale >= 0.95);
     this.scene.add(this.stars);
   }
 
@@ -646,6 +653,9 @@ export class CockpitScene {
     // relleno del cielo: el polo «cielo» apunta al sol; en eclipse queda sólo la parte fría (la del cielo)
     this.skyFill.position.set(sd.x, sd.y, sd.z);
     this.skyFill.intensity = rs ? 0 : this.skyFillK * (0.45 + 0.55 * illum);
+    // afuera, el relleno parejo casi no existe (en el vacío no hay cielo que ilumine): la luz clave es el sol, el lado en
+    // sombra lo modelan el cielo orientado, el contraluz, el planeta y los reflejos del entorno (no un gris uniforme)
+    this.ambient.intensity = ext && !rs ? this.ambientExt : 0.18;
     if (illum < 0.02) this.cockpit.sunDirLocal = null;
     this.sunWorld = illum < 0.02 ? null : new THREE.Vector3(sd.x, sd.y, sd.z);
     this.sunLight.color.setRGB(...blackbodyRGB(sys.star.teff ?? 5000));
@@ -676,11 +686,17 @@ export class CockpitScene {
       o.position.copy(this.toScene(rel));
       const k = this.sizeScale(d);
       if (b.kind === 'station' || b.kind === 'probe') o.scale.setScalar(Math.max(1, k));
-      else o.scale.setScalar(Math.max(b.radius * k, (d * k) * 0.0015 / pxPerRad * 2));
+      else if (b.kind === 'star') {
+        // la estrella del sistema: disco resuelto con un radio mínimo visible (≈ 4 px, sumado en cuadratura al real): a
+        // 1 UA el disco de 3 px desaparecía bajo el resplandor y se leía como una mancha; así se ve como disco, con su
+        // limbo y la corona alrededor (de cerca el tamaño es el real)
+        const rPx = Math.max(1e-6, b.radius / d * pxPerRad);
+        o.scale.setScalar(b.radius * k * Math.hypot(rPx, STAR_MIN_PX) / rPx);
+      } else o.scale.setScalar(Math.max(b.radius * k, (d * k) * 0.0015 / pxPerRad * 2));
       const pv = this.planetVis.get(b.id);
       if (pv) this.bigBodyPx = Math.max(this.bigBodyPx, angPx);
       // subdivisión de la esfera según su tamaño en pantalla (al menos el tamaño mínimo con que se dibuja)
-      pv?.setLod(Math.max(3, angPx), pxPerRad * b.radius / Math.max(1, d - b.radius)); this.starVis.get(b.id)?.setLod(Math.max(3, angPx));
+      pv?.setLod(Math.max(3, angPx), pxPerRad * b.radius / Math.max(1, d - b.radius)); this.starVis.get(b.id)?.setLod(Math.max(3, Math.hypot(angPx, 2 * STAR_MIN_PX)));
       if (pv && b.parent) {
         // orientación: polo (+Y) perpendicular al plano orbital, meridiano 0 (+X) hacia el padre en los acoplados por
         // marea; los que rotan giran con su período (las bandas de los gaseosos se ven pasar)
@@ -783,11 +799,11 @@ export class CockpitScene {
     const tone = this.interiorTone;
     tone.lerp(this.cockpit.night ? AMB_NIGHT : AMB_DAY, Math.min(1, dtReal * 4));
     if (this.bounceK > 0.01) tone.lerp(this.tmpBounce.copy(this.sunLight.color).multiplyScalar(0.55).lerp(AMB_DAY, 0.35), this.bounceK * 0.7);
-    // de arriba ~1,35× el tono, de abajo ~0,5× (en promedio, lo mismo que el relleno parejo de antes); la luz rebotada del
+    // de arriba ~1,5× el tono, de abajo ~0,4× (luz con dirección: los planos de arriba claros, los de abajo hundidos); la luz rebotada del
     // sol que entra por el parabrisas llega sobre todo de abajo y adelante (el tablero iluminado): achica la diferencia
     const ia = this.interiorAmbient;
-    ia.color.copy(tone).multiplyScalar(1.35 - 0.2 * this.bounceK);
-    ia.groundColor.copy(tone).multiplyScalar(0.5 + 0.3 * this.bounceK);
+    ia.color.copy(tone).multiplyScalar(1.5 - 0.3 * this.bounceK);
+    ia.groundColor.copy(tone).multiplyScalar(0.4 + 0.4 * this.bounceK);
     const upW = this.tmpSun.set(0, 0, 1).applyQuaternion(rig.quaternion);
     ia.position.copy(upW);
     // (de día algo más: con la oclusión ambiental el relleno ya no es plano, los rincones y marcos se hunden solos)
@@ -894,7 +910,10 @@ export class CockpitScene {
     // con el disco grande en pantalla (muy cerca de la estrella) la exposición es para el disco: el destello del
     // posproceso (que cubre el disco entero) se apaga y se ven el oscurecimiento del limbo, la red de supergranulación,
     // las manchas y la corona con sus serpentinas (si no, un círculo blanco); el destello propio de la corona sigue
-    const resolved = 1 - THREE.MathUtils.smoothstep(ps.disc, 0.022, 0.045);
+    // (y ya con el disco apenas resuelto, de 2–5 px de radio, el núcleo del destello baja a poco más de la mitad: el disco con
+    // su limbo y la corona propia de StarCorona se ven en lugar de una mancha blanca; quedan las puntas, más tenues)
+    const rPx = ps.disc * (this.renderer.domElement.height || 800);
+    const resolved = (1 - THREE.MathUtils.smoothstep(ps.disc, 0.022, 0.045)) * (1 - 0.45 * THREE.MathUtils.smoothstep(rPx, 1.8, 4.5));
     ps.k = THREE.MathUtils.clamp(0.6 + 0.22 * lf, 0.12, 1.25) * Math.min(1, illum) * fade * resolved;
     ps.x = p.x * 0.5 + 0.5; ps.y = p.y * 0.5 + 0.5;
     // el ojo y la cámara ven el sol casi blanco: el color de cuerpo negro, a medias
@@ -1066,11 +1085,32 @@ export class CockpitScene {
       this.sky.color.multiplyScalar(c);
       if (this.stars) (this.stars.material as THREE.ShaderMaterial).uniforms.uBright.value *= c;
     }
+    // exposición para el sujeto: con la nave o la estación al sol ocupando buena parte del cuadro, el diafragma se cierra
+    // para el casco y el fondo baja (como en cualquier foto real desde la órbita): las estrellas débiles desaparecen, las
+    // brillantes quedan, y la Vía Láctea y las nebulosas pasan a un fondo tenue que no compite con la silueta
+    {
+      const cov = this.external && m && Number.isFinite(m.logL) ? m.cov : 0;
+      const lit = Math.min(1, this.sunLight.intensity / 2.5);
+      // (ya con un sujeto chico al sol en el cuadro el diafragma está cerrado para él: el campo débil se apaga y quedan
+      // las estrellas brillantes, con más rango entre unas y otras; con el sujeto grande, el fondo baja más)
+      const want = 1 - lit * (0.24 * THREE.MathUtils.smoothstep(cov, 0.004, 0.03) + 0.3 * THREE.MathUtils.smoothstep(cov, 0.04, 0.5));
+      this.subjDim += (want - this.subjDim) * Math.min(1, dt / 0.9);
+      if (this.subjDim < 0.999) {
+        this.sky.color.multiplyScalar(this.subjDim);
+        if (this.stars) (this.stars.material as THREE.ShaderMaterial).uniforms.uBright.value *= this.subjDim * this.subjDim;
+      }
+    }
     this.renderer.toneMappingExposure = this.userExposure * (1.1 - 0.22 * Math.min(1, this.adapt)) * (this.external ? 0.95 * this.meterK : 1);
   }
   /** Fotómetro de la vista externa (ver adaptEyes): encendido, luz de escena media buscada y estado. */
   meterOn = true; meterKey = 0.2;
+  /** Intensidad de los rayos del sol en la cabina (luz de escena agregada junto al sol, ver PostFX.shaftK). */
+  shaftK = 0.35;
+  /** Dispersión del objetivo (fracción de toda la luz que va a la cola ancha del resplandor): vista externa y adentro. */
+  scatterExt = 0.042; scatterIn = 0.012;
   private meterK = 1; private meterWant = 1; private meterN = -1;
+  /** Atenuación del fondo (cielo y estrellas) por la exposición para el sujeto en la vista externa (1 = ninguna). */
+  private subjDim = 1;
 
   private finish(dtReal: number) {
     this.commitScale();
@@ -1083,6 +1123,12 @@ export class CockpitScene {
       // vista externa en Alta y Ultra: FXAA suave también sobre el MSAA (antenas, celosías y bordes de paneles más
       // finos que un píxel, donde 4 muestras no alcanzan); en la cabina no, para no ablandar el texto del HUD
       this.post.edgeAA = this.msaa && this.external && this.tier >= 2;
+      // rayos del sol a través del parabrisas: sólo adentro (cabina o sala), donde hay aire y polvo que dispersan; el
+      // parasol bajado los corta como corta el resplandor
+      this.post.shaftK = this.external ? 0 : this.shaftK * (1 - 0.85 * this.cockpit.visorSunBlock);
+      // dispersión del objetivo (cola ancha del resplandor, sin umbral): afuera, el halo tenue de un casco al sol contra
+      // el negro; adentro, apenas (las pantallas y el parabrisas no velan el tablero)
+      this.post.scatter = this.external ? this.scatterExt : this.scatterIn;
       this.post.render(this.renderer, this.vpScale, this.vw, this.vh, dtReal);
     } else if (scaled) this.upscale();
     this.gpuEnd();

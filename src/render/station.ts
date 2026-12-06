@@ -88,6 +88,10 @@ class Parts {
   private fine = new Map<THREE.Material, THREE.BufferGeometry[]>();
   /** Tono que reciben las piezas de materiales con colores por vértice (blindaje: cada módulo con su edad). */
   tint = new THREE.Color(1, 1, 1);
+  /** Rugosidad relativa (0,6…1,4) de las piezas con color por vértice: viaja en el alfa del color (vtxRough). Un lote
+   *  de chapas recién cambiado es satinado; uno de décadas de UV y oxígeno atómico, calcáreo: el brillo del sol ya no es
+   *  el mismo en cada módulo del anillo. */
+  rough = 1;
   /** Oclusión ambiental horneada (0…1) en el punto, para las piezas con color por vértice: las uniones entre módulos,
    *  el pie de los rayos y el casco bajo los cojinetes reciben menos cielo y menos luz rebotada que el resto. */
   ao: ((x: number, y: number, z: number) => number) | null = null;
@@ -96,14 +100,16 @@ class Parts {
     // todo con índices (las no indexadas, como RoundedBox, reciben uno trivial): se fusionan juntas sin triplicar vértices
     const g = indexed(geo);
     if (mat.vertexColors && !g.attributes.color) {
-      const n = g.attributes.position.count, a = new Float32Array(n * 3);
-      // desgaste a escala de metros en el color del vértice (manchas grises u ocres que no repiten la tesela)
+      const n = g.attributes.position.count, a = new Float32Array(n * 4);
+      // desgaste a escala de metros en el color del vértice (manchas grises u ocres que no repiten la tesela); en el alfa,
+      // la rugosidad: las manchas ocres (más sol) son más mates que la pintura sana
       const pa = g.attributes.position;
       for (let i = 0; i < n; i++) {
         const [k0, w] = wearAt(pa.getX(i), pa.getY(i), pa.getZ(i)), k = this.ao ? k0 * this.ao(pa.getX(i), pa.getY(i), pa.getZ(i)) : k0;
-        a[i * 3] =this.tint.r * k; a[i * 3 + 1] = this.tint.g * k * (1 - 0.025 * w); a[i * 3 + 2] = this.tint.b * k * (1 - 0.07 * w);
+        a[i * 4] = this.tint.r * k; a[i * 4 + 1] = this.tint.g * k * (1 - 0.025 * w); a[i * 4 + 2] = this.tint.b * k * (1 - 0.07 * w);
+        a[i * 4 + 3] = Math.min(1, (this.rough * (0.9 + 0.25 * w)) / ROUGH_A);
       }
-      g.setAttribute('color', new THREE.BufferAttribute(a, 3));
+      g.setAttribute('color', new THREE.BufferAttribute(a, 4));
     }
     if (!g.attributes.uv) g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
     let bucket = this.map;
@@ -137,6 +143,23 @@ class Parts {
     }
     this.fine.clear();
   }
+}
+
+/** Escala de la rugosidad guardada en el alfa del color por vértice (alfa = rugosidad relativa / ROUGH_A). */
+const ROUGH_A = 1.6;
+/** Lee la rugosidad relativa del alfa del color por vértice (ver Parts.rough). */
+function vtxRough(mat: THREE.MeshStandardMaterial) {
+  const prev = mat.onBeforeCompile;
+  mat.onBeforeCompile = (sh, r) => {
+    prev?.call(mat, sh, r);
+    sh.fragmentShader = sh.fragmentShader.replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+#ifdef USE_COLOR_ALPHA
+roughnessFactor = clamp(roughnessFactor * vColor.a * ${ROUGH_A.toFixed(2)}, 0.08, 1.0);
+#endif`);
+  };
+  const prevKey = mat.customProgramCacheKey.bind(mat);
+  mat.customProgramCacheKey = () => prevKey() + 'vrough';
+  mat.needsUpdate = true;
 }
 
 /** Ruido de valor 3D (0…1) para el desgaste por vértice. */
@@ -338,29 +361,42 @@ void main() {
  * vida a una estación en las fotos de la ISS de noche). Una luz real por foco costaría una evaluación por píxel en cada
  * material; esto es una cáscara aditiva a 1,5 cm del casco: u = 0 en el foco … 1 al final del alcance, v a lo ancho.
  */
-function poolMaterial(color: number, k: number) {
+function poolMaterial(color: number, k: number, radial = false) {
   return new THREE.ShaderMaterial({
+    defines: radial ? { RADIAL: 1 } : {},
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -3, side: THREE.DoubleSide,
-    uniforms: { uK: { value: k }, uC: { value: new THREE.Color(color) } },
+    // uSunW: dirección a la estrella en el mundo (uSunOn 0 en eclipse). Un foco de trabajo al sol no se ve (el sol es
+    // miles de veces más intenso): el charco sólo aparece del lado de sombra, como en las fotos de la ISS de noche, y no
+    // como un brillo cálido repetido en cada módulo iluminado
+    uniforms: { uK: { value: k }, uC: { value: new THREE.Color(color) }, uSunW: { value: new THREE.Vector3(1, 0, 0) }, uSunOn: { value: 0 } },
     vertexShader: `#include <common>
 #include <logdepthbuf_pars_vertex>
-attribute float aK;
-varying vec2 vUv; varying float vK;
+attribute float aK; attribute vec3 aC;
+uniform vec3 uSunW; uniform float uSunOn;
+varying vec2 vUv; varying float vK; varying vec3 vC;
 void main() {
-  vUv = uv; vK = aK;
+  vUv = uv; vC = aC;
+  float lit = uSunOn * max(dot(normalize(mat3(modelMatrix) * normal), uSunW), 0.0);
+  vK = aK * (1.0 - 0.9 * smoothstep(0.02, 0.3, lit));
   gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
   #include <logdepthbuf_vertex>
 }`,
     fragmentShader: `#include <common>
 #include <logdepthbuf_pars_fragment>
 uniform float uK; uniform vec3 uC;
-varying vec2 vUv; varying float vK;
+varying vec2 vUv; varying float vK; varying vec3 vC;
 void main() {
   // (u acotado: la interpolación puede dar 1,0000001 en el borde y pow de un negativo es NaN; un solo píxel NaN en el
   // cubo de entorno se esparce con el filtrado PMREM y deja negros todos los materiales PBR de la escena)
+#ifdef RADIAL
+  // derrame alrededor de la lámpara (calcomanía proyectada sobre el casco: uv 0…1 en su cuadro)
+  float r = length(vUv - 0.5) * 2.0;
+  float a = uK * vK * exp(-3.2 * r * r) * (1.0 - smoothstep(0.7, 1.0, r));
+#else
   float u = clamp(vUv.x, 0.0, 1.0), v = (vUv.y - 0.5) * 2.0, w = 0.22 + 0.78 * u;
   float a = uK * vK * pow(1.0 - u, 1.5) * smoothstep(0.0, 0.07, u) * exp(-2.6 * v * v / (w * w)) / (0.35 + 0.65 * w);
-  gl_FragColor = vec4(uC * a, 1.0);
+#endif
+  gl_FragColor = vec4(uC * vC * a, 1.0);
   #include <logdepthbuf_fragment>
 }`,
   });
@@ -368,21 +404,27 @@ void main() {
 
 /** Parche cilíndrico (eje por c en dn, radio r) centrado en la dirección n0, de s0 a s1 a lo largo del eje y ±halfAng
  *  alrededor; uv: u de s0 a s1, v a lo ancho. */
-function cylPatch(c: V, dn: V, n0: V, r: number, s0: number, s1: number, halfAng: number, k = 1, segA = 10, segS = 8) {
-  const t0 = dn.clone().cross(n0).normalize(), pos: number[] = [], uv: number[] = [], idx: number[] = [];
+function cylPatch(c: V, dn: V, n0: V, r: number, s0: number, s1: number, halfAng: number, k = 1, segA = 10, segS = 8, col: readonly number[] = POOL_WARM) {
+  const t0 = dn.clone().cross(n0).normalize(), pos: number[] = [], uv: number[] = [], idx: number[] = [], nor: number[] = [];
   for (let j = 0; j <= segA; j++) {
     const ph = -halfAng + (2 * halfAng * j) / segA, nn = n0.clone().multiplyScalar(Math.cos(ph)).addScaledVector(t0, Math.sin(ph));
     for (let i = 0; i <= segS; i++) {
       const s = s0 + ((s1 - s0) * i) / segS, p = c.clone().addScaledVector(dn, s).addScaledVector(nn, r);
-      pos.push(p.x, p.y, p.z); uv.push(i / segS, j / segA);
+      pos.push(p.x, p.y, p.z); uv.push(i / segS, j / segA); nor.push(nn.x, nn.y, nn.z);
     }
   }
   for (let j = 0; j < segA; j++) for (let i = 0; i < segS; i++) { const a = j * (segS + 1) + i, b = a + segS + 1; idx.push(a, b, a + 1, a + 1, b, b + 1); }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setIndex(idx);
   g.setAttribute('aK', new THREE.Float32BufferAttribute(new Float32Array(pos.length / 3).fill(k), 1));   // intensidad de este foco
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('aC', new THREE.Float32BufferAttribute(Array.from({ length: pos.length / 3 }, () => col).flat(), 3));   // color de su lámpara
   return g;
 }
+/** Colores de las lámparas de trabajo: halógena cálida (las más viejas), LED blanco frío (las de reemplazo) y alguna
+ *  de sodio, más ámbar. Mezcladas, los charcos dejan de ser el mismo abanico repetido en cada módulo. */
+const POOL_WARM = [1.0, 0.86, 0.69] as const, POOL_LED = [0.8, 0.9, 1.05] as const, POOL_AMBER = [1.05, 0.72, 0.42] as const;
+const poolColor = (u: number) => u < 0.5 ? POOL_WARM : u < 0.85 ? POOL_LED : POOL_AMBER;
 
 /**
  * Desgaste a escala de metros, calculado en el shader con la posición en el marco del objeto (sin costuras ni tesela
@@ -837,7 +879,7 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
   const beamMat = beamMaterial(0xfff1dc);
   const beamGeos: THREE.BufferGeometry[] = [];
   // charcos de luz de los focos de trabajo sobre el casco (fijos: una malla; los del anillo, otra que gira con él)
-  const poolMat = poolMaterial(0xffdcb0, 1.35), floodRnd = rng(4711);
+  const poolMat = poolMaterial(0xffffff, 1.35), floodRnd = rng(4711);
   const poolGeos: THREE.BufferGeometry[] = [], habFloods: V[] = [];
   /** Haz desde la lente en c hacia aim, de largo L y radio final rEnd. */
   const beam = (c: V, aim: V, L: number, r0: number, rEnd: number) => {
@@ -882,6 +924,7 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
   // (mismos parámetros en todos: así comparten programa de sombreado; cada variante nueva es una compilación más, y en
   // ANGLE/D3D11 eso es lo que más tarda al llegar a la estación)
   for (const m of [M.mmod, mmodLong, mmodCore, mmodRing, mmodHub, mmodNeck, M.rad, M.radDark, M.mli, M.mliGold, M.beta, M.hull]) bumpFade(m);
+  for (const m of [M.mmod, mmodLong, mmodCore, mmodRing, mmodHub, mmodNeck, labSkin, ringMli]) vtxRough(m);
   for (const m of [M.truss, M.alu, M.gold, M.black]) minPixelWidth(m);
   const contactMat = contactMaterial(), contactGeos: THREE.BufferGeometry[] = [];
   /** Sombra de contacto plana: centro c, normal n (afuera), t a lo largo; l × w metros, oscurece hasta (1 − k). */
@@ -891,6 +934,8 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 1], 2));
     g.setAttribute('aK', new THREE.Float32BufferAttribute([k, k, k, k], 1)); g.setIndex([0, 1, 2, 0, 2, 3]);
+    g.setAttribute('normal', new THREE.Float32BufferAttribute([0, 1, 2, 3].flatMap(() => [n.x, n.y, n.z]), 3));
+    g.setAttribute('aC', new THREE.Float32BufferAttribute(new Float32Array(12).fill(1), 3));
     out.push(g);
   };
   // edad de cada módulo: unos más nuevos y blancos, otros grises o amarillentos por años de UV
@@ -899,7 +944,12 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
   // paneles de reemplazo de otro proveedor y ocre de los que más sol reciben; como en las fotos de la ISS, de lejos
   // cada módulo se distingue del vecino)
   const LOTS = [[1.0, 0.99, 0.965], [0.93, 0.9, 0.83], [0.8, 0.815, 0.835], [0.9, 0.855, 0.77], [0.86, 0.87, 0.88], [0.72, 0.735, 0.755]];
-  const ageTint = () => { const l = LOTS[Math.floor(tintRnd() * LOTS.length)], b = 0.95 + tintRnd() * 0.06; return new THREE.Color(l[0] * b, l[1] * b, l[2] * b); };
+  // rugosidad de cada lote: el recién cambiado, satinado; el marfil y el ocre de décadas al sol, calcáreos; los grises de
+  // otro proveedor, intermedios (con un poco de azar por módulo)
+  const LOT_ROUGH = [0.66, 1.2, 0.92, 1.35, 0.82, 1.05];
+  const ageOn = (P: Parts) => { const li = Math.floor(tintRnd() * LOTS.length), l = LOTS[li], b = 0.95 + tintRnd() * 0.06;
+    P.tint.setRGB(l[0] * b, l[1] * b, l[2] * b); P.rough = LOT_ROUGH[li] * (0.9 + 0.2 * tintRnd()); };
+  const ageOff = (P: Parts) => { P.tint.setRGB(1, 1, 1); P.rough = 1; };
   // rótulos de la estación (números de módulo, bandera): un atlas, un material, proyectados sobre el casco
   // socios de la estación: un módulo del anillo por país
   const SOCIOS = ['AR', 'BR', 'CL', 'MX', 'UY', 'ES', 'JP', 'IN', 'CA', 'FR', 'DE', 'IT'];
@@ -1118,7 +1168,8 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
 
   // ── 2 · nodo: esfera presurizada con cúpula (+X), esclusa (−X) y dos puertos cerrados (±Y) ──
   S.ao = (x, y, z) => { const rr = Math.hypot(x, y); return 1 - 0.45 * sstep(2.3, 1.3, rr) * (z < 52.8 ? 1 : 0.7); };
-  S.add(latheZ(dense([[0, 49.2], [1.5, 49.4], [2.3, 50.0], [2.65, 51.0], [2.7, 52.8], [2.65, 54.6], [2.3, 55.5], [1.4, 56.0], [0, 56.05]], 0.35), 64), M.mmod);
+  const nodeGeo = latheZ(dense([[0, 49.2], [1.5, 49.4], [2.3, 50.0], [2.65, 51.0], [2.7, 52.8], [2.65, 54.6], [2.3, 55.5], [1.4, 56.0], [0, 56.05]], 0.35), 64);
+  S.add(nodeGeo, M.mmod);
   S.ao = null;
   for (const [ax, ay] of [[1, 0], [-1, 0], [0, 1]] as [number, number][]) {
     const dir = V3(ax, ay, 0), q = qFrom(V3(0, 1, 0), dir);
@@ -1155,7 +1206,7 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
   for (const [z0, z1, r] of modules) {
     // oclusión en los domos de los extremos: entre el módulo y el anillo de atraque del vecino casi no entra luz
     S.ao = (_x, _y, z) => 1 - 0.5 * Math.max(sstep(z0 + 2.2, z0 + 0.1, z), sstep(z1 - 2.2, z1 - 0.1, z));
-    S.tint.copy(ageTint()); S.add(latheZ(dense([[0, z0], [r * 0.6, z0 + 0.05], [r * 0.93, z0 + 0.35], [r, z0 + 0.8], [r, z1 - 0.8], [r * 0.93, z1 - 0.35], [r * 0.6, z1 - 0.05], [0, z1]], 0.5), 48), mmodCore); S.tint.setRGB(1, 1, 1);
+    ageOn(S); S.add(latheZ(dense([[0, z0], [r * 0.6, z0 + 0.05], [r * 0.93, z0 + 0.35], [r, z0 + 0.8], [r, z1 - 0.8], [r * 0.93, z1 - 0.35], [r * 0.6, z1 - 0.05], [0, z1]], 0.5), 48), mmodCore); ageOff(S);
     S.ao = null;
     for (const z of [z0 + 0.8, z1 - 0.8]) S.add(new THREE.TorusGeometry(r + 0.03, 0.06, 8, 64).translate(0, 0, z), M.alu);
     // franjas de los extremos, como en los módulos del anillo (pizarra y el filete de la función del módulo)
@@ -1242,6 +1293,57 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
   S.ao = null;
   S.add(new THREE.TorusGeometry(5.95, 0.22, 12, 96).translate(0, 0, RING_Z - 1.6), M.dark);
   S.add(new THREE.TorusGeometry(5.95, 0.22, 12, 96).translate(0, 0, RING_Z + 1.6), M.dark);
+  // estructura y equipos sobre los domos del cubo (de lejos, una esfera lisa de plástico): dieciséis cuadernas que
+  // siguen el perfil de cada domo, y entre ellas cajas de aviónica con manta, tanques de gases y bandejas de cables,
+  // distintos en cada sector; asideros alrededor del hombro de los dos domos
+  {
+    const lowP: [number, number][] = [[3.0, 8.0], [4.6, 9.2], [5.6, 10.6], [5.8, 12.0]], upP: [number, number][] = [[5.8, 18.0], [5.6, 19.4], [4.6, 20.8], [3.0, 21.6], [2.1, 22.25]];
+    const hubRnd = rng(7311);
+    for (let k = 0; k < 16; k++) {
+      const a = (k / 16) * Math.PI * 2 + Math.PI / 16, rd = V3(Math.cos(a), Math.sin(a), 0), tg = Z.clone().cross(rd);
+      const at = (r: number, z: number) => rd.clone().multiplyScalar(r).setZ(z);
+      for (const [prof, sz] of [[lowP, -1], [upP, 1]] as [[number, number][], number][]) {
+        // (el rótulo del cubo ocupa ±0,9 rad alrededor de −Y, de z 10,3 a 13,5: ahí el domo inferior queda limpio)
+        const offLabel = (ang: number) => sz > 0 || Math.abs(Math.atan2(Math.sin(ang + Math.PI / 2), Math.cos(ang + Math.PI / 2))) > 1.05;
+        for (let j = 0; j + 1 < prof.length; j++) {
+          if (j >= 1 && !offLabel(a)) continue;
+          const [r0, z0] = prof[j], [r1, z1] = prof[j + 1], len = Math.hypot(r1 - r0, z1 - z0);
+          const nr = (z1 - z0) / len, nz = -(r1 - r0) / len;   // normal hacia afuera del domo en el plano (r, z)
+          const n = rd.clone().multiplyScalar(nr).addScaledVector(Z, nz).normalize();
+          const p0 = at(r0, z0).addScaledVector(n, 0.05), p1 = at(r1, z1).addScaledVector(n, 0.05), c = p0.clone().lerp(p1, 0.5), dd = p1.clone().sub(p0).normalize();
+          const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(tg, n, dd));
+          S.add(rbox(0.16, 0.1, len + 0.08, c, q, 0.03), k % 4 === 0 ? M.dark : frameMat);   // cuaderna
+          // equipos entre esta cuaderna y la siguiente, en el tramo medio de cada domo
+          if (j === 1 && hubRnd() < 0.8 && offLabel(a + Math.PI / 16)) {
+            const a2 = a + Math.PI / 16, rd2 = V3(Math.cos(a2), Math.sin(a2), 0), tg2 = Z.clone().cross(rd2);
+            const n2 = rd2.clone().multiplyScalar(nr).addScaledVector(Z, nz).normalize(), c2 = rd2.clone().multiplyScalar((r0 + r1) / 2).setZ((z0 + z1) / 2);
+            const q2 = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(tg2, n2, tg2.clone().cross(n2)));
+            const u = hubRnd();
+            if (u < 0.45) {   // caja de aviónica con manta y su manija
+              const h = 0.35 + hubRnd() * 0.35;
+              S.add(rbox(1.3, h, 1.0 + hubRnd() * 0.5, c2.clone().addScaledVector(n2, h / 2 + 0.02), q2, 0.06), [M.mliGold, M.mli, M.beta, M.dark][Math.floor(hubRnd() * 4)]);
+              S.add(tubeGeo(c2.clone().addScaledVector(n2, h + 0.12).addScaledVector(tg2, -0.35), c2.clone().addScaledVector(n2, h + 0.12).addScaledVector(tg2, 0.35), 0.02, 6), M.gold);
+              contactFlat(contactGeos, c2, n2, tg2, 1.7, 1.6, 0.45);
+            } else if (u < 0.7) {   // tanque de gas en su cuna, a lo ancho del sector
+              const g = new THREE.CapsuleGeometry(0.32, 1.0, 6, 16); g.applyMatrix4(M4(c2.clone().addScaledVector(n2, 0.42), qFrom(V3(0, 1, 0), tg2)));
+              S.add(g, hubRnd() < 0.5 ? M.mli : M.mliGold);
+              for (const sx of [-0.45, 0.45]) S.add(rbox(0.12, 0.3, 0.6, c2.clone().addScaledVector(tg2, sx).addScaledVector(n2, 0.12), q2, 0.02), M.dark);
+              contactFlat(contactGeos, c2, n2, tg2, 1.9, 1.0, 0.4);
+            } else {          // placa de conectores con mazos de cables
+              S.add(rbox(0.9, 0.08, 0.7, c2.clone().addScaledVector(n2, 0.05), q2, 0.02), M.dark);
+              for (let w = -1; w <= 1; w++) S.add(tubeGeo(c2.clone().addScaledVector(n2, 0.12).addScaledVector(tg2, w * 0.25), c2.clone().addScaledVector(n2, 0.06).addScaledVector(tg2, w * 0.25).addScaledVector(rd2, 1.2 * sz), 0.03, 6), w ? M.black : M.alu);
+            }
+          }
+        }
+      }
+    }
+    // asideros alrededor del hombro de los dos domos (a 12 cm del casco), con patas en cada cuaderna
+    for (const [r, z] of [[5.72, 11.0], [5.72, 19.0]] as [number, number][]) {
+      const pts = Array.from({ length: 33 }, (_, k) => { const a = (k / 32) * Math.PI * 2; return V3(Math.cos(a) * (r + 0.14), Math.sin(a) * (r + 0.14), z); });
+      for (let k = 0; k < 32; k++) S.add(tubeGeo(pts[k], pts[k + 1], 0.022, 6), M.gold);
+      for (let k = 0; k < 32; k += 2) S.add(tubeGeo(pts[k], V3(pts[k].x, pts[k].y, 0).normalize().multiplyScalar(r - 0.02).setZ(z), 0.018, 6), M.gold);
+    }
+  }
   // ventanas de la sala de control del cubo: diez rectangulares de esquinas redondeadas, entre el cojinete y el domo
   for (let k = 0; k < 10; k++) {
     const a = (k / 10) * Math.PI * 2 + 0.31, nO = V3(Math.cos(a), Math.sin(a), 0);
@@ -1600,18 +1702,23 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
     // (poca metalidad: con 0,3 reflejaba el cielo y de lejos el abanico se teñía de rayas azules)
     radDbl.color.setHex(0x82827f); radDbl.metalness = 0.12; radDbl.roughness = 0.7; radDbl.bumpScale = 0.6;
     bumpFade(radDbl);
+    // caños de calor del abanico: sin el grosor mínimo de un píxel (once caños por panel forzados a una línea de píxel
+    // cada uno, vistos de canto a 150 m, se apretaban en un muaré de rayas que vibraban); de lejos se funden en la trama
+    const pipeMat = new THREE.MeshStandardMaterial({ color: 0xb4b9bf, roughness: 0.45, metalness: 0.8 });
     for (const d of [V3(1, 0, 0), V3(-1, 0, 0), V3(0, 1, 0), V3(0, -1, 0)]) {
       const zA = -45, zB = -92, wA = 10.5, wB = 3.0, r0 = 1.3;
       const P = (rr: number, z: number) => d.clone().multiplyScalar(rr).setZ(z);
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.Float32BufferAttribute([...P(r0, zA).toArray(), ...P(r0 + wA, zA).toArray(), ...P(r0 + wB, zB).toArray(), ...P(r0, zB).toArray()], 3));
-      g.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 4, 0, 4], 2));
+      // (uv proporcional al ancho: las franjas de la pintura quedan paralelas y el borde inclinado las corta; con u de 0 a 1
+      // en los dos extremos convergían hacia la punta angosta y se volvían un peine de rayas que bailaba)
+      g.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, wB / wA, 4, 0, 4], 2));
       g.setAttribute('uv1', new THREE.Float32BufferAttribute([0.5, 0, 0.5, 0, 0.5, 1, 0.5, 1], 2));
       g.setIndex([0, 1, 2, 0, 2, 3]); g.computeVertexNormals();
       S.add(g, radDbl);
       S.add(tubeGeo(P(r0, zA), P(r0, zB), 0.09, 8), M.alu);                                          // colector de entrada
       S.add(tubeGeo(P(r0 + wA, zA), P(r0 + wB, zB), 0.06, 8), M.alu);                                // borde exterior
-      for (let k = 1; k < 12; k++) { const tt = k / 12, z = zA + (zB - zA) * tt, w = wA + (wB - wA) * tt; S.add(tubeGeo(P(r0, z), P(r0 + w, z), 0.025, 4), M.alu); }   // caños de calor
+      for (let k = 1; k < 8; k++) { const tt = k / 8, z = zA + (zB - zA) * tt, w = wA + (wB - wA) * tt; S.add(tubeGeo(P(r0, z), P(r0 + w, z), 0.03, 5), pipeMat); }   // caños de calor
     }
     // conversión de potencia (dos turboalternadores Brayton) junto al escudo, del lado de la estación
     for (const sg of [1, -1]) {
@@ -1816,11 +1923,12 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
         return k;
       };
     }
-    R.tint.copy(ageTint()); R.add(mod, kind === 'lab' ? labSkin : kind === 'rad' ? ringMli : mmodRing); R.tint.setRGB(1, 1, 1); R.ao = null;
+    ageOn(R); R.add(mod, kind === 'lab' ? labSkin : kind === 'rad' ? ringMli : mmodRing); ageOff(R); R.ao = null;
     { const modMesh = new THREE.Mesh(mod), dn = d.clone().normalize(), mid = a.clone().addScaledVector(d, 0.5), nB = V3(0, 0, -1), nT = V3(0, 0, 1);
-      // número de sección grande en las dos caras (en los módulos con el rótulo UMBRAL, sólo en la de Ceniza)
-      stencilOn(R, modMesh, 'sec' + (i % 12), mid.clone().addScaledVector(nB, 3.2), nB, nB.clone().cross(dn), 1.6, secAtlas, secMat);
-      if (!CF.labels.includes(i)) stencilOn(R, modMesh, 'sec' + (i % 12), mid.clone().addScaledVector(nT, 3.2), nT, nT.clone().cross(dn), 1.6, secAtlas, secMat);
+      // número de sección grande en las dos caras (en los módulos con el rótulo UMBRAL, sólo en la de Ceniza), con la
+      // cabeza hacia afuera del anillo: se lee derecho en los módulos de arriba de una toma de frente
+      stencilOn(R, modMesh, 'sec' + (i % 12), mid.clone().addScaledVector(nB, 3.2), nB, dn.clone().cross(nB), 1.6, secAtlas, secMat);
+      if (!CF.labels.includes(i)) stencilOn(R, modMesh, 'sec' + (i % 12), mid.clone().addScaledVector(nT, 3.2), nT, dn.clone().cross(nT), 1.6, secAtlas, secMat);
       if (i % 3 === 0) stencilOn(R, modMesh, 'flag', mid.clone().addScaledVector(dn, -3.9).addScaledVector(nT, 3.2), nT, nT.clone().cross(dn), 0.55);
       // franjas de los extremos (debajo de la tira de camarotes y de los marcos de las ventanas)
       for (const sg of [-1, 1]) {
@@ -1938,9 +2046,10 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
         floodlight(R, c, aim, up, 0.8);
         R.add(tubeGeo(c.clone().addScaledVector(up, -0.14), a.clone().addScaledVector(tN, sd * 1.55).addScaledVector(up, 3.2), 0.035, 8), M.alu);   // pedestal
         const u = floodRnd();
-        if (u < 0.2) continue;
+        if (u < 0.3) continue;
         ringFloodLamps.push(c.clone().addScaledVector(aim, 0.09));
-        poolGeosR.push(cylPatch(a, dm, up, 3.22, 3.2, 9.5 + floodRnd() * 5, 0.75, 0.6 + 0.5 * floodRnd()));
+        // (alcance, apertura, intensidad y lámpara distintos: unos barren el módulo entero, otros sólo su extremo)
+        poolGeosR.push(cylPatch(a, dm, up, 3.22, 3.2, 7.5 + floodRnd() * 7, 0.5 + 0.35 * floodRnd(), 0.35 + 0.8 * floodRnd() ** 1.5, 10, 8, poolColor(floodRnd())));
       }
     }
     // equipamiento exterior del módulo del anillo
@@ -2008,6 +2117,19 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
       R.ao = (x, y) => { const rho = Math.hypot(x, y); return (1 - 0.45 * sstep(9.0, 6.0, rho)) * (1 - 0.45 * sstep(RING_R - 6.8, RING_R - 3.5, rho)); };
       R.add(g, mmodLong); R.ao = null; }
     for (let s = 0.15; s < 0.95; s += 0.14) { const p = p0.clone().lerp(p1, s); const t = new THREE.TorusGeometry(1.3, 0.06, 6, 32); t.applyMatrix4(M4(p, qFrom(Z, dir))); R.add(t, M.alu); }
+    // dos tramos de cada rayo forrados en mantas MLI acolchadas (el de cada rayo, en otro lugar) y cajas de equipos
+    // sobre los aros: el rayo deja de ser un tubo blanco liso de punta a punta
+    for (const s0 of [0.29 + 0.14 * (k % 2), 0.71 - 0.14 * (k % 3 === 2 ? 1 : 0)]) {
+      const pa = p0.clone().lerp(p1, s0 + 0.004), pb = p0.clone().lerp(p1, s0 + 0.136), g = new THREE.CylinderGeometry(1.29, 1.29, pa.distanceTo(pb), 40, 6, true);
+      g.applyMatrix4(M4(pa.clone().lerp(pb, 0.5), qFrom(V3(0, 1, 0), dir))); R.add(g, ringMli);
+    }
+    { const side0 = V3(-dir.y, dir.x, 0);
+      for (const [s0, sz] of [[0.36, 1], [0.64, -1], [0.5, 1]] as [number, number][]) {
+        const n = Z.clone().multiplyScalar(sz).multiplyScalar(Math.cos(0.75)).addScaledVector(side0, Math.sin(0.75) * (k % 2 ? 1 : -1)), c = p0.clone().lerp(p1, s0);
+        const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(dir, n, dir.clone().cross(n)));
+        R.add(rbox(1.5, 0.32, 0.7, c.clone().addScaledVector(n, 1.25 + 0.16), q, 0.05), s0 === 0.5 ? M.mliGold : M.dark);
+        R.add(rbox(1.6, 0.04, 0.8, c.clone().addScaledVector(n, 1.25), q, 0.015), M.alu);
+      } }
     const side = V3(-dir.y, dir.x, 0);
     for (const sg of [1, -1]) {
       R.add(tubeGeo(p0.clone().addScaledVector(side, sg * 1.45), p1.clone().addScaledVector(side, sg * 1.45), 0.08, 8), M.truss);
@@ -2158,22 +2280,39 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
   }
   // focos que iluminan el puerto y el blanco (luz real sobre la geometría)
   const spots: THREE.SpotLight[] = [];
+  const spillGeos: THREE.BufferGeometry[] = [], spillMat = poolMaterial(0xffffff, 1.3, true);
   let near = false, floods = true, plumeK = 0;
   for (const sgn of [1, -1]) {
     const spot = new THREE.SpotLight(0xfff0dd, 60, 40, 0.5, 0.6, 1.6); spot.visible = false; spots.push(spot);
     spot.position.set(sgn * 2.4, 2.0, 55.6); spot.target.position.set(0, 0, PORT_Z + 2); group.add(spot, spot.target);
     // foco orientado al puerto y a su blanco, en horquilla sobre un brazo hasta el casco del nodo (a ~1 m del casco
     // para iluminar el puerto en ángulo)
-    { const lamp = V3(sgn * 2.4, 2.0, 55.6), dir = V3(sgn * 2.4, 2.0, 0).normalize(), base = dir.clone().multiplyScalar(2.28).setZ(55.45);
-      const aim = V3(0, 0, PORT_Z + 2).sub(lamp).normalize(), up = lamp.clone().sub(base).normalize();
-      floodlight(S, lamp.clone().addScaledVector(up, 0.25), aim, up, 1.3, 9, 0.3);
-      S.add(tubeGeo(lamp.clone().addScaledVector(up, 0.25 - 0.27), base, 0.05, 8), M.alu);
-      S.add(cylZ(0.14, 0.14, 0, 0.05, 16).applyMatrix4(M4(base, qFrom(Z, dir.clone().setZ(0.6).normalize()))), M.dark); }
+    { const lp = V3(sgn * 2.4, 2.0, 55.6), dir = V3(sgn * 2.4, 2.0, 0).normalize(), base = dir.clone().multiplyScalar(2.28).setZ(55.45);
+      const aim = V3(0, 0, PORT_Z + 2).sub(lp).normalize(), up = lp.clone().sub(base).normalize();
+      floodlight(S, lp.clone().addScaledVector(up, 0.25), aim, up, 1.3, 9, 0.3);
+      S.add(tubeGeo(lp.clone().addScaledVector(up, 0.25 - 0.27), base, 0.05, 8), M.alu);
+      S.add(cylZ(0.14, 0.14, 0, 0.05, 16).applyMatrix4(M4(base, qFrom(Z, dir.clone().setZ(0.6).normalize()))), M.dark);
+      // brillo de la lente (alimenta el resplandor del posproceso: de frente, desde la cabina, el foco encandila) y el
+      // derrame de luz de la carcasa sobre el hombro del nodo, bajo el brazo (del lado de sombra se ve el casco iluminado)
+      lamp(lp.clone().addScaledVector(up, 0.25).addScaledVector(aim, 0.17), 0xfff2de, 'steady', 0.75);
+      const nm = new THREE.Mesh(nodeGeo), hp = base.clone().addScaledVector(dir, -0.12), hn = dir.clone().setZ(0.75).normalize();
+      const xx = Z.clone().cross(hn).normalize(), yy = hn.clone().cross(xx);
+      const g = new DecalGeometry(nm, hp, new THREE.Euler().setFromRotationMatrix(new THREE.Matrix4().makeBasis(xx, yy, hn)), V3(3.4, 3.4, 2.4));
+      const pa = g.attributes.position as THREE.BufferAttribute | undefined, na = g.attributes.normal as THREE.BufferAttribute;
+      if (pa && pa.count) {
+        for (let i = 0; i < pa.count; i++) pa.setXYZ(i, pa.getX(i) + na.getX(i) * 0.015, pa.getY(i) + na.getY(i) * 0.015, pa.getZ(i) + na.getZ(i) * 0.015);
+        g.setAttribute('aK', new THREE.Float32BufferAttribute(new Float32Array(pa.count).fill(1), 1));
+        g.setAttribute('aC', new THREE.Float32BufferAttribute(Array.from({ length: pa.count }, () => [1.0, 0.93, 0.82]).flat(), 3));
+        spillGeos.push(g);
+      }
+    }
   }
   S.build(group);
   const beamMesh = beamGeos.length ? new THREE.Mesh(mergeGeometries(beamGeos, false)!, beamMat) : null;
   if (beamMesh) { beamMesh.renderOrder = 4; group.add(beamMesh); }
   if (poolGeos.length) { const pm = new THREE.Mesh(mergeGeometries(poolGeos, false)!, poolMat); pm.renderOrder = 2; group.add(pm); }
+  const spillMesh = spillGeos.length ? new THREE.Mesh(mergeGeometries(spillGeos, false)!, spillMat) : null;
+  if (spillMesh) { spillMesh.renderOrder = 2; group.add(spillMesh); }
   if (contactGeos.length) { const cm = new THREE.Mesh(mergeGeometries(contactGeos, false)!, contactMat); cm.renderOrder = 1; group.add(cm); }
   // navegación en el anillo (gira con él) y estroboscópicas en las puntas de las alas
   // luces del anillo sobre la cara de los nodos que mira al puerto (no sobre la tapa de la escotilla de servicio), cada
@@ -2281,12 +2420,12 @@ void main() {
   let alphaA = 0, betaA = 0;
   // escotilla principal: 0 cerrada … 1 abierta (100°); abre en 6 s tras 6 s de verificación, cierra en 4 s al desacoplar
   let hatchDocked = false, hatchSince = 0, hatchK = 0, hatchLast = 0;
-  const tmp = new THREE.Vector3(), fineC = new THREE.Vector3();
+  const tmp = new THREE.Vector3(), fineC = new THREE.Vector3(), qW = new THREE.Quaternion();
   let wingBeta = 0;
   return {
     group,
     update(t: number, now: number, sun: THREE.Vector3 | null, home?: THREE.Vector3 | null, ops?: StationOpsView) {
-      if (ops && ops.floods !== floods) { floods = ops.floods; for (const s of spots) s.visible = near && floods; if (beamMesh) beamMesh.visible = floods; }
+      if (ops && ops.floods !== floods) { floods = ops.floods; for (const s of spots) s.visible = near && floods; if (beamMesh) beamMesh.visible = floods; if (spillMesh) spillMesh.visible = floods; }
       // antena de alta ganancia: azimut alrededor del mástil (X) y elevación del plato, con seguimiento suave
       if (hga && hgaDish && ops && !ops.hga) { hga.rotation.x *= 0.95; hgaDish.rotation.y += (-1.2 - hgaDish.rotation.y) * 0.05; }   // plegada
       else if (hga && hgaDish && home) {
@@ -2307,6 +2446,9 @@ void main() {
         let db = bT - betaA; db = Math.atan2(Math.sin(db), Math.cos(db)); betaA += db * 0.02;
       }
       alpha.rotation.z = alphaA;
+      // charcos de los focos: se apagan del lado iluminado por la estrella (dirección en el mundo)
+      if (sun) { group.getWorldQuaternion(qW); poolMat.uniforms.uSunW.value.copy(sun).applyQuaternion(qW).normalize(); spillMat.uniforms.uSunW.value.copy(poolMat.uniforms.uSunW.value); }
+      poolMat.uniforms.uSunOn.value = spillMat.uniforms.uSunOn.value = sun ? 1 : 0;
       { const dtR = Math.min(0.1, Math.max(0, now - hatchLast)); hatchLast = now;
         const want = hatchDocked && now - hatchSince > 6 ? 1 : 0;
         hatchK = want > hatchK ? Math.min(1, hatchK + dtR / 6) : Math.max(0, hatchK - dtR / 4);

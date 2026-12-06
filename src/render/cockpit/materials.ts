@@ -414,7 +414,7 @@ export function makeMaterials(): CockpitMaterials {
   const composite = withEnv(new THREE.MeshStandardMaterial({ map: compMap, roughness: 1, roughnessMap: fingerprints('compR', 0.78, 14), metalness: 0.08, normalMap: grainN, normalScale: new THREE.Vector2(0.55, 0.55) }), 0.8);
   // visera antirreflejo: flocado gris carbón (no negro puro: a la luz se ve la fibra)
   const flockN = normalMap(512, 512, grainHeight(13), 1.2, 6);
-  const flockMap = mottle('flock', [50, 51, 56], 7, 3); flockMap.colorSpace = THREE.SRGBColorSpace;
+  const flockMap = mottle('flock', [68, 69, 74], 9, 3); flockMap.colorSpace = THREE.SRGBColorSpace;
   const matteBlack = withEnv(new THREE.MeshStandardMaterial({ map: flockMap, roughness: 1, roughnessMap: fingerprints('mbR', 0.95, 10), metalness: 0.0, normalMap: flockN, normalScale: new THREE.Vector2(0.6, 0.6) }), 0.35);
   const aluminum = withEnv(new THREE.MeshStandardMaterial({ color: 0xb2b7bd, roughness: 0.3, roughnessMap: wearRoughness('alu', 0.38, 50), metalness: 0.95, normalMap: brushN, normalScale: new THREE.Vector2(0.25, 0.25) }), 1.3);
   const rubber = withEnv(new THREE.MeshStandardMaterial({ color: 0x1c1d20, roughness: 0.82, metalness: 0, normalMap: normalMap(256, 256, grainHeight(21, 256), 1.0, 4), normalScale: new THREE.Vector2(0.4, 0.4) }), 0.4);

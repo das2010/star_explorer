@@ -111,12 +111,49 @@ float roomOcclusion() {
   return { pars, key: `roomAO:${planes.length}:${boxes.length}:${lines.join('').length}` };
 }
 
+// ── micro-detalle procedural (en el marco de la sala, sin coordenadas de textura) ────────────────────────────
+// Todo material de la sala recibe, además de la oclusión: mugre en las juntas y rincones (donde la oclusión es alta, la
+// pintura se oscurece y se mancha), un moteado leve del color y manchas de rugosidad (huellas de dedos, lustre de las
+// manos, polvo). Los metales (userData.micro = 1) llevan además el cepillado (rayas finas en una dirección, en el color,
+// la rugosidad y el relieve) y raspones pulidos; los plásticos (2), el granulado del moldeado. El relieve se aplica
+// con las derivadas de pantalla (sin mapa de normales) y se apaga solo cuando sus rayas quedarían por debajo del píxel.
+const MICRO_GLSL = /* glsl */`
+float rmHash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+float rmNoise(vec3 x) {
+  vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(rmHash(i), rmHash(i + vec3(1.0, 0.0, 0.0)), f.x), mix(rmHash(i + vec3(0.0, 1.0, 0.0)), rmHash(i + vec3(1.0, 1.0, 0.0)), f.x), f.y),
+             mix(mix(rmHash(i + vec3(0.0, 0.0, 1.0)), rmHash(i + vec3(1.0, 0.0, 1.0)), f.x), mix(rmHash(i + vec3(0.0, 1.0, 1.0)), rmHash(i + vec3(1.0, 1.0, 1.0)), f.x), f.y), f.z);
+}
+float roomOccV; float roomGrime; float roomSmudge; float roomH; float roomMottle;
+void roomMicro(vec3 p, vec3 n, float fw) {
+  // (dos octavas de ruido para todos; el cepillado y el granulado, sólo en sus materiales: sombreadores cortos)
+  float m1 = rmNoise(p * 2.3), m2 = rmNoise(p * 7.0 + 3.7);
+  roomMottle = m1;
+  roomGrime = (1.0 - roomOccV) * (0.45 + 0.55 * m1) + 0.12 * smoothstep(0.55, 0.85, m2) * m1;
+  roomSmudge = smoothstep(0.3, 0.8, m2);
+  roomH = 0.0;
+  #if ROOM_MICRO == 1
+    // cepillado: a lo largo del eje dominante del plano tangente (rayas de ≈ 6 y 2 mm, con su atenuación por píxel)
+    vec3 an = abs(n); vec2 q = an.x > an.y && an.x > an.z ? p.yz : an.y > an.z ? p.xz : p.xy;
+    float k1 = 1.0 - smoothstep(0.25, 0.6, fw * 160.0), k2 = 1.0 - smoothstep(0.25, 0.6, fw * 520.0);
+    float br = (rmNoise(vec3(q.x * 4.0, q.y * 160.0, 0.5)) - 0.5) * k1 + 0.6 * (rmNoise(vec3(q.x * 9.0, q.y * 520.0, 4.5)) - 0.5) * k2;
+    roomH = br * 0.00006;
+    roomSmudge = clamp(roomSmudge + br * 0.8, 0.0, 1.0);
+  #elif ROOM_MICRO == 2
+    float k1 = 1.0 - smoothstep(0.25, 0.6, fw * 700.0);
+    roomH = (rmNoise(p * 700.0) - 0.5) * k1 * 0.000012;
+  #endif
+}
+`;
+
 /** Instala la oclusión en un material de la sala (uRoomInv: del mundo al marco de la sala). */
 function installAO(m: THREE.MeshStandardMaterial, ao: { pars: string; key: string }, uRoomInv: { value: THREE.Matrix4 }) {
+  const micro = (m.userData.micro as number | undefined) ?? 0;
   m.onBeforeCompile = sh => {
     sh.uniforms.uRoomInv = uRoomInv;
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nuniform mat4 uRoomInv; varying vec3 vRoomP; varying vec3 vRoomN;')
+      .replace('#include <common>', `#include <common>
+uniform mat4 uRoomInv; varying vec3 vRoomP; varying vec3 vRoomN;`)
       .replace('#include <project_vertex>', `#include <project_vertex>
   { vec4 rp = vec4(transformed, 1.0); vec3 rn = objectNormal;
     #ifdef USE_INSTANCING
@@ -124,9 +161,36 @@ function installAO(m: THREE.MeshStandardMaterial, ao: { pars: string; key: strin
     #endif
     mat4 toRoom = uRoomInv * modelMatrix; vRoomP = (toRoom * rp).xyz; vRoomN = mat3(toRoom) * rn; }`);
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', `#include <common>\n${ao.pars}`)
+      .replace('#include <common>', `#include <common>
+#define ROOM_MICRO ${micro}
+${ao.pars}
+${MICRO_GLSL}`)
+      // la oclusión se calcula una vez, antes de todo: la usan la mugre, la rugosidad y la luz
+      .replace('#include <map_fragment>', `#include <map_fragment>
+  {
+    roomOccV = roomOcclusion();
+    vec3 rN = normalize(vRoomN);
+    roomMicro(vRoomP, rN, length(fwidth(vRoomP)));
+    diffuseColor.rgb *= (1.0 - 0.42 * clamp(roomGrime, 0.0, 1.0)) * (0.95 + 0.1 * roomMottle);
+    #if ROOM_MICRO == 1
+      diffuseColor.rgb *= 0.92 + 0.16 * roomSmudge;
+    #endif
+  }`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+  roughnessFactor = clamp(roughnessFactor * (0.8 + 0.4 * roomSmudge) + 0.12 * roomGrime, 0.04, 1.0);`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+  #if ROOM_MICRO > 0
+  {
+    // relieve del micro-detalle por derivadas (como un mapa de relieve, sin textura)
+    vec3 dpx = dFdx(-vViewPosition), dpy = dFdy(-vViewPosition);
+    float hx = dFdx(roomH), hy = dFdy(roomH);
+    vec3 r1 = cross(dpy, normal), r2 = cross(normal, dpx);
+    float det = dot(dpx, r1) * faceDirection;
+    if (abs(det) > 1e-12) normal = normalize(abs(det) * normal - sign(det) * (hx * r1 + hy * r2));
+  }
+  #endif`)
       .replace('#include <aomap_fragment>', `{
-    float roomOcc = roomOcclusion();
+    float roomOcc = roomOccV;
     reflectedLight.indirectDiffuse *= roomOcc;
     reflectedLight.directDiffuse *= mix(1.0, roomOcc, 0.55);
     reflectedLight.directSpecular *= mix(1.0, roomOcc, 0.35);
@@ -137,7 +201,7 @@ function installAO(m: THREE.MeshStandardMaterial, ao: { pars: string; key: strin
   #include <aomap_fragment>`);
     (m.userData.roomPatch as ((sh: THREE.WebGLProgramParametersWithUniforms) => void) | undefined)?.(sh);
   };
-  m.customProgramCacheKey = () => ao.key + ((m.userData.roomPatchKey as string | undefined) ?? '');
+  m.customProgramCacheKey = () => ao.key + ':m' + micro + ((m.userData.roomPatchKey as string | undefined) ?? '');
 }
 
 export function buildStationRoom(id: string): StationRoom {
@@ -151,7 +215,7 @@ export function buildStationRoom(id: string): StationRoom {
   const std = (o: THREE.MeshStandardMaterialParameters) => { const m = new THREE.MeshStandardMaterial(o); allMats.push(m); return m; };
 
   // ── materiales ──
-  const atlas = rackAtlas(), paintL = paintSet('#c3c5c2', 11), paintD = paintSet('#4f565f', 12, 108), fab = fabricSet(), dk = deckSet();
+  const atlas = rackAtlas(), paintL = paintSet('#c3c5c2', 11), paintD = paintSet('#59616a', 12, 108), fab = fabricSet(), dk = deckSet();
   for (const t of [dk.map, dk.normalMap, dk.roughnessMap]) t.repeat.set(0.5, 0.5);
   const M = {
     rack: std({ ...atlas, emissive: 0xffffff, emissiveIntensity: 1.2, roughness: 1, metalness: 0.06 }),
@@ -173,6 +237,9 @@ export function buildStationRoom(id: string): StationRoom {
     pane: std({ ...paneSet(), color: 0x000000, metalness: 0, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, envMapIntensity: 1.6 }),
     deck: std({ map: dk.map, normalMap: dk.normalMap, roughnessMap: dk.roughnessMap, roughness: 1, metalness: 0.2 }),
   };
+  // micro-detalle: cepillado en los metales, granulado en los plásticos moldeados (ver MICRO_GLSL)
+  for (const m of [M.trim, M.rail, M.hatch]) m.userData.micro = 1;
+  for (const m of [M.bezel, M.back, M.seal]) m.userData.micro = 2;
   const cables = [0x1c1d20, 0x2b2f36, 0xd8d4c6, 0x3a4a66, 0x7a5a2a].map(c => std({ color: c, roughness: 0.6, metalness: 0.05 }));
   const voidMat = new THREE.MeshBasicMaterial({ color: 0x060708 });
   const tint = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.45, depthWrite: false });
@@ -433,6 +500,68 @@ export function buildStationRoom(id: string): StationRoom {
       const tp = sw(1, 0, 3, 0, 62, 0.011), tAng = 0.09;
       sticker(tp, 0.05, 0.095, tAng, tagTexture('tag', 'PELIGRO'), 0.7);
       add(new THREE.CylinderGeometry(0.0012, 0.0012, 0.05, 5).applyMatrix4(basis(rr0, Z.clone(), inw0, sw(1, 0, 3, 0, 8, 0.009))), cables[0], false);
+      // teclas basculantes de verdad sobre las pintadas: cada una volcada arriba (encendida) o abajo (apagada), con su
+      // color (blancas, alguna roja de emergencia o ámbar de calefacción) y un par sin tecla (repuesto pendiente). La
+      // luz rasante de las regletas marca la mitad levantada de cada una: el bastidor deja de leerse como un mosaico.
+      {
+        const rkm = std({ color: 0xffffff, roughness: 0.42, metalness: 0 }); rkm.userData.micro = 2;
+        const Rs = rng(9091), rk = new THREE.InstancedMesh(new RoundedBoxGeometry(0.03, 0.054, 0.012, 2, 0.003), rkm, 36);
+        const hole = new THREE.InstancedMesh(new THREE.BoxGeometry(0.036, 0.06, 0.004), M.back, 4);
+        const col = new THREE.Color(), skip = new Set(['0:1:2', '1:1:5']), empty = new Set(['0:2:5', '1:2:0']);
+        let n = 0, nh = 0;
+        for (let k = 0; k < 2; k++) for (let j = 0; j < 6; j++) for (let i = 0; i < 3; i++) {
+          const key = `${k}:${i}:${j}`; if (skip.has(key)) continue;
+          if (empty.has(key)) { hole.setMatrixAt(nh++, basis(rr0, Z.clone(), inw0, sw(k, i, j, 0, 0, 0.0015))); continue; }
+          const on = Rs() < 0.72, t = (on ? -1 : 1) * (0.12 + Rs() * 0.05);
+          const m4 = basis(rr0, Z.clone(), inw0, sw(k, i, j, 0, 0, 0.0035)).multiply(new THREE.Matrix4().makeRotationX(t));
+          const c = Rs(); rk.setColorAt(n, col.setHex(c < 0.1 ? 0xb8322a : c < 0.16 ? 0xd09a2a : 0xe4e2da)); rk.setMatrixAt(n++, m4);
+        }
+        rk.count = n; hole.count = nh;
+        for (const im of [rk, hole]) { im.castShadow = false; im.receiveShadow = true; ctlGroup.add(im); }
+      }
+      // módulo abierto en el bastidor de la derecha (justo encima del «¡PELIGRO! desconectar antes de abrir»): la tapa
+      // inferior sacada y atada con una driza (en el cubo no hay peso: flota delante, girada), el hueco oscuro con su
+      // reborde, la regleta de bornes y el mazo de cables que se sale del hueco en rulos
+      {
+        const [s0, s1, ox] = pwr[1], w = s1 - s0 - 0.012;
+        const pt = (px: number, py: number, d = 0) => at(f0, (s0 + s1) / 2 - ((px - ox) / 500 - w / 2), UZ0 + 2.05 - 0.006 - py / 500, d);
+        const oc = pt(294, 790), OW = 0.58, OH = 0.4;
+        const cav = std({ color: 0x0b0c0e, roughness: 0.95, metalness: 0.1 });
+        add(new THREE.PlaneGeometry(OW, OH).applyMatrix4(basis(rr0, Z.clone(), inw0, oc.clone().addScaledVector(inw0, 0.0008))), cav, false);
+        for (const [bw, bh, dx, dz] of [[OW + 0.024, 0.012, 0, OH / 2 + 0.006], [OW + 0.024, 0.012, 0, -OH / 2 - 0.006], [0.012, OH, OW / 2 + 0.006, 0], [0.012, OH, -OW / 2 - 0.006, 0]] as number[][])
+          add(new THREE.BoxGeometry(bw, bh, 0.01).applyMatrix4(basis(rr0, Z.clone(), inw0, oc.clone().addScaledVector(rr0, dx).addScaledVector(Z, dz).addScaledVector(inw0, 0.005))), M.trim, false);
+        // riel con la regleta de bornes (beige y gris, uno rojo) arriba del hueco, y un segundo riel con relés abajo
+        const Rb = rng(5150), beige = std({ color: 0xc9bea2, roughness: 0.6 }), grey = std({ color: 0x5b6067, roughness: 0.5 }), relay = std({ color: 0x24427a, roughness: 0.45 });
+        for (const [zz, kind] of [[0.12, 0], [-0.08, 1]] as [number, number][]) {
+          add(new THREE.BoxGeometry(OW - 0.06, 0.035, 0.008).applyMatrix4(basis(rr0, Z.clone(), inw0, oc.clone().addScaledVector(Z, zz).addScaledVector(inw0, 0.005))), M.trim, false);
+          const nb = kind ? 6 : 20;
+          for (let i = 0; i < nb; i++) {
+            const x = -OW / 2 + 0.06 + (i + 0.5) * (OW - 0.12) / nb, bw = kind ? 0.05 : 0.022, bh = kind ? 0.07 : 0.05, bd = kind ? 0.045 : 0.03;
+            const m = kind ? relay : Rb() < 0.08 ? std({ color: 0xa83228, roughness: 0.55 }) : Rb() < 0.3 ? grey : beige;
+            add(new RoundedBoxGeometry(bw * 0.92, bh, bd, 1, 0.002).applyMatrix4(basis(rr0, Z.clone(), inw0, oc.clone().addScaledVector(rr0, x).addScaledVector(Z, zz).addScaledVector(inw0, 0.009 + bd / 2))), m, false);
+          }
+        }
+        // mazo: cables que bajan de los bornes, salen del hueco en un rulo flojo y vuelven a entrar abajo
+        const wcol = [cables[0], cables[1], cables[2], cables[3], std({ color: 0xb8322a, roughness: 0.55 }), std({ color: 0xd9a21c, roughness: 0.55 }), cables[0], std({ color: 0x2f7a46, roughness: 0.55 })];
+        for (let i = 0; i < 8; i++) {
+          const x0 = -0.2 + i * 0.05 + (Rb() - 0.5) * 0.02, out = 0.04 + Rb() * 0.06, sag = -0.05 - Rb() * 0.12, x1 = x0 + (Rb() - 0.5) * 0.14;
+          const Q = (dx: number, dz: number, dd: number) => oc.clone().addScaledVector(rr0, dx).addScaledVector(Z, dz).addScaledVector(inw0, dd);
+          const curve = new THREE.CatmullRomCurve3([Q(x0, 0.1, 0.02), Q(x0 + 0.01, 0.04, 0.03 + out * 0.4), Q((x0 + x1) / 2, sag, out), Q(x1 + 0.03, -0.17, out * 0.5), Q(x1, -0.19, 0.008)]);
+          add(new THREE.TubeGeometry(curve, 30, 0.0035 + (i % 3) * 0.0012, 6), wcol[i], false);
+        }
+        // precintos negros que juntan el mazo a la salida de los bornes
+        for (const zz of [0.06, 0.03]) add(new THREE.TorusGeometry(0.03, 0.002, 4, 16).scale(7, 1, 0.6).applyMatrix4(basis(rr0, Z.clone(), inw0, oc.clone().addScaledVector(Z, zz).addScaledVector(inw0, 0.03))), cables[0], false);
+        // la tapa: flota debajo del hueco, volcada casi horizontal (no lo tapa); una driza de su esquina al bastidor
+        const tq = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(rr0, Z, inw0))
+          .multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(1.05, 0.18, 0.3)));
+        const tc = oc.clone().addScaledVector(rr0, -0.04).addScaledVector(Z, -0.3).addScaledVector(inw0, 0.2);
+        add(new RoundedBoxGeometry(OW - 0.02, OH - 0.02, 0.01, 2, 0.003).applyMatrix4(new THREE.Matrix4().compose(tc, tq, V3(1, 1, 1))), M.bulk, false);
+        const tl = std({ map: tagTexture('mask', 'NO PERDER'), roughness: 0.8, metalness: 0, alphaTest: 0.5 });
+        add(new THREE.PlaneGeometry(0.14, 0.037).applyMatrix4(new THREE.Matrix4().compose(tc.clone().add(V3(0, 0, 0.0065).applyQuaternion(tq)).add(V3(0.1, 0.12, 0).applyQuaternion(tq)), tq, V3(1, 1, 1))), tl, false);
+        const corner = tc.clone().add(V3(-(OW - 0.02) / 2 + 0.02, (OH - 0.02) / 2 - 0.02, 0).applyQuaternion(tq));
+        const anchor = oc.clone().addScaledVector(rr0, -OW / 2 - 0.02).addScaledVector(Z, OH / 2).addScaledVector(inw0, 0.004);
+        add(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([corner, corner.clone().lerp(anchor, 0.5).addScaledVector(Z, -0.06).addScaledVector(inw0, 0.04), anchor]), 20, 0.0016, 5), std({ color: 0xd06a1c, roughness: 0.7 }), false);
+      }
     }
     rack(f0, -0.95, 0.95, UZ0, UZ0 + 0.55, RACK.CLOSEOUT, 'z', 0.03);
     const wT = UWIN0.z + UWIN0.h / 2 + 0.1, wS = UWIN0.w / 2 + 0.05;
@@ -445,7 +574,7 @@ export function buildStationRoom(id: string): StationRoom {
     for (let i = 0; i < 5; i++) {
       const a = UA0 + (i / 5) * Math.PI * 2 + 0.3;
       // con luz de área sólo las dos sobre el puesto de mando (i = 0 y 4); las otras tres, emisivas
-      lumPanel(V3(Math.cos(a) * 3.1, Math.sin(a) * 3.1, UZ1 - 0.03), V3(-Math.sin(a), Math.cos(a), 0), Z.clone().negate(), 1.0, 0.3, i === 0 || i === 4, 15);
+      lumPanel(V3(Math.cos(a) * 3.1, Math.sin(a) * 3.1, UZ1 - 0.03), V3(-Math.sin(a), Math.cos(a), 0), Z.clone().negate(), 1.0, 0.3, i === 0 || i === 4, 12);
     }
     // estructura del techo: costillas radiales (entre las luminarias) y el ducto anular de ventilación con sus colgantes
     for (let k = 0; k < UN; k++) {
@@ -471,9 +600,10 @@ export function buildStationRoom(id: string): StationRoom {
     // luz fría del pozo de la ventana (la tira de LED de su techo): baña las paredes del túnel hasta el vidrio y deja un
     // filo azulado en el marco y en el puente de alarmas; separa la ventana de la isla cálida de la lámpara de trabajo
     {
+      // (al medio del pozo, no pegada al techo: a 5 cm de la chapa quemaba el techo del pozo en un rectángulo blanco)
       const depth = spec.hull - f0.R + 0.05, wl = new THREE.PointLight(0xa8c8ff, 0, 1.3, 2);
-      wl.position.copy(at(f0, 0, UWIN0.z + UWIN0.h / 2 - 0.05, -depth * 0.3)); group.add(wl);
-      points.push({ l: wl, k: 0.35, cool: true });
+      wl.position.copy(at(f0, 0, UWIN0.z + 0.08, -depth * 0.35)); group.add(wl);
+      points.push({ l: wl, k: 0.1, cool: true });
     }
   }
 
@@ -513,7 +643,16 @@ export function buildStationRoom(id: string): StationRoom {
 
   // ── consola de mando ──
   const ctls = new Map<string, Ctl>();
-  const ui = buildConsole(cons, M, add, ctlGroup, ctls, sci, std, m => { allMats.push(m); return m; });
+  const aoU = { value: new THREE.Matrix4() };
+  const ui = buildConsole(cons, M, add, ctlGroup, ctls, sci, std, m => { allMats.push(m); return m; }, aoU);
+  // lo que refleja el vidrio de las pantallas: las dos luminarias de techo más cercanas y la lámpara de trabajo
+  if (ui.glass) {
+    const U = ui.glass.uniforms;
+    (U.uUp.value as V).copy(spec.up);
+    if (sci) { (U.uL0.value as V).copy(at(faces[2], 0, SZ0 + 5.5 * SL, 0.03)); (U.uL1.value as V).copy(at(faces[2], 0, SZ0 + 3.5 * SL, 0.03)); }
+    else ([0, 4] as const).forEach((i, k) => { const a = UA0 + (i / 5) * Math.PI * 2 + 0.3; ((k ? U.uL1 : U.uL0).value as V).set(Math.cos(a) * 3.1, Math.sin(a) * 3.1, UZ1 - 0.03); });
+    (U.uLK.value as V).copy(cons.origin).addScaledVector(cons.inward, 0.085).addScaledVector(cons.u, (sci ? 1.535 : 1.6) - 0.035);
+  }
 
   // ── lámpara de trabajo bajo la ventana, luz de las pantallas y cables sueltos ──
   let bridgeDraw: ((sim: Simulation, id: string, o: StationOps) => void) | null = null;
@@ -557,6 +696,10 @@ export function buildStationRoom(id: string): StationRoom {
         const lo = new THREE.PointLight(0xa8c8ff, 0, 1.8, 2); lo.position.copy(P(0.16, 0.1, xs)); group.add(lo);
         points.push({ l: lo, k: 0.5, cool: true });
       }
+      // relleno: la luz de las luminarias del techo que quedan detrás del observador, rebotada; sin ella el frente de
+      // la consola (que mira al piloto y no recibe ninguna luz directa) era una masa negra sin forma
+      const fillL = new THREE.PointLight(0xffe2c0, 0, 5, 2); fillL.position.copy(P(2.3, 1.95, 0.25)); group.add(fillL);
+      points.push({ l: fillL, k: 2.2 });
     }
     // cables: dos de la consola al canal del piso (derecha) y uno de datos bajo el escritorio (izquierda)
     const cable = (a: V, c: V, b: V, rad: number, m: THREE.Material) => {
@@ -692,14 +835,13 @@ export function buildStationRoom(id: string): StationRoom {
     const su = u.clone().multiplyScalar(Math.cos(0.26)).addScaledVector(fw, Math.sin(0.26)), sz = rgt.clone().cross(su);
     const hinge = p2.clone().addScaledVector(u, 0.031).addScaledVector(fw, 0.12);
     add(new THREE.BoxGeometry(0.33, 0.22, 0.012).applyMatrix4(basis(rgt, su, sz, hinge.clone().addScaledVector(su, 0.11))), M.bezel, false);
-    const cv = canvas(640, 400), tex = new THREE.CanvasTexture(cv.c); tex.colorSpace = THREE.SRGBColorSpace;
+    const cv = canvas(1280, 800), tex = new THREE.CanvasTexture(cv.c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 16;
     const mat = std({ color: 0x000000, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.78, roughness: 0.2, metalness: 0 });
     add(new THREE.PlaneGeometry(0.3, 0.19).applyMatrix4(basis(rgt, su, sz, hinge.clone().addScaledVector(su, 0.11).addScaledVector(sz, 0.0065))), mat, false, ctlGroup);
     return { cv, tex };
   })();
 
   // oclusión ambiental: planos del recinto y el cuerpo de la consola (marco de la sala)
-  const aoU = { value: new THREE.Matrix4() };
   {
     const planes: AOPlane[] = faces.map(f => ({ n: f.n.clone().negate(), off: -f.R }));
     planes.push({ n: V3(0, 0, 1), off: z0 }, { n: V3(0, 0, -1), off: -z1 });
@@ -877,7 +1019,7 @@ float cwNoise(vec2 p) { vec2 i = floor(p), q = fract(p); q = q * q * (3.0 - 2.0 
       aoU.value.copy(group.matrixWorld).invert();
       if (Math.abs(prev - want) > 0.01 && Math.abs(lightK - want) <= 0.01) room.envDirty = true;
       if (now - envT > 20) room.envDirty = true;
-      ui.animate(o, now, dt, hovered);
+      ui.animate(o, now, dt, hovered); SCR_T.value = now % 1000;
       if (now - lastDraw > 0.25) { lastDraw = now; ui.draw(s, sid, o, now - reportT < 6, now < lampTest); }
       // haces de sol: dirección del sol en el marco de la sala (cada medio segundo) y el tiempo del polvo (cada cuadro)
       if (now - lastSun > 0.5) {
@@ -1009,6 +1151,8 @@ function exteriorView(f: Face, at: (f: Face, s: number, z: number, d?: number) =
 /** Centros de las tres pantallas a lo ancho del plano inclinado (m): dejan 1 cm libre a cada lado para los paneles
  *  de anunciadores e interruptores, que antes quedaban medio tapados por el marco de las pantallas de los extremos. */
 const MFD_X = [-0.46, 0, 0.46];
+/** Reloj de las pantallas (franja de refresco). */
+const SCR_T = { value: 0 };
 type Page = 'orb' | 'prop' | 'nave' | 'cien' | 'enl';
 const PAGES: Page[] = ['orb', 'prop', 'nave', 'cien', 'enl'];
 interface Act { label: string; on: (o: StationOps) => boolean; tip: TipInfo; run: (sim: Simulation, id: string, o: StationOps) => void }
@@ -1061,6 +1205,8 @@ interface ConsoleUI {
   animate(o: StationOps, now: number, dt: number, hovered: string | null): void;
   draw(sim: Simulation, id: string, o: StationOps, reported: boolean, lampTest: boolean): void;
   pageOf(ctlId: string): Page;
+  /** Vidrio de las pantallas (sus uniformes: «arriba» y las luminarias que refleja, en el marco de la sala). */
+  glass: THREE.ShaderMaterial | null;
 }
 
 function buildConsole(
@@ -1069,6 +1215,7 @@ function buildConsole(
   add: AddFn, ctlGroup: THREE.Group, ctls: Map<string, Ctl>, sci: boolean,
   std: (o: THREE.MeshStandardMaterialParameters) => THREE.MeshStandardMaterial,
   track: (m: THREE.MeshStandardMaterial) => THREE.MeshStandardMaterial,
+  aoU: { value: THREE.Matrix4 },
 ): ConsoleUI {
   const { origin, r, u, inward, width } = cons;
   /** Punto de la consola: d hacia adentro desde la pared, h sobre el piso, x a lo ancho (hacia la derecha). */
@@ -1092,7 +1239,7 @@ function buildConsole(
   const onSlope = (x: number, y: number, z: number) => P(0.0825, 1.23, x).addScaledVector(slopeY, y).addScaledVector(slopeZ, z);
   const slopeBox = (w: number, h: number, d: number, x: number, y: number, z: number, m: THREE.Material, parent?: THREE.Object3D) =>
     add(new RoundedBoxGeometry(w, h, d, 2, Math.min(0.003, d * 0.4, w * 0.2, h * 0.2)).applyMatrix4(basis(r, slopeY, slopeZ, onSlope(x, y, z))), m, false, parent);
-  const keyMat = std({ color: 0x3b3f45, roughness: 0.55, metalness: 0.2 });
+  const keyMat = std({ color: 0x3b3f45, roughness: 0.55, metalness: 0.2 }); keyMat.userData.micro = 2;
   const mkCtl = (id: string, mesh: THREE.Mesh, sound: 'key' | 'switch', tip: Ctl['tip'], press: Ctl['press'], hits: THREE.Object3D[] = [mesh], glow = true): Ctl => {
     mesh.castShadow = false; for (const h of hits) h.userData.roomCtl = id;
     let setHover = (_on: boolean) => { /* sin resaltado */ };
@@ -1104,6 +1251,7 @@ function buildConsole(
     ctls.set(id, c); return c;
   };
 
+  let glassMat: THREE.ShaderMaterial | null = null;
   // ── tres pantallas multifunción con cinco teclas a cada lado ──
   const pages: Page[] = ['orb', 'prop', 'nave'];
   const screens: { cv: ReturnType<typeof canvas>; tex: THREE.CanvasTexture }[] = [];
@@ -1117,8 +1265,28 @@ function buildConsole(
       add(new THREE.BoxGeometry(w, h, 0.006).applyMatrix4(basis(r, slopeY, slopeZ, onSlope(x + dx, dy, 0.032))), M.seal, false);
     const cv = canvas(1024, 820), tex = new THREE.CanvasTexture(cv.c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 16;
     // vidrio con tratamiento antirreflejo: refleja la sala tenue y difusa, y el sol ya no quema un manchón blanco
-    const sm = track(new THREE.MeshStandardMaterial({ color: 0x020304, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 1.5, roughness: 0.36, metalness: 0 }));
-    sm.userData.envK = 0.5;
+    const sm = track(new THREE.MeshStandardMaterial({ color: 0x020304, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 1.5, roughness: 0.5, metalness: 0 }));
+    sm.userData.envK = 0.35;
+    // fósforo: el trazo nítido más su imagen borrosa (un nivel de mip alto) que sangra alrededor de las letras y las
+    // curvas, como en un tubo de verdad; líneas de barrido que sólo aparecen de cerca (se apagan antes de hacer moiré)
+    // y una franja de refresco que baja despacio
+    sm.userData.roomPatchKey = ':crt';
+    sm.userData.roomPatch = (sh: THREE.WebGLProgramParametersWithUniforms) => {
+      sh.uniforms.uScrT = SCR_T;
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', `#include <common>
+uniform float uScrT;`)
+        .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+  {
+    vec2 su = vEmissiveMapUv;
+    vec3 bleed = texture(emissiveMap, su, 3.0).rgb * 0.5 + texture(emissiveMap, su, 5.0).rgb * 0.5;
+    totalEmissiveRadiance += emissive * bleed * 0.6;
+    float lines = su.y * 410.0, fl = fwidth(lines);
+    totalEmissiveRadiance *= 1.0 - 0.18 * (1.0 - smoothstep(0.25, 0.6, fl)) * (0.5 + 0.5 * cos(lines * 6.2832));
+    float bar = fract(su.y + uScrT * 0.09 + ${(m * 0.37).toFixed(2)});
+    totalEmissiveRadiance *= 1.0 + 0.06 * smoothstep(0.0, 0.06, bar) * (1.0 - smoothstep(0.06, 0.16, bar));
+  }`);
+    };
     const scr = add(new THREE.PlaneGeometry(0.30, 0.24).applyMatrix4(basis(r, slopeY, slopeZ, onSlope(x, 0, 0.0305))), sm, false, ctlGroup);
     mkCtl(`mfd${m}`, scr, 'key', () => ({ title: `Pantalla multifunción ${m + 1}`, body: 'Las teclas de la izquierda eligen la página; las de la derecha, las acciones que la página rotula a su lado.' }), () => { /* la pantalla en sí no se opera */ }, [scr], false);
     screens.push({ cv, tex });
@@ -1158,8 +1326,43 @@ function buildConsole(
     sl.position.copy(onSlope(0, 0, 0.041)); ctlGroup.add(sl);
     // resplandor del vidrio: halo aditivo alrededor de cada pantalla (la luz que se escapa por el borde y tiñe el marco;
     // el centro queda libre para no lavar la imagen)
-    const halo = new THREE.MeshBasicMaterial({ map: screenHaloTexture(), color: 0x5fb89a, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+    const halo = new THREE.MeshBasicMaterial({ map: screenHaloTexture(), color: 0x6cc8a8, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
     for (const x of MFD_X) add(new THREE.PlaneGeometry(0.40, 0.34).applyMatrix4(basis(r, slopeY, slopeZ, onSlope(x, 0, 0.0365))), halo, false);
+    // vidrio frontal de cada pantalla: una lámina abombada 4 mm (como la cara de un tubo) que sólo refleja. El reflejo
+    // es un entorno de la sala hecho a mano en el sombreador (techo claro con las dos luminarias del puesto, paredes en
+    // penumbra, fresnel), sin las luces puntuales ni el sol: nunca puede quemar un manchón blanco sobre la imagen.
+    // Las huellas y el polvo del vidrio (mapa de rugosidad de las ventanas) cortan el reflejo en manchas.
+    const gm = new THREE.ShaderMaterial({
+      uniforms: { uRoomInv: aoU, uSmudge: { value: paneSet().roughnessMap }, uK: { value: 1 }, uUp: { value: V3(0, 0, 1) }, uL0: { value: V3() }, uL1: { value: V3() }, uLK: { value: V3() } },
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      vertexShader: /* glsl */`uniform mat4 uRoomInv; varying vec3 vP; varying vec3 vN; varying vec3 vE; varying vec2 vUv;
+        void main() {
+          vUv = uv; mat4 toRoom = uRoomInv * modelMatrix;
+          vP = (toRoom * vec4(position, 1.0)).xyz; vN = normalize(mat3(toRoom) * normal); vE = (uRoomInv * vec4(cameraPosition, 1.0)).xyz;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }`,
+      fragmentShader: /* glsl */`uniform sampler2D uSmudge; uniform float uK; uniform vec3 uUp, uL0, uL1, uLK; varying vec3 vP; varying vec3 vN; varying vec3 vE; varying vec2 vUv;
+        float lum(vec3 p, vec3 R, vec3 L) { vec3 d = normalize(L - p); float c = dot(R, d); return smoothstep(0.985, 0.996, c) * 0.9 + smoothstep(0.9, 0.99, c) * 0.08; }
+        void main() {
+          vec3 V = normalize(vP - vE), N = normalize(vN); if (dot(N, V) > 0.0) N = -N;
+          vec3 R = reflect(V, N);
+          float up = dot(R, uUp), cosT = clamp(dot(-V, N), 0.0, 1.0), F = 0.04 + 0.96 * pow(1.0 - cosT, 5.0);
+          vec3 env = mix(vec3(0.07, 0.075, 0.08), vec3(0.46, 0.47, 0.49), smoothstep(-0.55, 0.95, up));
+          env += vec3(1.0, 0.98, 0.94) * (lum(vP, R, uL0) + lum(vP, R, uL1)) * 1.6 + vec3(1.0, 0.85, 0.65) * lum(vP, R, uLK) * 0.8;
+          float sm = texture2D(uSmudge, vUv * 1.3).r;
+          float k = (F + 0.045) * (0.7 + 1.8 * sm) * uK;
+          gl_FragColor = vec4(min(env * k, vec3(0.35)), 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }`,
+    });
+    glassMat = gm;
+    for (const x of MFD_X) {
+      const g = new THREE.PlaneGeometry(0.30, 0.24, 12, 10), p = g.attributes.position;
+      for (let i = 0; i < p.count; i++) { const gx = p.getX(i) / 0.15, gy = p.getY(i) / 0.12; p.setZ(i, 0.0042 * (1 - gx * gx * 0.85) * (1 - gy * gy * 0.85)); }
+      g.computeVertexNormals();
+      add(g.applyMatrix4(basis(r, slopeY, slopeZ, onSlope(x, 0, 0.0312))), gm, false);
+    }
   }
   // ── anunciadores (izquierda) con prueba de lámparas ──
   // (lienzos al doble de resolución: los rótulos se leen nítidos de cerca)
@@ -1297,6 +1500,7 @@ function buildConsole(
   };
   return {
     pageOf: cid => pages[+cid[3]],
+    glass: glassMat,
     animate(o, now, dt, hovered) {
       for (const [id, t0] of keyPush) { const c = ctls.get(id)!, rest = keyRest.get(id)!, k = now - t0 < 0.12 ? 1 : 0; c.mesh.position.copy(rest).addScaledVector(slopeZ, -0.004 * k); if (!k) keyPush.delete(id); }
       const tgt: Record<string, number> = { luces: [-0.8, 0, 0.8][o.lights], focos: o.floods ? 0.45 : -0.45, feedLH2: o.feedLH2 ? 0.45 : -0.45, feedN2H4: o.feedN2H4 ? 0.45 : -0.45 };
@@ -1457,6 +1661,7 @@ function drawMfd(x: CanvasRenderingContext2D, sim: Simulation, id: string, o: St
 
 /** Portátil: el cronograma de a bordo del día, con la actividad en curso resaltada. */
 function drawLaptop(x: CanvasRenderingContext2D, sim: Simulation, id: string, o: StationOps) {
+  x.setTransform(2, 0, 0, 2, 0, 0);   // lienzo de 1280 × 800: se dibuja en las coordenadas de 640 × 400
   x.fillStyle = '#e9edf1'; x.fillRect(0, 0, 640, 400);
   x.fillStyle = '#1f3b63'; x.fillRect(0, 0, 640, 40); x.fillStyle = '#fff'; x.font = '700 19px Arial'; x.fillText(`CRONOGRAMA DE A BORDO · ${STATIONS[id].short.toUpperCase()}`, 14, 27);
   const day = Math.floor(sim.t / 86400), hr = (sim.t % 86400) / 3600;
@@ -1715,7 +1920,9 @@ function legendAtlas() {
 
 /** Lista de verificación plastificada (A4): franja de color, título, pasos con casillas y alguna anotación a mano. */
 function checklistTexture(title: string, band: number): THREE.CanvasTexture {
-  const { c, x } = canvas(420, 594), R = rng(title.length * 977 + band % 1000);
+  // lienzo al triple (1260 × 1782 px para 21 × 29,7 cm): la letra chica se lee nítida a un metro y medio
+  const { c, x } = canvas(1260, 1782), R = rng(title.length * 977 + band % 1000);
+  x.setTransform(3, 0, 0, 3, 0, 0);
   x.fillStyle = '#f1eee4'; x.fillRect(0, 0, 420, 594);
   x.fillStyle = `#${band.toString(16).padStart(6, '0')}`; x.fillRect(0, 0, 420, 58);
   x.fillStyle = '#fff'; x.font = '700 22px Arial'; x.fillText(title, 16, 38);
@@ -1732,7 +1939,7 @@ function checklistTexture(title: string, band: number): THREE.CanvasTexture {
   // plastificado gastado: brillo y mugre en los bordes
   const g = x.createLinearGradient(0, 0, 420, 594); g.addColorStop(0, 'rgba(255,255,255,0.08)'); g.addColorStop(1, 'rgba(70,60,40,0.12)'); x.fillStyle = g; x.fillRect(0, 0, 420, 594);
   x.strokeStyle = 'rgba(60,50,40,0.25)'; x.lineWidth = 6; x.strokeRect(3, 3, 414, 588);
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 16;
   return t;
 }
 

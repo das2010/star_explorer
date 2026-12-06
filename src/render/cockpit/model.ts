@@ -247,10 +247,10 @@ export function buildCockpit(): CockpitModel {
     // brillo los fija la cabina con el color medio medido de la pantalla.
     if (spill) {
       const mk = (tex: THREE.Texture) => new THREE.MeshBasicMaterial({ map: tex, color: 0x000000, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
-      const mb = mk(spillTexture(wm, hm, 0.03, 0.0065, 0.5)), mc = mk(spillTexture(wm, hm, 0.07, 0.03, 0.85));
+      const mb = mk(spillTexture(wm, hm, 0.03, 0.0065, 0.5)), mc = mk(spillTexture(wm, hm, 0.1, 0.042, 0.9));
       const cb = new THREE.Mesh(new THREE.PlaneGeometry(wm + 0.06, hm + 0.06), mb);
       orient(cb, r, u, n, center.clone().addScaledVector(n, 0.01445)); cb.renderOrder = 2; cb.raycast = () => {}; g.add(cb);
-      const cc = new THREE.Mesh(new THREE.PlaneGeometry(wm + 0.14, hm + 0.14), mc);
+      const cc = new THREE.Mesh(new THREE.PlaneGeometry(wm + 0.2, hm + 0.2), mc);
       orient(cc, r, u, n, center.clone().addScaledVector(n, 0.0009)); cc.renderOrder = 2; cc.raycast = () => {}; g.add(cc);
       spills.push({ id, mats: [mb, mc] });
     }
@@ -640,39 +640,39 @@ export function buildCockpit(): CockpitModel {
     }
   }
   // Sobre la visera: proyector del visor (la simbología del parabrisas sale de algún lado), rejilla del desempañador al
-  // pie del vidrio y una tarjeta plastificada sujeta con elástico (nave usada)
+  // pie del vidrio
   {
     const Y = V3(0, 1, 0), PR = V3(0, -1, 0);
     const pc = hoodTop(0.4, 0);
-    // carcasa en cuña: tapa plana con la ventana y la cara trasera inclinada hacia el piloto (bisel en todas las aristas)
-    const prof = new THREE.Shape([new THREE.Vector2(-0.053, 0.0015), new THREE.Vector2(0.053, 0.0015), new THREE.Vector2(0.053, 0.0225), new THREE.Vector2(-0.02, 0.0225), new THREE.Vector2(-0.053, 0.011)]);
-    const pg = new THREE.ExtrudeGeometry(prof, { depth: 0.192, bevelEnabled: true, bevelThickness: 0.004, bevelSize: 0.0015, bevelSegments: 3, curveSegments: 2 });
-    pg.translate(0, 0, -0.096); pg.computeVertexNormals();
-    const proj = new THREE.Mesh(pg, M.metalDark);
-    orient(proj, hoodX, hoodN, Y.clone().negate(), pc); add(proj);
-    // ventana de salida del combinador: vidrio oscuro y brillante (refleja el entorno), con su marco
-    const win = new THREE.Mesh(new THREE.PlaneGeometry(0.07, 0.165), M.withEnv(new THREE.MeshStandardMaterial({ color: 0x06090c, roughness: 0.06, metalness: 0.6 }), 1.4));
-    orient(win, hoodX, Y, hoodN, pc.clone().addScaledVector(hoodN, 0.0246).addScaledVector(hoodX, 0.017)); add(win, false, true);
-    const winRim = new THREE.Mesh(rbox(0.08, 0.176, 0.002, 2, 0.002), M.aluminum);
-    orient(winRim, hoodX, Y, hoodN, pc.clone().addScaledVector(hoodN, 0.0232).addScaledVector(hoodX, 0.017)); add(winRim);
-    // testigo del proyector (verde azulado, tenue) y rótulo en la cara que mira al piloto
-    const ledM = new THREE.MeshBasicMaterial({ color: new THREE.Color(0x3fe0c8).multiplyScalar(0.7), toneMapped: false });
-    const led = new THREE.Mesh(new THREE.PlaneGeometry(0.0035, 0.03), ledM);
-    orient(led, hoodX, Y, hoodN, pc.clone().addScaledVector(hoodN, 0.0242).addScaledVector(hoodX, -0.0135)); g.add(led);
-    { const su = hoodX.clone().multiplyScalar(0.946).addScaledVector(hoodN, 0.324), sn = hoodN.clone().multiplyScalar(0.946).addScaledVector(hoodX, -0.324);
-      label('HUD · PROYECTOR', pc.clone().addScaledVector(hoodX, -0.037).addScaledVector(hoodN, 0.0168).addScaledVector(sn, 0.0016), PR, su, sn, 0.12, 0.011, '#9aa6b2'); }
-    for (const sy of [-1, 1]) for (const sx of [-1, 1]) bolts.push({ p: pc.clone().addScaledVector(hoodN, 0.0262).addScaledVector(Y, sy * 0.09).addScaledVector(hoodX, sx > 0 ? 0.046 : -0.012), n: hoodN.clone() });
-    ao(pc, PR, hoodX, hoodN, 0.27, 0.17, 0.75, 0.0015);
+    // abertura del proyector a ras de la visera (como el visor de los autos y de los cazas modernos): vidrio ahumado
+    // brillante en un marco anodizado biselado. A ras de la mirada refleja el parabrisas y el cielo; debajo asoman las
+    // dos ópticas con su brillo verdoso y, en el borde de proa, la ranura por la que sale la luz de la simbología
+    const ap = pc.clone().addScaledVector(hoodX, 0.02), AW = 0.095, AH = 0.25;
+    const rim = new THREE.Mesh(bevelFrame(AW, AH, 0.009, 0.0035), M.bezel);
+    orient(rim, hoodX, Y, hoodN, ap.clone().addScaledVector(hoodN, 0.0006)); add(rim, false, true);
+    const well = new THREE.Mesh(new THREE.PlaneGeometry(AW, AH), new THREE.MeshBasicMaterial({ color: 0x010203 }));
+    orient(well, hoodX, Y, hoodN, ap.clone().addScaledVector(hoodN, 0.0009)); g.add(well);
+    for (const sy of [-1, 1]) {
+      const lc = ap.clone().addScaledVector(Y, sy * 0.058).addScaledVector(hoodN, 0.0013);
+      const ring = new THREE.Mesh(new THREE.RingGeometry(0.019, 0.024, 36), M.metalDark);
+      orient(ring, hoodX, Y, hoodN, lc); g.add(ring);
+      const lens = new THREE.Mesh(new THREE.CircleGeometry(0.019, 36), haloMat(0x2fb8b0, 0.32));
+      orient(lens, hoodX, Y, hoodN, lc.clone().addScaledVector(hoodN, 0.0001)); lens.raycast = () => {}; g.add(lens);
+    }
+    const slit = new THREE.Mesh(new THREE.PlaneGeometry(0.008, AH * 0.86), haloMat(0x5ff0e0, 0.5));
+    orient(slit, hoodX, Y, hoodN, ap.clone().addScaledVector(hoodX, AW / 2 - 0.009).addScaledVector(hoodN, 0.0015)); slit.raycast = () => {}; g.add(slit);
+    const win = new THREE.Mesh(new THREE.PlaneGeometry(AW, AH), M.withEnv(new THREE.MeshPhysicalMaterial({ color: 0x06090c, roughness: 0.05, metalness: 0.25, transparent: true, opacity: 0.72, clearcoat: 1, clearcoatRoughness: 0.03, depthWrite: false }), 1.6));
+    orient(win, hoodX, Y, hoodN, ap.clone().addScaledVector(hoodN, 0.002)); win.renderOrder = 3; g.add(win);
+    label('HUD', ap.clone().addScaledVector(hoodX, -AW / 2 - 0.016).addScaledVector(hoodN, 0.0004), PR, hoodX, hoodN, 0.05, 0.012, '#8e9aa6');
+    for (const sy of [-1, 1]) for (const sx of [-1, 1]) bolts.push({ p: ap.clone().addScaledVector(Y, sy * (AH / 2 + 0.002)).addScaledVector(hoodX, sx * (AW / 2 + 0.002)).addScaledVector(hoodN, 0.001), n: hoodN.clone() });
+    ao(ap, PR, hoodX, hoodN, AH + 0.06, AW + 0.05, 0.55, 0.0003);
     // rejilla del desempañador: ranuras a lo largo del pie del parabrisas
     const vent = new THREE.Mesh(new THREE.PlaneGeometry(1.02, 0.034), M.withEnv(new THREE.MeshStandardMaterial({ map: ventTexture(), roughness: 0.7, metalness: 0.4 }), 0.6));
     orient(vent, PR, hoodX, hoodN, hoodTop(0.88, 0).addScaledVector(hoodN, 0.0012)); add(vent, false, true);
-    // tarjeta plastificada (frecuencias y códigos) sobre velcro, con un elástico que la cruza
-    const cc = hoodTop(0.3, 0.34);
-    const card = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 0.072), new THREE.MeshStandardMaterial({ map: hoodCardTexture(), roughness: 0.35, metalness: 0 }));
-    orient(card, PR, hoodX, hoodN, cc.clone().addScaledVector(hoodN, 0.0016)); card.rotateZ(0.08); add(card, false, true);
-    const band = new THREE.Mesh(rbox(0.006, 0.09, 0.002, 2, 0.0008), M.rubber);
-    orient(band, PR, hoodX, hoodN, cc.clone().addScaledVector(hoodN, 0.0028).addScaledVector(Y, -0.03)); band.rotateZ(0.08); add(band, false, true);
-    ao(cc, PR, hoodX, hoodN, 0.13, 0.09, 0.45, 0.0008);
+    // rincón entre la visera y el pie del parabrisas (la luz no entra): sombra de contacto a todo lo ancho y más
+    // honda en las esquinas, donde además llegan los parantes
+    ao(hoodTop(0.965, 0), PR, hoodX, hoodN, 1.16, 0.07, 0.7, 0.0016);
+    for (const sy of [-1, 1]) ao(hoodTop(0.9, sy * 0.53), PR, hoodX, hoodN, 0.2, 0.2, 0.6, 0.0018);
   }
   // Fascia (anunciadores + franja de propulsión), cara de pantallas y panel inferior de asistentes.
   const faces = {
@@ -811,6 +811,17 @@ export function buildCockpit(): CockpitModel {
     return { c, r, u, n: tilt };
   };
   const DL = sideDesk(1), DR = sideDesk(-1);
+  // tapas desmontables de las consolas laterales (como los rieles Dzus de los aviones): juntas hundidas entre paños,
+  // un contorno perimetral y fijaciones de cuarto de vuelta en las esquinas de cada tapa (nada de losas lisas)
+  for (const D of [DL, DR]) {
+    const cuts = [-0.5, -0.12, 0.18, 0.5], hw = 0.215;
+    for (const x of cuts.slice(1, -1)) ao(D.c.clone().addScaledVector(D.r, x), D.r, D.u, D.n, 0.012, 0.44, 0.9, 0.0008);
+    for (let i = 0; i < cuts.length - 1; i++) {
+      const a = cuts[i] + 0.022, b = cuts[i + 1] - 0.022;
+      for (const x of [a, b]) for (const y of [-hw + 0.02, hw - 0.02]) bolts.push({ p: D.c.clone().addScaledVector(D.r, x).addScaledVector(D.u, y).addScaledVector(D.n, 0.0011), n: D.n.clone() });
+    }
+    for (const y of [-hw, hw]) ao(D.c.clone().addScaledVector(D.u, y), D.r, D.u, D.n, 0.98, 0.012, 0.75, 0.0008);
+  }
   // iluminación de cabina: panel táctil en la parte delantera del escritorio izquierdo (DÍA/NOCHE y brillo de pantallas)
   {
     const n = DL.n.clone(), r = V3(1, 0, 0);
@@ -1138,8 +1149,27 @@ export function buildCockpit(): CockpitModel {
       const geo = new THREE.PlaneGeometry(sw, sh);
       const uvA = geo.attributes.uv as THREE.BufferAttribute;
       for (let i = 0; i < uvA.count; i++) uvA.setY(i, 1 - uvA.getY(i));
-      const mat = new THREE.MeshBasicMaterial({ map: scr.tex, transparent: true, opacity: 0.17, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+      const mat = new THREE.MeshBasicMaterial({ map: scr.tex, transparent: true, opacity: 0.11, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
       mat.color = scr.mat.color; // sigue al encendido de la pantalla
+      // el reflejo en un vidrio grueso e inclinado, visto desde ~1,5 m y fuera de foco (los ojos enfocan afuera), no deja
+      // leer el texto: se ve el resplandor de cada pantalla. Se muestrea un nivel de mip alto (≈ 1/16 de la resolución)
+      // en cinco tomas, algo desaturado, con bordes que se desvanecen y más fuerte abajo (Fresnel: el rayo llega más
+      // rasante al pie del parabrisas)
+      mat.onBeforeCompile = (sh) => {
+        sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', `
+          #ifdef USE_MAP
+            vec2 gu = vMapUv; float gb = 4.2; vec2 go = vec2(0.035, 0.06);
+            vec4 sampledDiffuseColor = 0.36 * texture2D(map, gu, gb)
+              + 0.16 * (texture2D(map, gu + vec2(go.x, 0.0), gb) + texture2D(map, gu - vec2(go.x, 0.0), gb)
+                      + texture2D(map, gu + vec2(0.0, go.y), gb) + texture2D(map, gu - vec2(0.0, go.y), gb));
+            float gl = dot(sampledDiffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+            sampledDiffuseColor.rgb = mix(sampledDiffuseColor.rgb, vec3(gl), 0.45);
+            vec2 ge = smoothstep(vec2(0.0), vec2(0.22, 0.3), gu) * smoothstep(vec2(0.0), vec2(0.22, 0.3), 1.0 - gu);
+            sampledDiffuseColor.rgb *= ge.x * ge.y * mix(0.6, 1.25, gu.y);   // uv invertida: gu.y = 1 es el borde de abajo
+            diffuseColor *= sampledDiffuseColor;
+          #endif`);
+      };
+      mat.customProgramCacheKey = () => 'scrGhostBlur';
       const gm = new THREE.Mesh(geo, mat);
       orient(gm, rr, uu, nn, pos);
       gm.renderOrder = 6; gm.raycast = () => {};
@@ -1393,27 +1423,6 @@ function ventTexture(): THREE.CanvasTexture {
 }
 
 /** Tarjeta plastificada de la visera: frecuencias de las estaciones y códigos de acople, gastada en las esquinas. */
-function hoodCardTexture(): THREE.CanvasTexture {
-  const W = 256, H = 168, c = document.createElement('canvas'); c.width = W; c.height = H;
-  const x = c.getContext('2d')!;
-  x.fillStyle = '#d9d6cc'; x.fillRect(0, 0, W, H);
-  x.fillStyle = '#23406e'; x.fillRect(0, 0, W, 26);
-  x.fillStyle = '#eef2f6'; x.font = '700 15px "Segoe UI", sans-serif'; x.fillText('FRECUENCIAS · ACOPLE', 10, 18);
-  const rows: [string, string][] = [['UMBRAL · CONTROL', '121,450'], ['UMBRAL · PUERTO 2', '118,075'], ['SELENE · TORRE', '126,900'], ['EMERGENCIA', '121,500'], ['TRÁFICO LOCAL', '133,325']];
-  x.font = '600 12px "Segoe UI", sans-serif';
-  rows.forEach(([a, b], i) => {
-    const y = 46 + i * 22;
-    x.fillStyle = i === 3 ? '#9a1c14' : '#20242c'; x.fillText(a, 10, y); x.fillText(b, 190, y);
-    x.fillStyle = 'rgba(30,40,60,0.25)'; x.fillRect(10, y + 6, W - 20, 1);
-  });
-  x.fillStyle = '#1d6b3a'; x.font = '700 13px "Segoe UI", sans-serif'; x.fillText('✓ 13/03', 196, 160);   // tilde a mano
-  // desgaste: esquinas y una mancha de dedo
-  const g = x.createRadialGradient(20, 150, 0, 20, 150, 40); g.addColorStop(0, 'rgba(70,55,35,0.25)'); g.addColorStop(1, 'rgba(70,55,35,0)');
-  x.fillStyle = g; x.fillRect(0, 100, 80, 68);
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
-  return t;
-}
-
 /** Derrame de la luz de una pantalla de w × h (m) sobre lo que la rodea, en una lámina de (w + 2·m) × (h + 2·m):
  *  nulo sobre la imagen, máximo junto a su borde y con caída exponencial de escala `k` (m). Más fuerte abajo (la
  *  pantalla mira hacia el piloto y algo hacia abajo) y algo más débil arriba. `peak` = brillo junto al borde. */

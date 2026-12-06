@@ -4,7 +4,7 @@ import { v3, sub, scale, len, norm, cross, dot, add } from '../core/vec3.ts';
 import type { Quat } from '../core/quat.ts';
 import { qErrorBody, qLookAt, qRotate, qRotateInv } from '../core/quat.ts';
 import type { ShipState, Controls } from './ship.ts';
-import { inertia, shipMass } from './ship.ts';
+import { inertia, inertiaMul, shipMass } from './ship.ts';
 import { SHIP } from './config.ts';
 import { clamp } from '../core/units.ts';
 
@@ -16,7 +16,8 @@ export interface AutopilotState {
   trans: TransMode;
   holdQ: Quat | null;
   customDir: Vec3 | null;
-  burn: { active: boolean; dvRemaining: Vec3; tStart: number; label: string } | null;
+  /** Maniobra: `fired` = ya encendió (el residuo del final puede quedar fuera del eje). */
+  burn: { active: boolean; dvRemaining: Vec3; tStart: number; label: string; fired?: boolean } | null;
   status: string;              // qué está haciendo (se muestra en la cabina)
   /** Aproximación sin captura: retrocede hasta pasar el punto de espera antes de volver a intentar. */
   retreat?: boolean;
@@ -47,7 +48,7 @@ function attitudeTo(s: ShipState, target: Quat, fast = false): Vec3 {
   const tauMax = v3(2 * SHIP.rcs.thrust * SHIP.rcs.armRoll + SHIP.wheels.torque, 2 * SHIP.rcs.thrust * SHIP.rcs.armPitchYaw + SHIP.wheels.torque, 2 * SHIP.rcs.thrust * SHIP.rcs.armPitchYaw + SHIP.wheels.torque);
   const out = v3();
   // prealimentación giroscópica: compensa ω × (Iω + h_ruedas) (acoplamiento con los CMG)
-  const ff = cross(s.w, add(v3(I.x * s.w.x, I.y * s.w.y, I.z * s.w.z), s.hw));
+  const ff = cross(s.w, add(inertiaMul(I, s.w), s.hw));
   for (const ax of ['x', 'y', 'z'] as const) {
     const alpha = ((fast ? tauMax[ax] : SHIP.wheels.torque) / I[ax]) * (fast ? 0.4 : 0.6);
     const ang = e[ax];
@@ -83,7 +84,7 @@ export function slewTime(s: ShipState, dir: Vec3): number {
 function killRotation(s: ShipState): Vec3 {
   const I = inertia(s);
   const tauMax = v3(2 * SHIP.rcs.thrust * SHIP.rcs.armRoll + SHIP.wheels.torque, 2 * SHIP.rcs.thrust * SHIP.rcs.armPitchYaw + SHIP.wheels.torque, 2 * SHIP.rcs.thrust * SHIP.rcs.armPitchYaw + SHIP.wheels.torque);
-  const ff = cross(s.w, add(v3(I.x * s.w.x, I.y * s.w.y, I.z * s.w.z), s.hw));
+  const ff = cross(s.w, add(inertiaMul(I, s.w), s.hw));
   const k = (w: number, i: number, tm: number, f: number) => (Math.abs(w) < 1e-5 ? 0 : clamp((-w * i / 2 + f) / tm, -1, 1));
   return v3(k(s.w.x, I.x, tauMax.x, ff.x), k(s.w.y, I.y, tauMax.y, ff.y), k(s.w.z, I.z, tauMax.z, ff.z));
 }
@@ -187,10 +188,17 @@ export function autopilotControls(ap: AutopilotState, s: ShipState, pilot: Contr
     const remaining = len(dvLeft);
     if (t >= ap.burn.tStart && aligned > 0.996) {
       out.throttle = clamp(remaining / (aMax * Math.max(dt, 0.05)) , 0.02, 1);
+      ap.burn.fired = true;
       if (remaining < 0.05) { ap.burn.active = false; out.throttle = 0; ap.point = 'hold'; ap.holdQ = null; status += ' · Maniobra completada'; }
       else status += ` · Encendido: faltan ${remaining.toFixed(1)} m/s`;
     } else if (t < ap.burn.tStart) {
       status += ` · Encendido en ${(ap.burn.tStart - t).toFixed(0)} s`;
+    } else if (ap.burn.fired && ap.point !== 'node' && remaining < 2) {
+      // sin un asistente que siga el vector, el residuo del final (el error de apuntado acumulado: 0,003° en 2,5 km/s
+      // son 0,13 m/s de costado) queda fuera del eje y nada lo vuelve a alinear: antes la maniobra quedaba activa para
+      // siempre, «alineando». Se da por terminada y se informa lo que falta
+      status += ` · Maniobra completada (quedan ${remaining.toFixed(1)} m/s fuera del eje)`;
+      ap.burn.active = false; ap.burn.dvRemaining = v3();
     } else status += ` · Alineando para encender (${(Math.acos(clamp(aligned, -1, 1)) * 57.3).toFixed(1)}°)`;
   }
   ap.status = status;

@@ -273,6 +273,15 @@ class FlightDeck {
     drawArc(angL, d.thrApp, C_WHITE, d.thrReq);
     drawArc(angR, d.speedF, C_NAV, null);
     const yLo = cy + Math.sin(A0) * R + 44;
+    // velo oscuro difuso detrás de cada lectura (empuje y velocidad): sobre el casco blanco de una estación al sol o un
+    // planeta iluminado, los números quedaban lavados aun con contorno; el velo no tiene borde (no es un recuadro)
+    for (const sx of [-1, 1]) {
+      const bx = cx + sx * (R * Math.cos(A0) + 4), by = yLo + (sx > 0 && d.close ? 52 : 36);
+      x.save(); x.translate(bx, by); x.scale(1, sx > 0 && d.close ? 0.62 : 0.5);
+      const vg = x.createRadialGradient(0, 0, 0, 0, 0, 150);
+      vg.addColorStop(0, 'rgba(0,5,9,0.5)'); vg.addColorStop(0.6, 'rgba(0,5,9,0.32)'); vg.addColorStop(1, 'rgba(0,5,9,0)');
+      x.fillStyle = vg; x.fillRect(-150, -150, 300, 300); x.restore();
+    }
     text('EMPUJE', cx - R * Math.cos(A0) - 4, yLo, 28, C_NAV, 'center', 700, 1);
     text(`${Math.round(d.thrApp * 100)} %${d.rcs ? ' · RCS' : ''}`, cx - R * Math.cos(A0) - 4, yLo + 36, 36, d.thrApp > 0 ? C_WHITE : C_NAV, 'center', 700);
     text('VELOCIDAD', cx + R * Math.cos(A0) + 4, yLo, 28, C_NAV, 'center', 700, 1);
@@ -525,6 +534,13 @@ export class HudLayer {
     const radPerUnit = 1; // con sizeAttenuation=false, la escala está en unidades de tangente
     void radPerUnit; void fovDeg;
     const fwd = qRotate(s.q, v3(1, 0, 0));
+    /** ¿La dirección cae dentro de la ventana de la escalera de cabeceo (plano tangente a la proa)? */
+    const inDeck = (d: Vec3) => {
+      const c = dot(d, fwd); if (c < 0.5) return false;
+      const rx = d.x / c - fwd.x, ry = d.y / c - fwd.y, rz = d.z / c - fwd.z;
+      const u = rx * this.camRight.x + ry * this.camRight.y + rz * this.camRight.z, w = rx * this.camUp.x + ry * this.camUp.y + rz * this.camUp.z;
+      return Math.abs(u) < 0.2 && Math.abs(w) < 0.17;
+    };
     // retícula de proa
     const ret = this.sprite('reticle', C_NAV); this.place(ret, eye, fwd); ret.scale.set(0.1, 0.1, 1);
     if (sim.obs) {
@@ -646,6 +662,9 @@ export class HudLayer {
       if (!technical) {
         // modo normal: sólo un rombo tenue con el nombre (clic sobre él para elegirlo como objetivo)
         const m = this.sprite('diamond', col); this.place(m, eye, dir); m.scale.set(0.016, 0.016, 1); (m.material as THREE.SpriteMaterial).opacity = 0.55;
+        // dentro de la ventana de la escalera de cabeceo el nombre se omite (pisaba el horizonte y la retícula); el
+        // rombo queda y el nombre vuelve apenas el contacto sale del bloque central
+        if (inDeck(dir)) continue;
         const t = this.text(); this.place(t.sprite, eye, dir);
         t.set([{ t: tr.name, c: col, size: 0.8 }]); t.height(0.026); t.sprite.center.set(-0.1, 0.5); (t.sprite.material as THREE.SpriteMaterial).opacity = 0.6;
         continue;

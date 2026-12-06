@@ -181,7 +181,9 @@ export function buildStar(b: BodyDef): StarVisual {
       // disco grande en pantalla (muy cerca): exposición para el disco, que no se queme a un círculo blanco y se vean el
       // limbo, la red de supergranulación y las manchas; de lejos sigue siendo lo más brillante del cuadro
       // (el centro casi blanco amarillento, el limbo naranja oscuro: el degradé entero dentro del rango de la pantalla)
-      uniforms.uBright.value = bright0 * (1 - 0.88 * THREE.MathUtils.smoothstep(px, 20, 100));
+      // ya con 4–7 px de diámetro el disco se expone para que se vea como disco (centro casi blanco, limbo naranja
+      // oscuro; el destello arranca en el limbo, ver StarCorona) y no como un punto quemado
+      uniforms.uBright.value = bright0 * (1 - 0.66 * THREE.MathUtils.smoothstep(px, 3.5, 7)) * (1 - 0.55 * THREE.MathUtils.smoothstep(px, 20, 100));
     },
   };
 }
