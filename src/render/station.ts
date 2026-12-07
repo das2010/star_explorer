@@ -8,7 +8,7 @@
 // ~0,3 g) → celosía con radiadores → articulación alfa → cuatro alas solares que siguen a la estrella → antenas.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { roundedBoxGeometry } from './staticGeometry.ts';
 import { DecalGeometry } from 'three/addons/geometries/DecalGeometry.js';
 import { canvas, rng, tex, hullTextures, mliTextures, decalTexture, betaClothTextures } from './exterior.ts';
 import { microDetail, mliColor, radiatorTextures2, solarCells, solarBackTex, dishTexture, stencilAtlas } from './exteriorFx.ts';
@@ -777,7 +777,7 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
   };
   /** Caja de aristas redondeadas (las piezas reales no tienen aristas vivas): w × h × d, centro c, orientación q. */
   const rbox = (w: number, h: number, d: number, c: V, q = new THREE.Quaternion(), rad = Math.min(w, h, d) * 0.25) =>
-    new RoundedBoxGeometry(w, h, d, 2, rad).applyMatrix4(M4(c, q));
+    roundedBoxGeometry(w, h, d, 2, rad).applyMatrix4(M4(c, q));
   /** Perno de cabeza hexagonal sobre una superficie de normal n. */
   const hexBolt = (c: V, n: V, r = 0.03, h = 0.04) => new THREE.CylinderGeometry(r, r, h, 6).applyMatrix4(M4(c.clone().addScaledVector(n, h / 2 - 0.01), qFrom(V3(0, 1, 0), n)));
   // lente del foco: matriz de LEDs detrás de un vidrio (cada LED con su reflector), no un disco blanco liso; desde la
@@ -841,7 +841,7 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
   /** Fijación de agarre (para el brazo robótico): base cuadrada, poste con aletas guía y conector. */
   const grapple = (P: Parts, c: V, n: V) => {
     const q = qFrom(V3(0, 1, 0), n);
-    P.add(new RoundedBoxGeometry(0.42, 0.06, 0.42, 2, 0.015).applyMatrix4(M4(c.clone().addScaledVector(n, 0.03), q)), M.dark);
+    P.add(roundedBoxGeometry(0.42, 0.06, 0.42, 2, 0.015).applyMatrix4(M4(c.clone().addScaledVector(n, 0.03), q)), M.dark);
     P.add(new THREE.CylinderGeometry(0.035, 0.05, 0.26, 10).applyMatrix4(M4(c.clone().addScaledVector(n, 0.19), q)), M.alu);
     P.add(new THREE.CylinderGeometry(0.07, 0.07, 0.03, 12).applyMatrix4(M4(c.clone().addScaledVector(n, 0.33), q)), M.alu);
     for (const k of [0, 1, 2]) { const qa = q.clone().multiply(new THREE.Quaternion().setFromAxisAngle(V3(0, 1, 0), k * Math.PI * 2 / 3));
@@ -1054,7 +1054,7 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
       const a = (deg * Math.PI) / 180, c = V3(Math.cos(a) * 0.8, Math.sin(a) * 0.8, -0.28);
       add(pin ? cylZ(0.022, 0.016, -0.28, -0.19, 12).translate(c.x, c.y, 0) : cylZ(0.035, 0.035, -0.28, -0.26, 16).translate(c.x, c.y, 0), pin ? M.alu : M.black);
     }
-    for (const deg of [330, 110]) { const a = (deg * Math.PI) / 180; add(new RoundedBoxGeometry(0.13, 0.08, 0.05, 2, 0.01).applyMatrix4(M4(V3(Math.cos(a) * 0.86, Math.sin(a) * 0.86, -0.255), qZ(a + Math.PI / 2))), M.black); }
+    for (const deg of [330, 110]) { const a = (deg * Math.PI) / 180; add(roundedBoxGeometry(0.13, 0.08, 0.05, 2, 0.01).applyMatrix4(M4(V3(Math.cos(a) * 0.86, Math.sin(a) * 0.86, -0.255), qZ(a + Math.PI / 2))), M.black); }
   };
   const BULK_MAIN = -1.78, HINGE_X = 0.52;   // mamparo de la escotilla principal (profundidad en el túnel) y eje de la bisagra
   /** Vestíbulo: túnel interior blanco iluminado con asideros, mamparo con marco y sello de la escotilla, luz de
@@ -1241,10 +1241,10 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
       for (const u of [-0.72, 0.72]) S.add(tubeGeo(L(u, 0, -1.55), L(u, 0, 1.55), 0.035, 10), M.truss);           // largueros
       for (let w = -1.5; w <= 1.51; w += 0.75) S.add(tubeGeo(L(-0.72, 0, w), L(0.72, 0, w), 0.028, 8), M.truss);   // travesaños
       for (const [u, w] of [[-0.6, -1.3], [0.6, -1.3], [-0.6, 1.3], [0.6, 1.3]]) S.add(tubeGeo(L(u, 0, w), L(u * 0.85, -0.36, w), 0.03, 8), M.truss);   // patas al casco
-      S.add(at(new RoundedBoxGeometry(1.5, 0.04, 3.1, 2, 0.015), 0, 0.045, 0), M.dark);                              // placa de montaje
+      S.add(at(roundedBoxGeometry(1.5, 0.04, 3.1, 2, 0.015), 0, 0.045, 0), M.dark);                              // placa de montaje
       // instrumento: caja con aristas redondeadas y manta dorada, radiador blanco y sensor
-      S.add(at(new RoundedBoxGeometry(0.9, 0.6, 1.1, 4, 0.07), 0, 0.37, -0.7), M.mliGold);
-      S.add(at(new RoundedBoxGeometry(0.82, 0.03, 0.95, 2, 0.01), 0, 0.685, -0.7), M.rad);
+      S.add(at(roundedBoxGeometry(0.9, 0.6, 1.1, 4, 0.07), 0, 0.37, -0.7), M.mliGold);
+      S.add(at(roundedBoxGeometry(0.82, 0.03, 0.95, 2, 0.01), 0, 0.685, -0.7), M.rad);
       S.add(at(new THREE.CylinderGeometry(0.11, 0.13, 0.22, 24), 0.22, 0.8, -0.95), M.dark);
       S.add(at(new THREE.CylinderGeometry(0.085, 0.085, 0.02, 24), 0.22, 0.915, -0.95), M.glass);
       S.add(at(new THREE.CylinderGeometry(0.05, 0.06, 0.12, 12), -0.3, 0.74, -0.35), M.alu);                      // perno de agarre
@@ -1253,7 +1253,7 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
       for (const w of [0.375, 1.325]) { const cap = new THREE.CylinderGeometry(0.31, 0.31, 0.03, 32); cap.rotateX(Math.PI / 2); S.add(at(cap, 0, 0.36, w), M.dark); }
       for (const w of [0.6, 1.1]) S.add(at(new THREE.TorusGeometry(0.305, 0.018, 6, 32), 0, 0.36, w), M.alu);
       // caja de conexiones con el cable que entra al módulo
-      S.add(at(new RoundedBoxGeometry(0.3, 0.16, 0.34, 2, 0.03), -0.5, 0.14, 0.15), M.dark);
+      S.add(at(roundedBoxGeometry(0.3, 0.16, 0.34, 2, 0.03), -0.5, 0.14, 0.15), M.dark);
       S.add(tubeGeo(L(-0.5, 0.06, 0.15), L(-0.62, -0.34, 0.6), 0.02, 6), M.black);
     }
   }
@@ -1516,13 +1516,13 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
       // dos travesaños de montaje de larguero a larguero, sobre la cara de la celosía, y la caja apoyada en ellos
       for (const dz of [-(sz / 2 - 0.2), sz / 2 - 0.2]) { const b = out.clone().multiplyScalar(1.83).setZ(z + dz); S.add(tubeGeo(b.clone().addScaledVector(across, -1.8), b.clone().addScaledVector(across, 1.8), 0.035, 6), M.truss); }
       const kind = r();
-      S.add(new RoundedBoxGeometry(sx, sy, sz, 3, 0.05).translate(c.x, c.y, c.z), kind < 0.3 ? M.mliGold : kind < 0.6 ? M.mli : M.dark);
+      S.add(roundedBoxGeometry(sx, sy, sz, 3, 0.05).translate(c.x, c.y, c.z), kind < 0.3 ? M.mliGold : kind < 0.6 ? M.mli : M.dark);
       // manija de extracción en la cara exterior (las unidades se cambian en EVA o con el brazo), con sus dos patas
       const hc = c.clone().addScaledVector(out, th + 0.06);
       S.add(tubeGeo(hc.clone().add(V3(0, 0, -0.25)), hc.clone().add(V3(0, 0, 0.25)), 0.02, 6), M.gold);
       for (const dz of [-0.25, 0.25]) S.add(tubeGeo(hc.clone().add(V3(0, 0, dz)), hc.clone().add(V3(0, 0, dz)).addScaledVector(out, -0.07), 0.016, 6), M.gold);
     }
-    S.add(new RoundedBoxGeometry(0.25, 0.12, TT - T0 - 0.5, 2, 0.03).translate(1.95, 1.4, (TT + T0) / 2), M.mliGold);   // bandeja de cables con manta
+    S.add(roundedBoxGeometry(0.25, 0.12, TT - T0 - 0.5, 2, 0.03).translate(1.95, 1.4, (TT + T0) / 2), M.mliGold);   // bandeja de cables con manta
   }
 
   // ════ ESTACIÓN CIENTÍFICA AUTOPROPULSADA (Selene) ════
@@ -1663,7 +1663,7 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
     }
     // magnetómetro: mástil de 14 m hacia −Y con el sensor en la punta (lejos de las corrientes de la estación)
     S.add(tubeGeo(V3(0, -3.0, 23), V3(0, -17, 23), 0.06, 8), M.truss);
-    S.add(new RoundedBoxGeometry(0.3, 0.3, 0.3, 2, 0.04).translate(0, -17.2, 23), M.mliGold);
+    S.add(roundedBoxGeometry(0.3, 0.3, 0.3, 2, 0.04).translate(0, -17.2, 23), M.mliGold);
 
     // ── tanques de xenón (propulsante de los motores eléctricos): dos grupos de cuatro esferas con manta y zunchos ──
     for (const zc of [-11, -20]) for (let k = 0; k < 4; k++) {
@@ -1685,7 +1685,7 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
       S.add(tubeGeo(tri[i].clone().setZ(z), tri[(i + 1) % 3].clone().setZ(z), 0.045, 6), M.truss);
       if (z - 2.4 > -95) S.add(tubeGeo(tri[i].clone().setZ(z), tri[(i + 1) % 3].clone().setZ(z - 2.4), 0.035, 6), M.truss);
     }
-    S.add(new RoundedBoxGeometry(0.22, 0.12, 52, 2, 0.03).translate(0, 0.35, -68), M.mliGold);
+    S.add(roundedBoxGeometry(0.22, 0.12, 52, 2, 0.03).translate(0, 0.35, -68), M.mliGold);
     // radiadores en abanico (±X, ±Y): de canto al reactor y más angostos hacia él, para quedar dentro del cono de sombra
     // del escudo (el escudo sólo protege un cono: lo que sobresale recibiría la radiación directa del núcleo)
     // ola 5: el lado del reactor de cada panel está a ≈ 800 K (rojo apagado, visible a la sombra); el del lado de la

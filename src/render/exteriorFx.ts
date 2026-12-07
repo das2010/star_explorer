@@ -1,6 +1,7 @@
 // Detalle de superficie del exterior de la nave (y reutilizable por la estación): microrrelieve procedural en el
 // shader, texturas de desgaste, mantas MLI, radiadores, escudo y un atlas de rótulos pequeños.
 import * as THREE from 'three';
+import { staticTextures } from './staticAssets.ts';
 
 type Ctx2D = CanvasRenderingContext2D;
 const canvas = (w: number, h: number) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return { c, x: c.getContext('2d')! as Ctx2D }; };
@@ -22,16 +23,21 @@ const tex = (c: HTMLCanvasElement, rx = 1, ry = 1, srgb = true) => {
 export interface MicroOpts { mode: 0 | 1 | 2; freq: number; amp: number; near?: number; far?: number; rough?: number }
 export function microDetail(mat: THREE.MeshStandardMaterial, o: MicroOpts) {
   const near = o.near ?? 1.5, far = o.far ?? 14, rough = o.rough ?? 0;
-  const key = `micro${o.mode}|${o.freq}|${o.amp}|${near}|${far}|${rough}`;
+  const key = `micro-uniform-v1:${o.mode}`;
+  // Misma cuantización que los literales anteriores; el modo sigue siendo estático.
+  const shape = { value: new THREE.Vector4(+o.freq.toFixed(3), +(o.amp / o.freq).toFixed(6), +near.toFixed(2), +far.toFixed(2)) };
+  const grain = { value: new THREE.Vector2(+(o.freq * 0.04).toFixed(3), +rough.toFixed(3)) };
   const prev = mat.onBeforeCompile;
   mat.onBeforeCompile = (sh, r) => {
     prev?.call(mat, sh, r);
+    sh.uniforms.uMicroShape = shape; sh.uniforms.uMicroGrain = grain;
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vMicroPos;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvMicroPos = transformed;');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
 varying vec3 vMicroPos;
+uniform vec4 uMicroShape; uniform vec2 uMicroGrain;
 float mHash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
 float mNoise(vec3 x) {
   vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
@@ -39,7 +45,7 @@ float mNoise(vec3 x) {
              mix(mix(mHash(i + vec3(0, 0, 1)), mHash(i + vec3(1, 0, 1)), f.x), mix(mHash(i + vec3(0, 1, 1)), mHash(i + vec3(1, 1, 1)), f.x), f.y), f.z);
 }
 float microH(vec3 p) {
-  vec3 q = p * ${o.freq.toFixed(3)};
+  vec3 q = p * uMicroShape.x;
 #if ${o.mode} == 0
   return (mNoise(q) * 0.65 + mNoise(q * 2.7) * 0.35) + mNoise(q * 0.13) * 1.6;
 #elif ${o.mode} == 1
@@ -51,9 +57,9 @@ float microH(vec3 p) {
 }`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
 {
-  float mFade = 1.0 - smoothstep(${near.toFixed(2)}, ${far.toFixed(2)}, length(vViewPosition));
+  float mFade = 1.0 - smoothstep(uMicroShape.z, uMicroShape.w, length(vViewPosition));
   vec3 dpdx = dFdx(-vViewPosition), dpdy = dFdy(-vViewPosition);
-  float h = microH(vMicroPos) * ${(o.amp / o.freq).toFixed(6)};   // metros
+  float h = microH(vMicroPos) * uMicroShape.y;   // metros
   float hx = dFdx(h), hy = dFdy(h);
   vec3 r1 = cross(dpdy, normal), r2 = cross(normal, dpdx);
   float det = dot(dpdx, r1);
@@ -61,7 +67,7 @@ float microH(vec3 p) {
   normal = normalize(abs(det) * normal - grad * mFade);
 }`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-roughnessFactor = clamp(roughnessFactor * (1.0 + (mNoise(vMicroPos * ${(o.freq * 0.04).toFixed(3)}) - 0.5) * ${rough.toFixed(3)}), 0.04, 1.0);`);
+roughnessFactor = clamp(roughnessFactor * (1.0 + (mNoise(vMicroPos * uMicroGrain.x) - 0.5) * uMicroGrain.y), 0.04, 1.0);`);
   };
   const prevKey = mat.customProgramCacheKey.bind(mat);
   mat.customProgramCacheKey = () => prevKey() + key;
@@ -366,7 +372,8 @@ const toSRGB = (v: number) => 255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * Math.p
  * tapas de acceso con tornillos, picaduras de micrometeoritos, pintura saltada en los cantos que deja ver aluminio
  * (metal), mugre en las juntas y regueros de desgasificación hacia popa. Colores en lineal.
  */
-export function hullPaintPBR() {
+export function hullPaintPBR() { return staticTextures('hullPaintPBR', () => generate_hullPaintPBR()); }
+function generate_hullPaintPBR() {
   const W = 2048, H = 1024, r = rng(1207);
   const hgt = new Float32Array(W * H);
   const col = new Float32Array(W * H * 3), ro = new Float32Array(W * H), me = new Float32Array(W * H);
@@ -513,7 +520,8 @@ function foilFacets(W: number, H: number) {
  * velcro. Con metalicidad alta cada faceta refleja el sol o el negro del espacio según su inclinación: centellea al
  * girar la nave. gold: kapton aluminizado ámbar; si no, aluminio.
  */
-export function foilPBR(seed: number, gold: boolean, quilt = 256) {
+export function foilPBR(seed: number, gold: boolean, quilt = 256) { return staticTextures(`foilPBR:${JSON.stringify([seed, gold, quilt])}`, () => generate_foilPBR(seed, gold, quilt)); }
+function generate_foilPBR(seed: number, gold: boolean, quilt = 256) {
   const W = 1024, H = 1024, r = rng(seed);
   const tint = periodicNoise(seed + 5, 16), wob = periodicNoise(seed + 3, 8);
   const { nrm, crease } = foilFacets(W, H);
@@ -555,7 +563,8 @@ export function foilPBR(seed: number, gold: boolean, quilt = 256) {
  * semicilíndrico, más lisos que la pintura), nervios transversales, grapas, picaduras y amarilleo por UV.
  * BoxGeometry: u a lo largo de la cuerda, v a lo largo de la envergadura.
  */
-export function radiatorPBR() {
+export function radiatorPBR() { return staticTextures('radiatorPBR', () => generate_radiatorPBR()); }
+function generate_radiatorPBR() {
   const W = 512, H = 1024, r = rng(733);
   const hgt = new Float32Array(W * H), col = new Float32Array(W * H), ro = new Float32Array(W * H);
   const n = periodicNoise(41, 16), pitch = W / 24;   // 24 tubos por panel (≈ 12 cm)
@@ -591,7 +600,8 @@ export function radiatorPBR() {
  * (v ≈ 0,55) la camisa de tubos regenerativos con revenido y anillos de refuerzo; después, la extensión de niobio con
  * recubrimiento de siliciuro, gris azulado mate, marcas del repulsado y dos aros de rigidez. El emisivo lo pone heatGlow.
  */
-export function nozzleOuterPBR() {
+export function nozzleOuterPBR() { return staticTextures('nozzleOuterPBR', () => generate_nozzleOuterPBR()); }
+function generate_nozzleOuterPBR() {
   const W = 1024, H = 512, JOINT = 0.55, jy = Math.round(H * JOINT), N = 180, r = rng(57);
   const hgt = new Float32Array(W * H);
   const cc = canvas(W, H), ci = cc.x.createImageData(W, H), oc = canvas(W, H), oi = oc.x.createImageData(W, H);
@@ -684,7 +694,8 @@ vec3 bbColor(float T) {   // T relativo: 0,3 ≈ 900 K · 0,6 ≈ 1500 K · 1 �
  * blanco, franjas de advertencia junto a cada brida (campo intenso) y desgaste: cantos saltados que dejan ver el
  * titanio, mugre en las juntas y quemaduras azuladas del campo en la cara interior.
  */
-export function ringPBR() {
+export function ringPBR() { return staticTextures('ringPBR', () => generate_ringPBR()); }
+function generate_ringPBR() {
   const W = 2048, H = 256, r = rng(5701), seg = W / 24;
   const hgt = new Float32Array(W * H), col = new Float32Array(W * H * 3), ro = new Float32Array(W * H), me = new Float32Array(W * H);
   const nA = periodicNoise(61, 32), nB = periodicNoise(67, 16);
@@ -743,7 +754,8 @@ export function ringPBR() {
  * cobre bajo una cinta de poliimida ámbar translúcida, con cuatro abrazaderas de acero oscuro; las espiras dan un
  * relieve fino que corre a lo largo de u (brilla en franjas finas, no como un aro de juguete).
  */
-export function coilPBR() {
+export function coilPBR() { return staticTextures('coilPBR', () => generate_coilPBR()); }
+function generate_coilPBR() {
   const W = 512, H = 128, r = rng(4421);
   const hgt = new Float32Array(W * H), cc = canvas(W, H), ci = cc.x.createImageData(W, H), oc = canvas(W, H), oi = oc.x.createImageData(W, H);
   const n = periodicNoise(71, 16);
@@ -805,7 +817,8 @@ function crease(h: Float32Array, W: number, H: number, x0: number, y0: number, a
  * arrugas irradian; cinta de aluminio lisa con su pespunte en las costuras. Metal (lámina) con rugosidad 0,14–0,45:
  * los pliegues, más ásperos, cortan los reflejos. Sin el abombado por manta de antes (se leía como un tablero).
  */
-export function mliWrinklePBR(seed: number) {
+export function mliWrinklePBR(seed: number) { return staticTextures(`mliWrinklePBR:${JSON.stringify([seed])}`, () => generate_mliWrinklePBR(seed)); }
+function generate_mliWrinklePBR(seed: number) {
   const W = 1024, H = 2048, r = rng(seed);
   const h = new Float32Array(W * H), cr = new Float32Array(W * H);
   // pliegues grandes y suaves (sobre todo alrededor del tanque: u): la manta de 20 capas es gruesa y forma ondas de
@@ -899,7 +912,8 @@ export function radiatorOSRPBR() {
  * contaminación del RCS junto al borde de fuga (u bajo). BoxGeometry: u a lo largo de la cuerda (2,8 m), v de la
  * envergadura (9,8 m). Colores en lineal.
  */
-export function radiatorFaceG() {
+export function radiatorFaceG() { return staticTextures('radiatorFaceG', () => generate_radiatorFaceG()); }
+function generate_radiatorFaceG() {
   const W = 512, H = 2048, r = rng(5311);
   const hgt = new Float32Array(W * H), col = new Float32Array(W * H * 3), ro = new Float32Array(W * H), me = new Float32Array(W * H);
   const nA = periodicNoise(5317, 16), nB = periodicNoise(5323, 64);
@@ -972,7 +986,8 @@ export function radiatorFaceG() {
  * cosido (pespunte, apenas hundido: de lejos casi no se ve, de cerca da escala), lotes de tela de tono algo distinto,
  * amarilleo leve y manchas de manipulación. Mapa de color, normales y rugosidad.
  */
-export function betaClothG() {
+export function betaClothG() { return staticTextures('betaClothG', () => generate_betaClothG()); }
+function generate_betaClothG() {
   const W = 1024, H = 1024, r = rng(612);
   const h = new Float32Array(W * H), col = new Float32Array(W * H), ro = new Float32Array(W * H);
   const n = periodicNoise(615, 8), m = periodicNoise(617, 32), Q = 128;
@@ -1005,7 +1020,8 @@ export function betaClothG() {
 /** Perfil de temperatura de la tobera de la Golondrina (fila 0 = garganta): por dentro, lo más caliente es la garganta
  *  y la pared se enfría hacia el labio (blanco amarillento → naranja → rojo opaco); por fuera brilla sólo la
  *  extensión enfriada por radiación, desde la junta, y se apaga hacia la salida. Canal rojo = temperatura relativa. */
-export function nozzleHeatProfileG(inner: boolean) {
+export function nozzleHeatProfileG(inner: boolean) { return staticTextures(`nozzleHeatProfileG:${JSON.stringify([inner])}`, () => generate_nozzleHeatProfileG(inner)); }
+function generate_nozzleHeatProfileG(inner: boolean) {
   const W = 512, H = 256, JOINT = 0.55, r = rng(inner ? 177 : 178), { c, x } = canvas(W, H), img = x.createImageData(W, H);
   const streak = Array.from({ length: 96 }, () => (r() - 0.5) * 0.07);
   const TUBES = 128;   // pared de tubos de refrigeración regenerativa (por dentro): cada tubo, una costilla más fría

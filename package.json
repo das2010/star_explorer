@@ -8,7 +8,10 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "test": "node --test --experimental-strip-types tests/*.test.ts",
-    "catalog": "node scripts/build-catalog.mjs"
+    "catalog": "node scripts/build-catalog.mjs",
+    "assets:bake": "node scripts/bake-resources.mjs",
+    "assets:check": "node scripts/bake-resources.mjs --check",
+    "assets:verify": "node scripts/bake-resources.mjs --verify"
   },
   "devDependencies": {
     "@types/node": "^22.20.5",

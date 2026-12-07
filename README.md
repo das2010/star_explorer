@@ -22,6 +22,22 @@ npm run typecheck
 
 Las pruebas (Node 22+, sin dependencias extra) cubren conservación de energía y momento angular, Tsiolkovsky, equilibrio térmico, tiempo de luz, ruido instrumental, invariantes del pliegue (ε conservada, ciclos sin ganancia, deriva isopotencial → masa), bloqueo por marea, aceleración temporal, consumo de actitud y guardado/restauración determinista.
 
+## Recursos estáticos y arranque
+
+Los mapas de superficie del exterior y las cajas redondeadas de naves, depósitos y estaciones se entregan precalculados en `public/generated`: PNG sin pérdida y geometrías comprimidas sin cuantizar posiciones, normales, UV ni índices. Los materiales de microrrelieve comparten programas por tipo de superficie y conservan sus parámetros individuales. No se reduce la calidad gráfica ni la precisión de la simulación.
+
+Las fábricas reutilizan los píxeles en memoria, con transformaciones UV independientes para cada consumidor; las geometrías se copian antes de transformarlas. La caché persistente del navegador admite hasta 96 MiB de archivos, verifica SHA-256 y elimina revisiones anteriores. Sólo trabaja durante el arranque. Si falta un recurso, está dañado o cambió el código, se utiliza el generador procedural correspondiente. Si el navegador bloquea el almacenamiento, se carga desde la red.
+
+Después de cambiar código TypeScript de `src`, las dependencias o el generador, regenerar el paquete con `npm run dev` activo en otra terminal:
+
+```powershell
+npm run assets:bake
+npm run assets:check
+npm run assets:verify
+```
+
+El generador necesita Node 22+ y Chrome o Edge (variable `CHROME` para otra ubicación). `assets:check` comprueba revisión e integridad sin navegador; `assets:verify` compara los recursos restaurados píxel a píxel y byte a byte, y prueba caché, corrupción y almacenamiento bloqueado en un perfil aislado. El paquete se incluye en `npm run build`. En desarrollo, `http://localhost:5173/?procedural` permite comprobar el arranque sin el paquete ni la caché persistente; mantiene la reutilización en memoria.
+
 ## Datos
 
 * `src/data/catalog.json`: 3 369 estrellas reales del mapa galáctico de Imperial, con posición 3D reconstruida (`npm run catalog` lo regenera desde `../imperial/src/data/galaxy.json`).

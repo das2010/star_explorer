@@ -23,6 +23,15 @@ import type { TipInfo } from './ui/tooltips.ts';
 import { tipForPanelEl } from './ui/paneltips.ts';
 import { v3, len, sub } from './core/vec3.ts';
 import { SHIP } from './ship/config.ts';
+import assetRevision from 'virtual:static-asset-version';
+import { loadStaticAssets } from './render/loadStaticAssets.ts';
+import { assetStats } from './render/staticAssets.ts';
+
+// Los constructores siguen siendo síncronos: sus recursos ya están decodificados antes de crear la cabina.
+const assetsAt = performance.now();
+if (!(import.meta.env.DEV && new URLSearchParams(location.search).has('procedural'))) await loadStaticAssets(assetRevision);
+performance.measure('arranque: recursos estáticos', { start: assetsAt, end: performance.now() });
+if (import.meta.env.DEV) Object.assign(window, { __assets: assetStats });
 
 const catalog = catalogJson as unknown as Catalog;
 let sim = new Simulation(catalog);

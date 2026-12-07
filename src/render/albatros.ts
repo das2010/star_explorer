@@ -18,7 +18,7 @@
 // antena de alta ganancia (apunta a casa), luces de navegación y chorros del RCS.
 import * as THREE from 'three';
 import { ConvexGeometry } from 'three/addons/geometries/ConvexGeometry.js';
-import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { roundedBoxGeometry } from './staticGeometry.ts';
 import { mergeStatic } from './merge.ts';
 import { markerLights, applyExteriorFill, setExteriorFill, memoTex, tankSkin, tankQuilt, aoFrame, type Marker } from './depot.ts';
 import { microDetail, shieldTextures, carbonTextures, dishTexture, radiatorPBR, foilPBR, nozzleOuterPBR, nozzleHeatProfile, heatGlow, ringPBR } from './exteriorFx.ts';
@@ -269,7 +269,7 @@ export function buildAlbatrosExterior(): ShipExterior {
       for (let j = 0; j < 3; j++) { const oa = off[j], ob = off[(j + 1) % 3]; add(strut(p0.clone().add(i % 2 ? oa : ob), p1.clone().add(i % 2 ? ob : oa), rl, laceMat, 5)); }
     }
     for (let i = 0; i <= n; i += 2) { const p = at(i); for (let j = 0; j < 3; j++) add(strut(p.clone().add(off[j]), p.clone().add(off[(j + 1) % 3]), rl * 1.2, laceMat, 5)); }
-    for (const p of [a, b]) for (const o of off) { const gn = new THREE.Mesh(new RoundedBoxGeometry(rc * 4, rc * 4, rc * 4, 1, rc * 0.6), M.darkAlu); gn.position.copy(p).add(o); add(gn); }
+    for (const p of [a, b]) for (const o of off) { const gn = new THREE.Mesh(roundedBoxGeometry(rc * 4, rc * 4, rc * 4, 1, rc * 0.6), M.darkAlu); gn.position.copy(p).add(o); add(gn); }
   };
 
   // ══════════════ 1 · Proa: cabina vidriada, módulo habitable y módulo de servicio ══════════════
@@ -339,7 +339,7 @@ export function buildAlbatrosExterior(): ShipExterior {
   ringAt(35.98, 0.72, 0.05, M.alu, 48);
   for (let k = 0; k < 3; k++) {
     const a = (k / 3) * Math.PI * 2 + Math.PI / 2, d = radial(a);
-    const pet = new THREE.Mesh(new RoundedBoxGeometry(0.06, 0.32, 0.42, 2, 0.02), M.alu); pet.position.set(36.1, 0, 0).addScaledVector(d, 0.62);
+    const pet = new THREE.Mesh(roundedBoxGeometry(0.06, 0.32, 0.42, 2, 0.02), M.alu); pet.position.set(36.1, 0, 0).addScaledVector(d, 0.62);
     pet.quaternion.setFromUnitVectors(V3(0, 1, 0), d); add(pet);
   }
   // módulo habitable (tela beta) con anillos de unión y radiadores de cabina adosados a los flancos
@@ -385,7 +385,7 @@ export function buildAlbatrosExterior(): ShipExterior {
       add(strut(V3(xm - 0.5, yHi(k / 16), s * za), V3(xm - 0.5, 0.12, s * zb), 0.025, M.alu, 6));
       add(strut(V3(xm - 0.5, yHi(k / 16), s * za), V3(xm - 0.5, 0.12, s * za), 0.025, M.alu, 6));
     }
-    const sock = new THREE.Mesh(new RoundedBoxGeometry(1.4, 1.0, 0.5, 2, 0.06), M.darkAlu); sock.position.set(xm - 0.5, 0.45, s * 3.0); add(sock);
+    const sock = new THREE.Mesh(roundedBoxGeometry(1.4, 1.0, 0.5, 2, 0.06), M.darkAlu); sock.position.set(xm - 0.5, 0.45, s * 3.0); add(sock);
   }
   // adaptador entre el módulo de servicio y la cúpula del tanque central: 16 puntales
   for (let k = 0; k < 16; k++) { const a = (k / 16) * Math.PI * 2, b = a + Math.PI / 16; add(strut(V3(18.25, 0, 0).addScaledVector(radial(a), 2.85), V3(SKIRT_F[1], 0, 0).addScaledVector(radial(b), CORE_R + 0.06), 0.07, M.alu)); }
@@ -427,11 +427,11 @@ export function buildAlbatrosExterior(): ShipExterior {
   for (const x of FRAMES) {
     ringAt(x, IN_R, 0.16, M.alu);
     cylX(x + 0.3, x - 0.3, CORE_R + 0.04, CORE_R + 0.04, M.darkAlu, 72, true);
-    for (let k = 0; k < 12; k++) { const br = new THREE.Mesh(new RoundedBoxGeometry(0.5, 0.36, 0.22, 2, 0.04), M.darkAlu); br.position.set(x, 0, 0).addScaledVector(radial(spokeAng(k)), CORE_R + 0.18); br.quaternion.setFromUnitVectors(V3(0, 1, 0), radial(spokeAng(k))); add(br); }
+    for (let k = 0; k < 12; k++) { const br = new THREE.Mesh(roundedBoxGeometry(0.5, 0.36, 0.22, 2, 0.04), M.darkAlu); br.position.set(x, 0, 0).addScaledVector(radial(spokeAng(k)), CORE_R + 0.18); br.quaternion.setFromUnitVectors(V3(0, 1, 0), radial(spokeAng(k))); add(br); }
     for (let k = 0; k < 12; k++) {
       const d = radial(spokeAng(k));
       add(strut(V3(x, 0, 0).addScaledVector(d, IN_R), V3(x, 0, 0).addScaledVector(d, OUT_R), 0.1, M.alu));
-      const fit = new THREE.Mesh(new RoundedBoxGeometry(0.42, 0.34, 0.34, 2, 0.05), M.darkAlu); fit.position.set(x, 0, 0).addScaledVector(d, OUT_R); add(fit);
+      const fit = new THREE.Mesh(roundedBoxGeometry(0.42, 0.34, 0.34, 2, 0.05), M.darkAlu); fit.position.set(x, 0, 0).addScaledVector(d, OUT_R); add(fit);
     }
   }
   // largueros entre cuadros (a la altura del anillo interior y del exterior) y diagonales: el camino del empuje
@@ -492,8 +492,8 @@ export function buildAlbatrosExterior(): ShipExterior {
     { const p = domeCap.attributes.position, uv = domeCap.attributes.uv as THREE.BufferAttribute;
       for (let i = 0; i < p.count; i++) uv.setXY(i, p.getX(i) / TANK_R * 0.7 + 0.5, p.getZ(i) / TANK_R * 0.7 + 0.5); uv.needsUpdate = true; }
     const domeLip = new THREE.TorusGeometry(TANK_R * Math.sin(CAP), 0.035, 6, 48);
-    const raceGeo = new THREE.BoxGeometry(1, 0.1, 0.2), jBoxGeo = new RoundedBoxGeometry(0.55, 0.22, 0.4, 2, 0.03), passGeo = new RoundedBoxGeometry(0.3, 0.2, 0.3, 2, 0.03);
-    const valveBoxGeo = new RoundedBoxGeometry(0.6, 0.4, 0.5, 2, 0.04), teeGeo = new THREE.CylinderGeometry(0.05, 0.05, 0.7, 10);
+    const raceGeo = new THREE.BoxGeometry(1, 0.1, 0.2), jBoxGeo = roundedBoxGeometry(0.55, 0.22, 0.4, 2, 0.03), passGeo = roundedBoxGeometry(0.3, 0.2, 0.3, 2, 0.03);
+    const valveBoxGeo = roundedBoxGeometry(0.6, 0.4, 0.5, 2, 0.04), teeGeo = new THREE.CylinderGeometry(0.05, 0.05, 0.7, 10);
     const scuffMat = new THREE.MeshStandardMaterial({ map: scuffTex, transparent: true, opacity: 0.55, depthWrite: false, roughness: 0.95, polygonOffset: true, polygonOffsetFactor: -3 });
     for (let slot = 0; slot < 12; slot++) {
       const k = TANK_ORDER[slot], a = tankAng(k), d = radial(a);
@@ -514,9 +514,9 @@ export function buildAlbatrosExterior(): ShipExterior {
           // (angosto en el sentido de salida: el del tanque vecino, sobre el mismo rayo, queda girado 30° y su esquina no
           // puede invadir el camino de este; verificado con un barrido de rayos sobre el modelo)
           // (cada cierre ocupa sólo su lado del rayo: 2,62…2,715 m del eje del tanque, con el rayo a 2,718)
-          const latch = new THREE.Mesh(new RoundedBoxGeometry(0.5, 0.12, 0.095, 2, 0.015), M.darkAlu);
+          const latch = new THREE.Mesh(roundedBoxGeometry(0.5, 0.12, 0.095, 2, 0.015), M.darkAlu);
           latch.position.set(x, 0, 0).addScaledVector(d, RING_R).addScaledVector(side, TANK_R + 0.0975); latch.quaternion.copy(q); add(latch);
-          const striker = new THREE.Mesh(new RoundedBoxGeometry(0.4, 0.12, 0.03, 2, 0.008), M.alu); striker.position.set(lx, 0, 0).addScaledVector(side, TANK_R + 0.02); striker.quaternion.copy(q); t.add(striker);
+          const striker = new THREE.Mesh(roundedBoxGeometry(0.4, 0.12, 0.03, 2, 0.008), M.alu); striker.position.set(lx, 0, 0).addScaledVector(side, TANK_R + 0.02); striker.quaternion.copy(q); t.add(striker);
         }
       }
       // acople de la línea a popa, hacia el colector
@@ -575,7 +575,7 @@ export function buildAlbatrosExterior(): ShipExterior {
           const lip = new THREE.Mesh(domeLip, M.darkAlu); lip.position.x = s * (cc + TANK_R * Math.cos(CAP) + 0.01); lip.rotation.y = Math.PI / 2; t.add(lip);
         }
         const fl = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.36, 0.28, 18), M.alu); fl.rotation.z = Math.PI / 2; fl.position.x = half - 0.02; t.add(fl);
-        const vv = new THREE.Mesh(new RoundedBoxGeometry(0.34, 0.3, 0.42, 2, 0.04), M.darkAlu); vv.position.set(half - 0.4, 0, 1.42); t.add(vv); }
+        const vv = new THREE.Mesh(roundedBoxGeometry(0.34, 0.3, 0.42, 2, 0.04), M.darkAlu); vv.position.set(half - 0.4, 0, 1.42); t.add(vv); }
       // una malla por material (las partes del tanque se mueven juntas): de ~25 llamadas de dibujo por tanque a ~8
       mergeStatic(t, new Set());
       add(t); dropTanks.push(t);
@@ -608,7 +608,7 @@ export function buildAlbatrosExterior(): ShipExterior {
     for (let k = 0; k < 12; k++) {
       const d = radial(spokeAng(k));
       add(strut(V3(FRAMES[2], 0, 0).addScaledVector(d, OUT_R), V3(RING_X + RING_TR * 0.6, 0, 0).addScaledVector(d, RING_MR + 0.2), 0.11, M.alu));
-      const clamp = new THREE.Mesh(new RoundedBoxGeometry(0.5, 0.45, 0.45, 2, 0.06), M.darkAlu); clamp.position.set(RING_X + RING_TR * 0.75, 0, 0).addScaledVector(d, RING_MR + 0.15); add(clamp);
+      const clamp = new THREE.Mesh(roundedBoxGeometry(0.5, 0.45, 0.45, 2, 0.06), M.darkAlu); clamp.position.set(RING_X + RING_TR * 0.75, 0, 0).addScaledVector(d, RING_MR + 0.15); add(clamp);
     }
     for (const c of [V3(0, BOOM_H, BOOM_H), V3(0, -BOOM_H, BOOM_H), V3(0, -BOOM_H, -BOOM_H), V3(0, BOOM_H, -BOOM_H)]) {
       const d = c.clone().normalize();
@@ -631,7 +631,7 @@ export function buildAlbatrosExterior(): ShipExterior {
     for (let i = 0; i < 4; i++) {
       add(strut(V3(x, corners[i].y, corners[i].z), V3(x, corners[(i + 1) % 4].y, corners[(i + 1) % 4].z), b % 2 ? 0.05 : 0.08, M.alu));
       // nudo: cartela de titanio en cada esquina
-      const nd = new THREE.Mesh(new RoundedBoxGeometry(0.5, 0.44, 0.44, 2, 0.05), M.darkAlu); nd.position.set(x, corners[i].y, corners[i].z); add(nd);
+      const nd = new THREE.Mesh(roundedBoxGeometry(0.5, 0.44, 0.44, 2, 0.05), M.darkAlu); nd.position.set(x, corners[i].y, corners[i].z); add(nd);
     }
     // cruces de San Andrés en las cuatro caras (rigidez a la torsión del empuje de ocho reactores)
     if (b < bays) for (let i = 0; i < 4; i++) {
@@ -648,7 +648,7 @@ export function buildAlbatrosExterior(): ShipExterior {
     const a = [Math.PI / 6, Math.PI * 5 / 6, Math.PI * 7 / 6, Math.PI * 11 / 6][k], d = radial(a);
     const p0 = V3(-15.6, 0, 0).addScaledVector(d, COLL_R), p1 = V3(-16.1, 0, 0).addScaledVector(d, 1.4), p2 = V3(SHIELD_X + 0.3, 0, 0).addScaledVector(d, 1.4);
     add(strut(p0, p1, 0.14, M.gold, 16)); add(strut(p1, p2, 0.14, M.gold, 16));
-    const valve = new THREE.Mesh(new RoundedBoxGeometry(0.5, 0.42, 0.42, 2, 0.06), M.darkAlu); valve.position.copy(p0.clone().lerp(p1, 0.12)); add(valve);
+    const valve = new THREE.Mesh(roundedBoxGeometry(0.5, 0.42, 0.42, 2, 0.06), M.darkAlu); valve.position.copy(p0.clone().lerp(p1, 0.12)); add(valve);
     for (const f of [0.3, 0.7]) { const bel = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.19, 0.35, 16), M.alu); bel.position.copy(p1.clone().lerp(p2, f)); bel.rotation.z = Math.PI / 2; add(bel); }
   }
   // detrás del escudo, un anillo de distribución reparte las cuatro troncales entre las ocho turbobombas
@@ -658,7 +658,7 @@ export function buildAlbatrosExterior(): ShipExterior {
   for (const xb of [-19.6, -24.2]) {
     const pcu = cylX(xb + 1.1, xb - 1.1, 0.55, 0.55, M.alu, 28, false);
     void pcu;
-    const rec = new THREE.Mesh(new RoundedBoxGeometry(1.6, 1.2, 0.9, 2, 0.08), M.darkAlu); rec.position.set(xb, 0, 0.95); add(rec);
+    const rec = new THREE.Mesh(roundedBoxGeometry(1.6, 1.2, 0.9, 2, 0.08), M.darkAlu); rec.position.set(xb, 0, 0.95); add(rec);
     for (const s of [1, -1]) add(strut(V3(xb + 0.4, s * 0.5, 0.2), V3(xb + 0.4, s * (BOOM_H + 0.37), 0.0), 0.07, M.alu));   // lazo hasta la junta rotativa de la raíz de cada ala
     ringAt(xb + 1.1, 0.56, 0.05, M.darkAlu, 28); ringAt(xb - 1.1, 0.56, 0.05, M.darkAlu, 28);
   }
@@ -688,13 +688,13 @@ export function buildAlbatrosExterior(): ShipExterior {
       for (const dx of [-4.5, 0, 4.5]) {
         const hp = V3(xc + dx, s * yR, 0);
         for (const z of [BOOM_H, -BOOM_H]) add(strut(V3(xc + dx, s * BOOM_H, z), hp, 0.07, M.alu));
-        const clevis = new THREE.Mesh(new RoundedBoxGeometry(0.3, 0.16, 0.16, 2, 0.03), M.darkAlu); clevis.position.copy(hp); add(clevis);
+        const clevis = new THREE.Mesh(roundedBoxGeometry(0.3, 0.16, 0.16, 2, 0.03), M.darkAlu); clevis.position.copy(hp); add(clevis);
       }
       add(strut(V3(xc + chord / 2 + 1.0, s * yR, 0), V3(xc - chord / 2, s * yR, 0), 0.06, M.darkAlu));
       // motor de la raíz y juntas rotativas del refrigerante (las de los Brayton llegan hasta acá)
       // (motor y reductor más allá del borde del panel: plegado, el panel queda de pie sobre la línea de bisagra)
       { const mot = cylX(xc + chord / 2 + 1.0, xc + chord / 2 + 0.45, 0.2, 0.2, M.darkAlu, 16, false); mot.position.y = s * yR;
-        const gear = new THREE.Mesh(new RoundedBoxGeometry(0.3, 0.42, 0.42, 2, 0.04), M.alu); gear.position.set(xc + chord / 2 + 0.25, s * yR, 0); add(gear); }
+        const gear = new THREE.Mesh(roundedBoxGeometry(0.3, 0.42, 0.42, 2, 0.04), M.alu); gear.position.set(xc + chord / 2 + 0.25, s * yR, 0); add(gear); }
       for (const xr of [-19.2, -23.8]) { const rj = cylX(xr + 0.25, xr - 0.25, 0.1, 0.1, M.alu, 14, false); rj.position.y = s * yR; }
       const root = add(new THREE.Group()); root.position.set(xc, s * yR, 0);
       let parent: THREE.Object3D = root, zcPrev = 0;
@@ -715,8 +715,8 @@ export function buildAlbatrosExterior(): ShipExterior {
           const hz = zc + sig[k + 1] * PT / 2;
           for (const x of [-4, 0, 4]) { const kn = new THREE.Mesh(knuckle, M.darkAlu); kn.rotation.z = Math.PI / 2; kn.position.set(x, s * span, hz); seg.add(kn); }
           for (const x of [-(chord / 2 + 0.14), chord / 2 + 0.14]) { const pl = new THREE.Mesh(pulley, M.alu); fine.push(pl); pl.rotation.z = Math.PI / 2; pl.position.set(x, s * span, hz); seg.add(pl); }
-          const spr = new THREE.Mesh(new RoundedBoxGeometry(0.34, 0.14, 0.12, 2, 0.03), M.gold); fine.push(spr); spr.position.set(0.55, s * (span - 0.09), hz); seg.add(spr);
-          for (const x of [-4.7, 4.7]) { const lt = new THREE.Mesh(new RoundedBoxGeometry(0.22, 0.12, 0.1, 2, 0.02), M.darkAlu); fine.push(lt); lt.position.set(x, s * (span - 0.08), hz); seg.add(lt); }
+          const spr = new THREE.Mesh(roundedBoxGeometry(0.34, 0.14, 0.12, 2, 0.03), M.gold); fine.push(spr); spr.position.set(0.55, s * (span - 0.09), hz); seg.add(spr);
+          for (const x of [-4.7, 4.7]) { const lt = new THREE.Mesh(roundedBoxGeometry(0.22, 0.12, 0.1, 2, 0.02), M.darkAlu); fine.push(lt); lt.position.set(x, s * (span - 0.08), hz); seg.add(lt); }
           // mangueras por fuera del borde del panel (cada unión a otra distancia: plegadas no chocan)
           for (const x of [-(chord / 2 + 0.3 + 0.12 * k), chord / 2 + 0.3 + 0.12 * k]) { const ho = new THREE.Mesh(hose, M.black); fine.push(ho); ho.rotation.y = Math.PI / 2; ho.rotation.x = sig[k + 1] > 0 ? 0 : Math.PI; ho.position.set(x, s * span, hz); seg.add(ho); }
         }
@@ -826,7 +826,7 @@ export function buildAlbatrosExterior(): ShipExterior {
       const act = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.34, 10), M.alu); act.rotation.z = Math.PI / 2; act.position.set(ENG_X + 0.16, c.y + o.y, c.z + o.z); add(act);
     }
     // cardán: cruceta entre la tapa y el trípode de empuje que la cuelga del escudo
-    const gim = new THREE.Mesh(new RoundedBoxGeometry(0.35, 0.5, 0.5, 2, 0.05), M.darkAlu); gim.position.set(ENG_X + 0.45, c.y, c.z); add(gim);
+    const gim = new THREE.Mesh(roundedBoxGeometry(0.35, 0.5, 0.5, 2, 0.05), M.darkAlu); gim.position.set(ENG_X + 0.45, c.y, c.z); add(gim);
     for (let j = 0; j < 3; j++) {
       const b = a + j / 3 * Math.PI * 2;
       add(strut(V3(ENG_X + 0.55, c.y, c.z), V3(SHIELD_X - SHIELD_T - 0.02, c.y + Math.cos(b) * 0.9, c.z + Math.sin(b) * 0.9), 0.07, M.alu));
@@ -837,7 +837,7 @@ export function buildAlbatrosExterior(): ShipExterior {
       // por fuera del recipiente (r 0,9): del escudo a una oreja en la brida de popa del reactor
       const from = V3(SHIELD_X - SHIELD_T - 0.02, c.y + o.y * 1.38, c.z + o.z * 1.38), to = V3(THROAT_X + 0.25, c.y + o.y * 1.04, c.z + o.z * 1.04), mid = from.clone().lerp(to, 0.55);
       add(strut(from, mid, 0.07, M.alu, 12)); add(strut(mid, to, 0.035, M.alu, 10));
-      const lug = new THREE.Mesh(new RoundedBoxGeometry(0.22, 0.2, 0.16, 2, 0.03), M.darkAlu); lug.position.set(THROAT_X + 0.25, c.y + o.y * 0.96, c.z + o.z * 0.96); add(lug);
+      const lug = new THREE.Mesh(roundedBoxGeometry(0.22, 0.2, 0.16, 2, 0.03), M.darkAlu); lug.position.set(THROAT_X + 0.25, c.y + o.y * 0.96, c.z + o.z * 0.96); add(lug);
     }
     // turbobomba del lado de afuera, con su línea al reactor
     const tp = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.3, 0.9, 20), M.alu); tp.rotation.z = Math.PI / 2;
@@ -926,7 +926,7 @@ export function buildAlbatrosExterior(): ShipExterior {
   {
     // propulsores de 9 kN de hidracina (Isp 220 s): tobera de ≈ 40 cm de boca, como los primarios del RCS del
     // transbordador (3,9 kN) agrandados
-    const bodyGeo = new RoundedBoxGeometry(1.0, 0.8, 0.8, 2, 0.08), bellG = new THREE.CylinderGeometry(0.09, 0.2, 0.46, 18, 1, true);
+    const bodyGeo = roundedBoxGeometry(1.0, 0.8, 0.8, 2, 0.08), bellG = new THREE.CylinderGeometry(0.09, 0.2, 0.46, 18, 1, true);
     const bronze = new THREE.MeshStandardMaterial({ color: 0x8c6d45, roughness: 0.3, metalness: 0.92, side: THREE.DoubleSide });
     const sootMat = (() => {
       const { c, x } = canvas(512, 128);
@@ -1001,7 +1001,7 @@ export function buildAlbatrosExterior(): ShipExterior {
   add(strut(V3(30.2, 0, -3.4), V3(30.2, 0, -3.4 - 1.25), 0.09, M.alu));
   { const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.26, 0.9, 20, 1, true), M.black); tube.rotation.x = Math.PI / 2; tube.position.z = 0.45; opt.add(tube);
     const shade = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.26, 0.35, 20, 1, true), M.gold); shade.rotation.x = Math.PI / 2; shade.position.z = 1.05; opt.add(shade);
-    const body = new THREE.Mesh(new RoundedBoxGeometry(0.6, 0.6, 0.4, 2, 0.05), M.darkAlu); opt.add(body); }
+    const body = new THREE.Mesh(roundedBoxGeometry(0.6, 0.6, 0.4, 2, 0.05), M.darkAlu); opt.add(body); }
   for (const z of [1, -1]) { const lga = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.22, 0.06, 20), M.hull); lga.position.set(28.0, 0, z * 3.45); lga.rotation.x = Math.PI / 2; add(lga); }
   // ── 6 · pasamanos para actividad extravehicular (amarillos, sobre patas cada 60 cm) y puntos de anclaje ──
   const railMat = new THREE.MeshStandardMaterial({ color: 0xd9a92a, roughness: 0.5, metalness: 0.2 });
@@ -1065,7 +1065,7 @@ export function buildAlbatrosExterior(): ShipExterior {
   // (en las puntas de los rayos: en los ángulos de los tanques quedaban en su camino de salida)
   for (const deg of [0, 90, 180, 270]) {
     const d = radial(deg * Math.PI / 180), p = V3(FRAMES[0] + 0.1, 0, 0).addScaledVector(d, OUT_R + 2.6);   // en un mástil corto: más lejos de los domos, la luz baja pareja a lo largo
-    const box = new THREE.Mesh(new RoundedBoxGeometry(0.34, 0.36, 0.36, 2, 0.04), M.darkAlu); box.position.copy(p).add(V3(0.12, 0, 0)); add(box);
+    const box = new THREE.Mesh(roundedBoxGeometry(0.34, 0.36, 0.36, 2, 0.04), M.darkAlu); box.position.copy(p).add(V3(0.12, 0, 0)); add(box);
     { const lens = new THREE.Mesh(new THREE.CircleGeometry(0.13, 16), floodLens); lens.rotation.y = -Math.PI / 2; lens.position.copy(p).add(V3(-0.065, 0, 0)); add(lens); }
     add(strut(V3(FRAMES[0], 0, 0).addScaledVector(d, OUT_R), p, 0.05, M.darkAlu));
     const sl = new THREE.SpotLight(0xfff1d6, 0, 70, 0.5, 0.95, 0.8); sl.position.copy(p); sl.target.position.copy(V3(-8, 0, 0).addScaledVector(d, RING_R + 1.5)); g.add(sl, sl.target); floods.push(sl);

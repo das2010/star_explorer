@@ -15,7 +15,7 @@
 // Celosía central de 3,2 m de lado y 80 m, con largueros, marcos y diagonales; el detalle fino (pasamanos, pernos,
 // abrazaderas) sólo se dibuja de cerca.
 import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { roundedBoxGeometry } from './staticGeometry.ts';
 import type { StationModel } from './station.ts';
 import { canvas, rng, betaClothTextures, hullTextures, decalTexture, strut } from './exterior.ts';
 import { radiatorPBR, foilPBR, solarCells, solarBackTex, microDetail, dishTexture } from './exteriorFx.ts';
@@ -436,7 +436,7 @@ export function buildDepotModel(): StationModel {
     const m = new THREE.Mesh(new THREE.CylinderGeometry(rB, rA, zB - zA, seg, 1, open), mat); m.rotation.x = Math.PI / 2; m.position.set(x, y, (zA + zB) / 2); return add(m);
   };
   const ringZ = (z: number, r: number, tube: number, mat: THREE.Material, x = 0, y = 0, seg = 64) => { const t = new THREE.Mesh(new THREE.TorusGeometry(r, tube, 8, seg), mat); t.position.set(x, y, z); return add(t); };
-  const box = (p: V, sx: number, sy: number, sz: number, mat: THREE.Material, rad = 0.04, fine = false) => { const b = new THREE.Mesh(new RoundedBoxGeometry(sx, sy, sz, 2, Math.min(rad, sx / 2.1, sy / 2.1, sz / 2.1)), mat); b.position.copy(p); return fine ? addFine(b) : add(b); };
+  const box = (p: V, sx: number, sy: number, sz: number, mat: THREE.Material, rad = 0.04, fine = false) => { const b = new THREE.Mesh(roundedBoxGeometry(sx, sy, sz, 2, Math.min(rad, sx / 2.1, sy / 2.1, sz / 2.1)), mat); b.position.copy(p); return fine ? addFine(b) : add(b); };
   const label = (tex: THREE.Texture) => new THREE.MeshStandardMaterial({ map: tex, transparent: true, roughness: 0.75, polygonOffset: true, polygonOffsetFactor: -2, side: THREE.DoubleSide, depthWrite: false });
 
   // ══════════════ celosía central ══════════════
@@ -665,7 +665,7 @@ export function buildDepotModel(): StationModel {
         const cy = sy * (GAP / 2 + WW / 2);
         const front = new THREE.Mesh(new THREE.PlaneGeometry(WL, WW), M.cells); front.position.set(s * (WL / 2 + 0.4), cy, 0.012); w.add(front);
         const back = new THREE.Mesh(new THREE.PlaneGeometry(WL, WW), M.kapton); back.rotation.y = Math.PI; back.position.set(s * (WL / 2 + 0.4), cy, -0.012); w.add(back);
-        for (const xr of [0.15, WL + 0.65]) { const bx = new THREE.Mesh(new RoundedBoxGeometry(0.5, WW + 0.2, 0.32, 2, 0.04), M.dark); bx.position.set(s * xr, cy, 0); w.add(bx); }
+        for (const xr of [0.15, WL + 0.65]) { const bx = new THREE.Mesh(roundedBoxGeometry(0.5, WW + 0.2, 0.32, 2, 0.04), M.dark); bx.position.set(s * xr, cy, 0); w.add(bx); }
         // cables de tensión por los bordes
         for (const e of [WW / 2 - 0.03, -WW / 2 + 0.03]) w.add(strut(P(s * 0.4, cy + e, 0), P(s * (WL + 0.4), cy + e, 0), 0.012, M.alu, 4));
       }
@@ -696,7 +696,7 @@ export function buildDepotModel(): StationModel {
     const band = new THREE.Mesh(new THREE.CylinderGeometry(0.535, 0.535, 0.16, 28, 1, true), stripeBand); j.add(band);
     for (const s of [1, -1]) {
       const bolts = new THREE.Mesh(new THREE.TorusGeometry(0.44, 0.03, 6, 28), M.dark); bolts.rotation.x = Math.PI / 2; bolts.position.y = s * 0.585; j.add(bolts);
-      const mot = new THREE.Mesh(new RoundedBoxGeometry(0.42, 0.62, 0.38, 2, 0.05), M.node); mot.position.set(s * 0.66, s * 0.18, 0); j.add(mot);
+      const mot = new THREE.Mesh(roundedBoxGeometry(0.42, 0.62, 0.38, 2, 0.05), M.node); mot.position.set(s * 0.66, s * 0.18, 0); j.add(mot);
       const fin = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.5, 0.3), M.rad); fin.position.set(s * 0.89, s * 0.18, 0); j.add(fin);
     }
     const plate = new THREE.Mesh(new THREE.CircleGeometry(0.2, 18), label(decalTexture([{ text: `J${id}`, size: 150, color: '#1d2836', weight: 800 }], 256, 256))); plate.rotation.x = -Math.PI / 2; plate.position.y = 0.652; j.add(plate);
@@ -711,12 +711,12 @@ export function buildDepotModel(): StationModel {
       const ring = new THREE.Mesh(new THREE.TorusGeometry(r + 0.02, 0.035, 6, 24), M.dark); ring.rotation.x = Math.PI / 2; ring.position.y = s * (L / 2 - 1.05); b.add(ring);
     }
     // caja de electrónica y mazo de cables a lo largo de la pluma
-    const eb = new THREE.Mesh(new RoundedBoxGeometry(0.5, 1.4, 0.36, 2, 0.05), M.dark); eb.position.set(r + 0.16, L * 0.18, 0); b.add(eb);
+    const eb = new THREE.Mesh(roundedBoxGeometry(0.5, 1.4, 0.36, 2, 0.05), M.dark); eb.position.set(r + 0.16, L * 0.18, 0); b.add(eb);
     const harn = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, L - 2.4, 6), M.dark); harn.position.set(0, 0, r + 0.04); b.add(harn);
     const harn2 = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, L - 2.4, 6), M.gold); harn2.position.set(-0.07, 0, r + 0.03); b.add(harn2);
     // anillos de rigidez y abrazaderas del mazo cada ≈ 3 m, y una cámara de inspección con su foco a un cuarto de la pluma
     for (let i = -2; i <= 2; i++) { const st = new THREE.Mesh(new THREE.TorusGeometry(r + 0.012, 0.022, 6, 24), M.alu); st.rotation.x = Math.PI / 2; st.position.y = i * (L - 2.4) / 5; b.add(st); }
-    const camB = new THREE.Mesh(new RoundedBoxGeometry(0.26, 0.34, 0.26, 2, 0.03), M.dark); camB.position.set(-r - 0.14, -L * 0.25, 0); b.add(camB);
+    const camB = new THREE.Mesh(roundedBoxGeometry(0.26, 0.34, 0.26, 2, 0.03), M.dark); camB.position.set(-r - 0.14, -L * 0.25, 0); b.add(camB);
     mergeStatic(b, new Set());
     armG.add(b); return b;
   };
@@ -724,7 +724,7 @@ export function buildDepotModel(): StationModel {
   const eff = new THREE.Group(); armG.add(eff);
   { const body = new THREE.Mesh(new THREE.CylinderGeometry(0.44, 0.44, LW - 0.6, 24), M.alu); body.position.y = (LW - 0.6) / 2 + 0.2; eff.add(body);
     const snare = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.46, 0.35, 24, 1, true), M.dark); snare.position.y = LW - 0.25; eff.add(snare);
-    const cam = new THREE.Mesh(new RoundedBoxGeometry(0.3, 0.45, 0.3, 2, 0.04), M.dark); cam.position.set(0.58, LW * 0.55, 0); eff.add(cam);
+    const cam = new THREE.Mesh(roundedBoxGeometry(0.3, 0.45, 0.3, 2, 0.04), M.dark); cam.position.set(0.58, LW * 0.55, 0); eff.add(cam);
     const lens = new THREE.Mesh(new THREE.CircleGeometry(0.1, 14), M.lamp); lens.rotation.x = -Math.PI / 2; lens.position.set(0.58, LW * 0.55 + 0.23, 0); eff.add(lens); }
   const armSpot = new THREE.SpotLight(0xfff4e0, 16, 30, 0.42, 0.7, 1.0); armSpot.visible = false; group.add(armSpot, armSpot.target);
   const armLamp = new THREE.Sprite(new THREE.SpriteMaterial({ color: new THREE.Color(4, 3.8, 3.4), map: (() => { const { c, x } = canvas(64, 64), gr = x.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,250,235,1)'); gr.addColorStop(0.3, 'rgba(255,240,210,0.45)'); gr.addColorStop(1, 'rgba(255,240,210,0)'); x.fillStyle = gr; x.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })(), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));

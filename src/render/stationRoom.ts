@@ -20,7 +20,7 @@
 import * as THREE from 'three';
 import { blackEnvironment, compileCapture } from './shaderWarmup.ts';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
-import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { roundedBoxGeometry } from './staticGeometry.ts';
 import { COCKPIT_LAYER } from './cockpit/cockpit.ts';
 import { canvas, rng } from './exterior.ts';
 import { mergeStatic } from './merge.ts';
@@ -507,7 +507,7 @@ export function buildStationRoom(id: string): StationRoom {
       // luz rasante de las regletas marca la mitad levantada de cada una: el bastidor deja de leerse como un mosaico.
       {
         const rkm = std({ color: 0xffffff, roughness: 0.42, metalness: 0 }); rkm.userData.micro = 2;
-        const Rs = rng(9091), rk = new THREE.InstancedMesh(new RoundedBoxGeometry(0.03, 0.054, 0.012, 2, 0.003), rkm, 36);
+        const Rs = rng(9091), rk = new THREE.InstancedMesh(roundedBoxGeometry(0.03, 0.054, 0.012, 2, 0.003), rkm, 36);
         const hole = new THREE.InstancedMesh(new THREE.BoxGeometry(0.036, 0.06, 0.004), M.back, 4);
         const col = new THREE.Color(), skip = new Set(['0:1:2', '1:1:5']), empty = new Set(['0:2:5', '1:2:0']);
         let n = 0, nh = 0;
@@ -540,7 +540,7 @@ export function buildStationRoom(id: string): StationRoom {
           for (let i = 0; i < nb; i++) {
             const x = -OW / 2 + 0.06 + (i + 0.5) * (OW - 0.12) / nb, bw = kind ? 0.05 : 0.022, bh = kind ? 0.07 : 0.05, bd = kind ? 0.045 : 0.03;
             const m = kind ? relay : Rb() < 0.08 ? std({ color: 0xa83228, roughness: 0.55 }) : Rb() < 0.3 ? grey : beige;
-            add(new RoundedBoxGeometry(bw * 0.92, bh, bd, 1, 0.002).applyMatrix4(basis(rr0, Z.clone(), inw0, oc.clone().addScaledVector(rr0, x).addScaledVector(Z, zz).addScaledVector(inw0, 0.009 + bd / 2))), m, false);
+            add(roundedBoxGeometry(bw * 0.92, bh, bd, 1, 0.002).applyMatrix4(basis(rr0, Z.clone(), inw0, oc.clone().addScaledVector(rr0, x).addScaledVector(Z, zz).addScaledVector(inw0, 0.009 + bd / 2))), m, false);
           }
         }
         // mazo: cables que bajan de los bornes, salen del hueco en un rulo flojo y vuelven a entrar abajo
@@ -557,7 +557,7 @@ export function buildStationRoom(id: string): StationRoom {
         const tq = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(rr0, Z, inw0))
           .multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(1.05, 0.18, 0.3)));
         const tc = oc.clone().addScaledVector(rr0, -0.04).addScaledVector(Z, -0.3).addScaledVector(inw0, 0.2);
-        add(new RoundedBoxGeometry(OW - 0.02, OH - 0.02, 0.01, 2, 0.003).applyMatrix4(new THREE.Matrix4().compose(tc, tq, V3(1, 1, 1))), M.bulk, false);
+        add(roundedBoxGeometry(OW - 0.02, OH - 0.02, 0.01, 2, 0.003).applyMatrix4(new THREE.Matrix4().compose(tc, tq, V3(1, 1, 1))), M.bulk, false);
         const tl = std({ map: tagTexture('mask', 'NO PERDER'), roughness: 0.8, metalness: 0, alphaTest: 0.5 });
         add(new THREE.PlaneGeometry(0.14, 0.037).applyMatrix4(new THREE.Matrix4().compose(tc.clone().add(V3(0, 0, 0.0065).applyQuaternion(tq)).add(V3(0.1, 0.12, 0).applyQuaternion(tq)), tq, V3(1, 1, 1))), tl, false);
         const corner = tc.clone().add(V3(-(OW - 0.02) / 2 + 0.02, (OH - 0.02) / 2 - 0.02, 0).applyQuaternion(tq));
@@ -671,7 +671,7 @@ export function buildStationRoom(id: string): StationRoom {
       const sh = new THREE.Shape(); pr.forEach(([d, h], i) => (i ? sh.lineTo(d, h) : sh.moveTo(d, h)));
       const g = new THREE.ExtrudeGeometry(sh, { depth: W, bevelEnabled: false, curveSegments: 1 });
       g.applyMatrix4(basis(inward, u, r.clone().negate(), origin.clone().addScaledVector(r, W / 2))); add(g, M.console);
-      for (const x of [-W / 2 - 0.012, W / 2 + 0.012]) add(new RoundedBoxGeometry(0.024, top - bot + 0.012, 0.17, 2, 0.004).applyMatrix4(basis(r, u, inward, P(0.085, lh + (top + bot) / 2, x))), M.bezel, false);
+      for (const x of [-W / 2 - 0.012, W / 2 + 0.012]) add(roundedBoxGeometry(0.024, top - bot + 0.012, 0.17, 2, 0.004).applyMatrix4(basis(r, u, inward, P(0.085, lh + (top + bot) / 2, x))), M.bezel, false);
       // frente: tira de instrumentos sobre la cara inclinada (de p2 a p3 del perfil)
       const a = V3(0.16, lh + bot + 0.01), b = V3(0.14, lh + top - 0.008), mid = a.clone().add(b).multiplyScalar(0.5), sd2 = b.clone().sub(a);
       const fy = inward.clone().multiplyScalar(sd2.x).addScaledVector(u, sd2.y).normalize(), fz = r.clone().cross(fy).normalize();
@@ -688,12 +688,12 @@ export function buildStationRoom(id: string): StationRoom {
     if (!sci) {
       for (const side of [-1, 1]) {
         const xs = side * (width / 2 + 0.43), hs = 2.0;
-        add(new RoundedBoxGeometry(0.6, 0.03, 0.05, 2, 0.008).applyMatrix4(basis(r, u, inward, P(0.045, hs + 0.015, xs))), M.trim, false);
+        add(roundedBoxGeometry(0.6, 0.03, 0.05, 2, 0.008).applyMatrix4(basis(r, u, inward, P(0.045, hs + 0.015, xs))), M.trim, false);
         add(new THREE.PlaneGeometry(0.56, 0.018).applyMatrix4(basis(r, inward, down, P(0.05, hs - 0.0005, xs))), M.task, false);
         const fl = new THREE.PointLight(0xffe2c0, 0, 2.8, 2); fl.position.copy(P(0.12, hs - 0.06, xs)); group.add(fl);
         points.push({ l: fl, k: 1.25 });
         // tira de luz de servicio al pie del bastidor (fría, rasante): separa la base del piso y levanta la mitad de abajo
-        add(new RoundedBoxGeometry(0.6, 0.025, 0.04, 2, 0.006).applyMatrix4(basis(r, u, inward, P(0.04, 0.03, xs))), M.trim, false);
+        add(roundedBoxGeometry(0.6, 0.025, 0.04, 2, 0.006).applyMatrix4(basis(r, u, inward, P(0.04, 0.03, xs))), M.trim, false);
         add(new THREE.PlaneGeometry(0.56, 0.012).applyMatrix4(basis(r, u, inward, P(0.0605, 0.03, xs))), M.strip, false);
         const lo = new THREE.PointLight(0xa8c8ff, 0, 1.8, 2); lo.position.copy(P(0.16, 0.1, xs)); group.add(lo);
         points.push({ l: lo, k: 0.5, cool: true });
@@ -737,7 +737,7 @@ export function buildStationRoom(id: string): StationRoom {
       const jack = P(0.0, 1.18, xr + 0.08);
       const cord = new THREE.CatmullRomCurve3([L(0.1, -0.03, 0), L(0.13, -0.12, 0.08), L(0.06, -0.24, 0.16), L(-0.02, -0.2, 0.1), L(0.02, -0.3, 0.05), P(0.1, 1.24, xr + 0.2), P(0.05, 1.19, xr + 0.12), jack.clone().addScaledVector(inward, 0.02)]);
       add(new THREE.TubeGeometry(cord, 60, 0.0026, 6), cables[0], false);
-      add(new RoundedBoxGeometry(0.05, 0.05, 0.018, 2, 0.004).applyMatrix4(basis(r, u, inward, jack.clone().addScaledVector(inward, 0.009))), M.bezel, false);
+      add(roundedBoxGeometry(0.05, 0.05, 0.018, 2, 0.004).applyMatrix4(basis(r, u, inward, jack.clone().addScaledVector(inward, 0.009))), M.bezel, false);
       add(new THREE.CylinderGeometry(0.0055, 0.0055, 0.02, 10).applyMatrix4(new THREE.Matrix4().compose(jack.clone().addScaledVector(inward, 0.024), new THREE.Quaternion().setFromUnitVectors(V3(0, 1, 0), inward), V3(1, 1, 1))), M.trim, false);
     }
     // listas de verificación plastificadas (A4) sujetas con velcro a los lados de la ventana, apenas torcidas
@@ -753,7 +753,7 @@ export function buildStationRoom(id: string): StationRoom {
       const box = (x: number, h: number, w: number, hh: number, d: number, yaw: number, kind: 'audio' | 'co2') => {
         const t = wallBoxTexture(kind), rr2 = r.clone().applyAxisAngle(u, yaw), fz = rr2.clone().cross(u).normalize().negate();
         const n2 = fz.dot(inward) < 0 ? fz.negate() : fz, c = P(d / 2 + 0.004, h, x);
-        add(new RoundedBoxGeometry(w, hh, d, 3, 0.006).applyMatrix4(basis(rr2, u, n2, c)), kind === 'audio' ? M.bezel : std({ color: 0xd9d6cc, roughness: 0.55, metalness: 0 }), false);
+        add(roundedBoxGeometry(w, hh, d, 3, 0.006).applyMatrix4(basis(rr2, u, n2, c)), kind === 'audio' ? M.bezel : std({ color: 0xd9d6cc, roughness: 0.55, metalness: 0 }), false);
         add(new THREE.PlaneGeometry(w - 0.012, hh - 0.012).applyMatrix4(basis(rr2, u, n2, c.clone().addScaledVector(n2, d / 2 + 0.0006))), std({ map: t.map, emissive: 0xffffff, emissiveMap: t.emissive, emissiveIntensity: 1.2, roughness: 0.5, metalness: 0.05 }), false);
       };
       // asideros verticales a los lados de la ventana (para acercarse al vidrio sin apoyarse en la consola)
@@ -782,9 +782,9 @@ export function buildStationRoom(id: string): StationRoom {
     {
       const yaw = 0.22, bd = 0.31, bx = -xr + 0.34, BM = (x: number, y: number, z: number) => deskM(bd, bx, yaw).multiply(new THREE.Matrix4().makeTranslation(x, y, z));
       const cover = std({ map: binderTexture(), roughness: 0.55, metalness: 0 });
-      add(new RoundedBoxGeometry(0.235, 0.004, 0.305, 1, 0.0015).applyMatrix4(BM(0, 0.002, 0)), cover, false);
-      add(new RoundedBoxGeometry(0.235, 0.004, 0.305, 1, 0.0015).applyMatrix4(BM(0.002, 0.034, 0)), cover, false);
-      add(new RoundedBoxGeometry(0.014, 0.036, 0.305, 3, 0.0065).applyMatrix4(BM(-0.115, 0.018, 0)), cover, false);
+      add(roundedBoxGeometry(0.235, 0.004, 0.305, 1, 0.0015).applyMatrix4(BM(0, 0.002, 0)), cover, false);
+      add(roundedBoxGeometry(0.235, 0.004, 0.305, 1, 0.0015).applyMatrix4(BM(0.002, 0.034, 0)), cover, false);
+      add(roundedBoxGeometry(0.014, 0.036, 0.305, 3, 0.0065).applyMatrix4(BM(-0.115, 0.018, 0)), cover, false);
       add(new THREE.BoxGeometry(0.215, 0.028, 0.29).applyMatrix4(BM(0.006, 0.018, 0)), std({ map: pageEdgeTexture(), roughness: 0.92, metalness: 0 }), false);
       for (const [z, c, yy] of [[-0.09, 0xe2b42c, 0.012], [-0.02, 0x2f6fb6, 0.019], [0.07, 0x3d9a5c, 0.026]] as [number, number, number][])
         add(new THREE.BoxGeometry(0.016, 0.0012, 0.032).applyMatrix4(BM(0.12, yy, z)), std({ color: c, roughness: 0.6 }), false);
@@ -1247,7 +1247,7 @@ function buildConsole(
   const slopeY = inward.clone().multiplyScalar(sd.x).addScaledVector(u, sd.y).normalize(), slopeZ = r.clone().cross(slopeY).normalize();
   const onSlope = (x: number, y: number, z: number) => P(0.0825, 1.23, x).addScaledVector(slopeY, y).addScaledVector(slopeZ, z);
   const slopeBox = (w: number, h: number, d: number, x: number, y: number, z: number, m: THREE.Material, parent?: THREE.Object3D) =>
-    add(new RoundedBoxGeometry(w, h, d, 2, Math.min(0.003, d * 0.4, w * 0.2, h * 0.2)).applyMatrix4(basis(r, slopeY, slopeZ, onSlope(x, y, z))), m, false, parent);
+    add(roundedBoxGeometry(w, h, d, 2, Math.min(0.003, d * 0.4, w * 0.2, h * 0.2)).applyMatrix4(basis(r, slopeY, slopeZ, onSlope(x, y, z))), m, false, parent);
   const keyMat = std({ color: 0x3b3f45, roughness: 0.55, metalness: 0.2 }); keyMat.userData.micro = 2;
   const mkCtl = (id: string, mesh: THREE.Mesh, sound: 'key' | 'switch', tip: Ctl['tip'], press: Ctl['press'], hits: THREE.Object3D[] = [mesh], glow = true): Ctl => {
     mesh.castShadow = false; for (const h of hits) h.userData.roomCtl = id;
@@ -1266,7 +1266,7 @@ function buildConsole(
   const screens: { cv: ReturnType<typeof canvas>; tex: THREE.CanvasTexture }[] = [];
   const keyRest = new Map<string, V>(), keyPush = new Map<string, number>();
   // marco de cada pantalla: caja con cantos redondeados y el vidrio hundido en un bisel interior (sombra de contacto)
-  const bezelGeo = (w: number, h: number, d: number) => new RoundedBoxGeometry(w, h, d, 3, Math.min(0.008, d * 0.45));
+  const bezelGeo = (w: number, h: number, d: number) => roundedBoxGeometry(w, h, d, 3, Math.min(0.008, d * 0.45));
   MFD_X.forEach((x, m) => {
     add(bezelGeo(0.42, 0.40, 0.03).applyMatrix4(basis(r, slopeY, slopeZ, onSlope(x, 0, 0.015))), M.bezel, false);
     // reborde del vidrio: cuatro listones oscuros que sobresalen 4 mm alrededor de la pantalla (la hunden a la vista)
@@ -1440,7 +1440,7 @@ uniform float uScrT;`)
     const hg = new THREE.Group(); gg.add(hg);
     const GW = 0.048, GH = 0.046, GD = 0.038, T = 0.002;
     for (const [w, h, d, x0, y0, z0] of [[GW, GH, T, 0, -GH / 2, GD - T / 2], [T, GH, GD, -GW / 2 + T / 2, -GH / 2, GD / 2], [T, GH, GD, GW / 2 - T / 2, -GH / 2, GD / 2], [GW, T, GD, 0, -GH + T / 2, GD / 2], [GW, T, GD, 0, -T / 2, GD / 2]] as number[][])
-      add(new RoundedBoxGeometry(w, h, d, 1, 0.0009).translate(x0, y0, z0), guardMat, false, hg);
+      add(roundedBoxGeometry(w, h, d, 1, 0.0009).translate(x0, y0, z0), guardMat, false, hg);
     // bisagra: un caño gris a lo ancho en el borde superior, sobre la placa
     add(new THREE.CylinderGeometry(0.0035, 0.0035, GW + 0.012, 10).rotateZ(Math.PI / 2).translate(0, 0, 0.0035), M.trim, false, gg);
     guards.set(id, { g: hg, open: 0 });
@@ -1448,7 +1448,7 @@ uniform float uScrT;`)
   // ── teclado y bola de seguimiento sobre el escritorio ──
   {
     const top = P(0.31, 0.935, -0.12), tY = inward.clone().multiplyScalar(-0.24).addScaledVector(u, 0.025).normalize(), tZ = r.clone().cross(tY).normalize();
-    add(new RoundedBoxGeometry(0.44, 0.15, 0.018, 2, 0.005).applyMatrix4(basis(r, tY, tZ, top.clone().addScaledVector(tZ, 0.009))), M.bezel, false);
+    add(roundedBoxGeometry(0.44, 0.15, 0.018, 2, 0.005).applyMatrix4(basis(r, tY, tZ, top.clone().addScaledVector(tZ, 0.009))), M.bezel, false);
     // teclas de perfil esculpido: troncos de pirámide (la cara de arriba más chica que la base), cada fila a su altura y
     // con su inclinación (las de atrás más altas y volcadas hacia el operador). Fila de funciones ámbar, escape rojo y
     // las de cursor más claras, como en las consolas industriales; las leyendas van en una capa aparte.
