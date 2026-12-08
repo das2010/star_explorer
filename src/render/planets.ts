@@ -1679,7 +1679,10 @@ export function buildPlanet(b: BodyDef): PlanetVisual {
   if (earth) defines.EARTH = 1;
   if (L.rings) defines.RINGS = 1;
   const mat = new THREE.ShaderMaterial({ uniforms, defines, vertexShader: VERT, fragmentShader: FRAG });
-  mat.name = `planeta ${b.id}`;   // en los registros de errores del sombreador
+  // El nombre del material entra en el código del sombreador (#define SHADER_NAME): con uno por cuerpo, cada planeta y
+  // cada luna compilaba su propio programa idéntico (13–17 s en una placa integrada, sin pasar por la caché de programas
+  // de Chrome, que es por código fuente). Con un nombre común por variante se compila una vez; el cuerpo queda en userData.
+  mat.name = 'planeta'; mat.userData.body = b.id;
   const mesh = new THREE.Mesh(sphereLod(1, 4000, 160), mat);
   const lods: [THREE.Mesh, number, number][] = [[mesh, 1, 160]];   // malla, radio, subdivisión máxima
   // la cámara en el marco del cuerpo (paralaje de las nubes de la Tierra)
@@ -1701,7 +1704,7 @@ export function buildPlanet(b: BodyDef): PlanetVisual {
     const am = new THREE.ShaderMaterial({ uniforms: su, vertexShader: VERT, fragmentShader: ATMO_SCAT_FRAG, transparent: true, depthWrite: false, side: THREE.DoubleSide,
       defines: L.rings ? { RINGS: 1 } : earth ? { AURORA: 1 } : {},
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor });
-    am.name = `atmósfera ${b.id}`;
+    am.name = 'atmósfera'; am.userData.body = b.id;   // un programa por variante (ver el planeta)
     const atmo = new THREE.Mesh(sphereLod(top, 4000, 112), am); lods.push([atmo, top, 112]);
     atmoMesh = atmo;
     // en el marco del planeta (la capa puede estar escalada: ver setLod)
@@ -1721,7 +1724,7 @@ export function buildPlanet(b: BodyDef): PlanetVisual {
     g.rotateX(-Math.PI / 2);   // en el plano ecuatorial (y = 0 del cuerpo)
     const rm = new THREE.Mesh(g, new THREE.ShaderMaterial({ uniforms: ringU, vertexShader: RING_VERT, fragmentShader: RING_FRAG, transparent: true, depthWrite: false, side: THREE.DoubleSide,
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor }));
-    (rm.material as THREE.ShaderMaterial).name = `anillos ${b.id}`;
+    (rm.material as THREE.ShaderMaterial).name = 'anillos'; (rm.material as THREE.ShaderMaterial).userData.body = b.id;   // ídem
     rm.renderOrder = 2;
     const cam = ringU.uCamObj.value as THREE.Vector3;
     rm.onBeforeRender = (_r, _s, camera) => { cam.copy(camera.position); rm.worldToLocal(cam); };

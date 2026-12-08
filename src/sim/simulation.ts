@@ -47,6 +47,9 @@ import type { AiPilotState } from './aipilot.ts';
 import { newAiPilot, tickAi, disengageAi } from './aipilot.ts';
 import type { Track } from '../nav/knowledge.ts';
 import { stationService, stopFeeds, depotAutoService } from './stationOps.ts';
+import type { Economy } from '../economy/economy.ts';
+import { newEconomy, econTick, econDocked, econUndocked, econTugArrived, loadEconomy, migrateEconomy, installHolds } from '../economy/economy.ts';
+import { tugRequested, droneParts } from '../economy/costs.ts';
 
 export type LogLevel = 'info' | 'aviso' | 'alarma' | 'ciencia' | 'mision' | 'asistente';
 export interface LogEntry { t: number; level: LogLevel; text: string }
@@ -116,6 +119,8 @@ export class Simulation {
 
   /** Estación de partida (y de regreso): la elige el piloto al iniciar. */
   homeId = 'umbral';
+  /** Economía de contratos (economy/economy.ts): lee la simulación y se guarda con la partida. */
+  economy!: Economy;
 
   constructor(catalog: Catalog | null = null, seed = 7703, start = 'umbral', model: ShipModel = 'golondrina') {
     // la nave de la partida: su especificación pasa a ser la activa (SHIP, MAIN_VE)
@@ -146,6 +151,8 @@ export class Simulation {
     // desde el Sistema Solar, la Albatros hace su viaje (Neptuno y vuelta, en la pestaña MISIÓN); desde Umbral, con su
     // motor de pliegue, la misma expedición que la Golondrina
     if (model === 'albatros' && hs.systemId === 'sol') this.mission.free = hs.short;
+    // economía: saldo de apertura, la cuenta del puerto y el contrato que representa el guion
+    this.economy = newEconomy(this);
   }
 
   /**
@@ -169,6 +176,8 @@ export class Simulation {
     this.targetId = null; this.refId = null;
     this.mission.free = b.name;
     this.log = [];
+    // viaje libre: sin el contrato de la expedición ni la cuenta del puerto de partida
+    this.economy = newEconomy(this);
     this.say('mision', `La ${SHIP.name} en órbita de ${b.name}: ${fmtKm(r - b.radius)} de altitud, tanques llenos. Viaje libre: elegí un destino (Tab o la consola NAV) y encargale el viaje al piloto IA (tecla Y); la ruta depende de dónde están hoy los cuerpos.`);
     return true;
   }
@@ -338,6 +347,14 @@ export class Simulation {
             }
           }
           ctx.target = { rRel, vRel: vRelT, portAxis };
+          if (tgtStation && portAxis) {
+            // el eje del puerto gira con la órbita de la estación alrededor de su cuerpo: ω = r × v / r² (balizas de acople)
+            const sd = STATIONS[this.targetId], sys = this.u.sys(this.ship.systemId);
+            const ss = sys.stateOf(this.targetId, this.t), ps = sys.stateOf(sd.parent, this.t);
+            const rr = sub(ss.r, ps.r), vv = sub(ss.v, ps.v);
+            ctx.target.omega = scale(cross(rr, vv), 1 / dot(rr, rr));
+            ctx.target.arm = sd.port;
+          }
           // con lidar en alcance usamos la velocidad relativa medida (mejor que el modelo)
           if (this.ship.instruments.lidar && len(rRel) < 5e5 && this.ship.systemId === 'hr7703' || (this.ship.instruments.lidar && len(rRel) < 5e5)) {
             const sys = this.u.sys(this.ship.systemId);
@@ -600,6 +617,7 @@ export class Simulation {
     if (!s.docked && this.t > tA + 1) this.navFix();
     this.navCtx = this.computeNav();
     updateMission(this.mission, this);
+    econTick(this);
     const x1 = take(), used = (k: 'lh2' | 'supplies' | 'dose' | 'n2h4' | 'boiloff') => k === 'boiloff' ? x1.boiloff - x0.boiloff : x0[k] - x1[k];
     if (this.t - tA < 60) { this.say('aviso', `Salto de tiempo detenido: ${stop || 'nada que saltar'}.`); return false; }
     this.say('info', `Salto de tiempo: ${fmtDuration(this.t - tA)} hasta ${stop ? 'poco antes de lo previsto' : what}. En el lapso se perdieron ${Math.max(0, Math.round(used('boiloff')))} kg de LH₂ por ebullición${used('lh2') - used('boiloff') > 5 ? ` (y ${Math.round(used('lh2') - used('boiloff'))} kg en encendidos)` : ''}${used('n2h4') > 0.5 ? ` y ${used('n2h4').toFixed(1)} kg de hidracina` : ''}, ${s.docked ? 'la estación mantuvo los suministros' : `se consumieron ${used('supplies').toFixed(0)} días de suministros`} y la dosis subió ${((s.dose - x0.dose) * 1e3).toFixed(1)} mSv.`);
@@ -679,6 +697,7 @@ export class Simulation {
       if (this.stopRequested) { this.warpIdx = 0; break; }
     }
     updateMission(this.mission, this);
+    econTick(this);
   }
 
   private substepMax(): number {
@@ -955,10 +974,12 @@ export class Simulation {
     if (!this.ship.docked) return;
     this.dockCapture = null;
     if (!this.ship.radDeployed) { this.say('aviso', 'Desplegá los radiadores antes de desacoplar: sin el umbilical de la estación el reactor se sobrecalentaría.'); return; }
+    if (installHolds(this)) { this.say('aviso', `No se puede desacoplar: la instalación de una mejora sigue en curso (termina ${fmtDuration(Math.max(0, this.economy.install!.tEnd - this.t))} después).`); return; }
     const from = STATIONS[this.ship.docked] ?? STATIONS.umbral;
     const axis = this.portAxis(this.t, from.id);
     stopFeeds(this, from.id);
     this.ship.docked = null;
+    econUndocked(this);
     this.ship.v = add(this.ship.v, scale(axis, 0.25));
     this.ap.point = 'hold'; this.ap.holdQ = { ...this.ship.q };
     this.say('mision', `Desacople. Resortes de separación: 0,25 m/s respecto de ${from.short}.`);
@@ -991,6 +1012,8 @@ export class Simulation {
         if (sid === 'dep-neptuno' && this.flags['alb:neptuno'] === undefined) { this.flags['alb:neptuno'] = this.t; this.say('mision', `La Albatros llegó al depósito de Neptuno: ${fmtDuration(this.t)} desde la partida.`); }
         if (sid === 'dep-tierra' && this.flags['alb:neptuno'] !== undefined && this.flags['alb:vuelta'] === undefined) { this.flags['alb:vuelta'] = this.t; this.say('mision', `La Albatros volvió al depósito Tierra–Luna: viaje a Neptuno y vuelta completo en ${fmtDuration(this.t)}.`); }
       }
+      // cuenta del puerto y entrega de lo que viaja a bordo para esta estación
+      econDocked(this, sid);
       return true;
     }
     return false;
@@ -1632,6 +1655,7 @@ export class Simulation {
     const d = len(sub(s.r, port));
     const eta = this.t + d / C + 6 * HOUR + d / 60e3;
     this.flags.tugEta = eta; this.flags.tugFrom = sid;
+    tugRequested(this, d, sid);
     this.say('mision', `Pedido de remolque transmitido. ${STATIONS[sid].short} lo recibirá en ${(d / C / 60).toFixed(1)} min (luz); el remolque llegará en ~${((eta - this.t) / 3600).toFixed(0)} h.`);
   }
 
@@ -1645,6 +1669,8 @@ export class Simulation {
     this.ship.r = add(st.r, scale(this.portAxis(this.t, sd.id), sd.port + SHIP.length / 2)); this.ship.v = st.v; this.ship.w = v3();
     this.flags.tugEta = 0; this.flags.towed = true;
     this.say('mision', `El remolque de ${sd.short} nos acopló a la estación. Volvimos, aunque no por nuestros medios.`);
+    // factura del remolque y, como en todo acople, la entrega de los datos: llegaron, aunque remolcados
+    econTugArrived(this, sd.id);
   }
 
   // ── Sondas y dron ───────────────────────────────────────────────────────────
@@ -1716,7 +1742,13 @@ export class Simulation {
     const s = this.ship;
     if (s.tel.thrustN > 0 || s.doseRate > 2e-6) {
       const lost = s.doseRate > 2e-6 && this.rng.next() < 0.002;
-      if (lost) { this.drone = null; s.drone = 'lost'; this.say('alarma', 'Perdimos el dron: la radiación dañó su electrónica.'); return; }
+      if (lost) {
+        this.drone = null;
+        // con la mejora del dron de repuesto, el segundo queda listo en la bahía
+        if ((s.spareDrone ?? 0) > 0) { s.spareDrone = (s.spareDrone ?? 1) - 1; s.drone = 'bay'; this.say('alarma', 'Perdimos el dron: la radiación dañó su electrónica. El dron de repuesto queda listo en la bahía.'); }
+        else { s.drone = 'lost'; this.say('alarma', 'Perdimos el dron: la radiación dañó su electrónica.'); }
+        return;
+      }
     }
     if (this.t < dt.tEnd) return;
     this.drone = null; s.drone = 'bay';
@@ -1727,6 +1759,7 @@ export class Simulation {
       const refill = Math.min(s.coolantReserve, 1 - s.coolant[wing]);
       s.coolant[wing] += refill; s.coolantReserve -= refill;
       this.say('info', `Reparación completada: ${c.name} al 70 %. Lazo recargado con ${(refill * 100).toFixed(0)} % de la reserva.`);
+      droneParts(this, dt.target);   // repuestos de a bordo: se reponen (y se pagan) en el próximo puerto
     } else {
       const sys = this.u.sys('gj784');
       const p = sys.stateOf('petrel', this.t);
@@ -1745,11 +1778,12 @@ export class Simulation {
   save(): string {
     const kbTracks = [...this.kb.tracks.values()].map(tr => ({ ...tr, x: tr.x ? Array.from(tr.x) : null, P: tr.P ? { n: 6, m: 6, d: Array.from(tr.P.d) } : null }));
     return JSON.stringify({
-      v: 2, savedAt: Date.now(), homeId: this.homeId, t: this.t, warpIdx: this.warpIdx, ship: this.ship, warp: this.warp, generated: this.u.generated,
+      v: 3, savedAt: Date.now(), homeId: this.homeId, t: this.t, warpIdx: this.warpIdx, ship: this.ship, warp: this.warp, generated: this.u.generated,
       kb: { tracks: kbTracks, starMass: [...this.kb.starMass], ship: this.kb.ship, log: this.kb.log, planeNormal: [...this.kb.planeNormal] },
       ap: this.ap, ai: this.ai, rng: this.rng.save(), science: this.science, mission: this.mission, maneuvers: this.maneuvers, maneuverId: this.maneuverId,
       obs: this.obs, probes: this.probes, drone: this.drone, log: this.log, targetId: this.targetId, refId: this.refId, settings: this.settings,
       flags: this.flags, petrelRecovered: this.petrelRecovered, dopriH: this.dopriH, lastRef: this.lastRef, lastIllum: this.lastIllum, lastDustAlarm: this.lastDustAlarm, lastTension: this.lastTension,
+      economy: this.economy,
     }, (_k, v) => (v === Infinity ? 'Infinity' : v === -Infinity ? '-Infinity' : v));
   }
 
@@ -1818,6 +1852,10 @@ export class Simulation {
       sys.def.bodies = sys.def.bodies.filter(b => b.id !== 'petrel');
       sys.order = sys.order.filter(b => b.id !== 'petrel');
     }
+    // economía (v 3): con sus mejoras, que rehacen la especificación activa; una partida de antes recibe la inicial,
+    // coherente con lo que la misión ya registra
+    if (d.economy) loadEconomy(sim, d.economy);
+    else migrateEconomy(sim);
     return sim;
   }
 }

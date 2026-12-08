@@ -9,6 +9,7 @@ import { shadowFactor } from '../universe/system.ts';
 import type { ShipState, InstrumentId } from '../ship/ship.ts';
 import { C, SIGMA_SB, DEG } from '../core/units.ts';
 import type { Rng } from '../core/rng.ts';
+import { SHIP } from '../ship/config.ts';
 import { torusDensity } from './environment.ts';
 
 export interface InstrumentSpec {
@@ -169,7 +170,8 @@ export function measure(u: Universe, ship: ShipState, inst: InstrumentId, target
       const ts = surfaceTemps(sys, b, ret.r, ret.tEmit);
       const resolvedDisk = (2 * b.radius) / d > 3 * spec.resolution;
       const hotRes = b.surface.hotspot ? b.surface.hotspot.radius / d > 1.5 * spec.resolution : false;
-      const tSig = 2.5 / Math.sqrt(tInt / 60) + (resolvedDisk ? 0 : 6);
+      // el detector de bajo ruido (mejora instalada en un puerto) escala el ruido de la temperatura
+      const tSig = (2.5 / Math.sqrt(tInt / 60) + (resolvedDisk ? 0 : 6)) * SHIP.irNoise;
       const tDisk = b.surface.rtgPower ? ts.tSub : Math.pow((ts.tSub ** 4 * Math.max(ts.shade, 0.02) + ts.tNight ** 4) / 2, 0.25);
       const sig = Math.max(spec.resolution * 0.05, spec.resolution / Math.sqrt(snr));
       return { ...base, ok: true, dir: noisyDir(dir, sig, rng), sigAng: sig,

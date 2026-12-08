@@ -15,7 +15,13 @@ import type { InstrumentId } from '../ship/ship.ts';
 import { INSTRUMENTS } from '../sensors/instruments.ts';
 import { STEPS, stepText } from '../mission/mission.ts';
 import { stationDef } from '../universe/stations.ts';
-import { stationOps, setStationOp, startDepotSwap } from '../sim/stationOps.ts';
+import { stationOps, setStationOp, startDepotSwap, toggleStationFeed } from '../sim/stationOps.ts';
+import { boardOffers, offerBlocker, acceptOffer, declineOffer, rescind, insureContract, transmitQuote, transmitData, active, liquidation, defFor, installBlocker, startInstall, STEP_MILESTONES, contractById } from '../economy/economy.ts';
+import { repairQuote, repairComponent, coolantNeed, buyCoolant, probesNeed, buyProbes, dronesNeed, buyDrone } from '../economy/costs.ts';
+import { ECON, pricesAt, fmtCr, fmtUnit } from '../economy/prices.ts';
+import { UPGRADES, upgradePrice, upgradeDays } from '../economy/upgrades.ts';
+import { totalPay } from '../economy/contracts.ts';
+import type { ContractState, ContractSpec } from '../economy/contracts.ts';
 import { transitProgress, holdPower, holdBudget } from '../ship/warp.ts';
 import { burnDuration } from '../ship/autopilot.ts';
 import { engageAi, disengageAi, gotoBlocker, PHASE_LABEL, aiTrip } from '../sim/aipilot.ts';
@@ -258,12 +264,18 @@ export class Panels {
     if (!id || !d?.depot) return '';
     const o = stationOps(s, id), D = SHIP.dropTank, sh = s.ship;
     const full = (sh.tanks ?? []).filter(t => t >= 0.98 * D.lh2).length;
+    // costo estimado antes de pedir: se cobra lo efectivamente transferido (economy/costs.ts)
+    const P = pricesAt(id), needC = Math.max(0, SHIP.lh2Max - sh.lh2);
+    const T = sh.tanks ?? [], newT = Math.min(Math.max(0, D.slots - T.length), o.tanks);
+    const swapCost = newT * (P.dropTank + D.lh2 * P.lh2) + T.filter(t => t < 0.98 * D.lh2).reduce((a, t) => a + (D.lh2 - t) * P.lh2, 0);
     return `<div class="box"><b class="cy">${esc(d.name.toUpperCase())}</b> <span class="dim">· ${esc(d.place)}</span>
-      <div class="kv"><span class="k">En el depósito</span><span>${o.tanks} tanques llenos · ${fmtMass(o.lh2)} de LH₂</span>
-      ${D.slots ? `<span class="k">Tanques de la nave</span><span>${sh.tanks?.length ?? 0} de ${D.slots} acoplados, ${full} llenos${o.swap ? ` · brazo robótico trabajando (próximo en ${fmtDuration(Math.max(0, o.swapT - s.t))})` : ''}</span>` : ''}
+      <div class="kv"><span class="k">En el depósito</span><span>${d.service ? `${fmtMass(o.lh2)} de LH₂ · ${fmtMass(o.n2h4)} de hidracina` : `${o.tanks} tanques llenos · ${fmtMass(o.lh2)} de LH₂`}</span>
+      ${D.slots && !d.service ? `<span class="k">Tanques de la nave</span><span>${sh.tanks?.length ?? 0} de ${D.slots} acoplados, ${full} llenos${o.swap ? ` · brazo robótico trabajando (próximo en ${fmtDuration(Math.max(0, o.swapT - s.t))})` : ''}</span>` : ''}
       <span class="k">Tanque central</span><span>${fmtMass(sh.lh2)} de ${fmtMass(SHIP.lh2Max)}${o.feedLH2 ? ' · cargando' : ''}</span>
-      <span class="k">Suministros</span><span>${fmt(sh.supplies, 0)} de ${SHIP.life.supplyDays} días${sh.supplies < SHIP.life.supplyDays - 1 ? ' · cargando módulos' : ''}</span></div>
-      <div class="row">${D.slots ? `<button data-act="depotswap" class="${o.swap ? 'on' : ''}" ${o.tanks <= 0 && !o.swap ? 'disabled' : ''}>${o.swap ? 'Detener el cambio de tanques' : 'Cambiar tanques (vacíos y a medio llenar por llenos)'}</button>` : ''}<button data-act="depotfeed" class="${o.feedLH2 ? 'on' : ''}" ${sh.lh2 >= SHIP.lh2Max - 1 && !o.feedLH2 ? 'disabled' : ''}>${o.feedLH2 ? 'Detener la carga' : 'Cargar el tanque central'}</button></div></div>`;
+      <span class="k">Suministros</span><span>${fmt(sh.supplies, 0)} de ${SHIP.life.supplyDays} días${sh.supplies < SHIP.life.supplyDays - 1 ? ' · cargando módulos' : ''}</span>
+      <span class="k">Precios</span><span>LH₂ ${fmtUnit(P.lh2, 'kg')} · ${d.service ? `hidracina ${fmtUnit(P.n2h4, 'kg')} · reparaciones robóticas ×${fmt(P.repairMul, 1)}` : `tanque nuevo ${fmtCr(P.dropTank)}`} · soporte vital ${fmtUnit(P.supplyDay, 'día·tripulante')} · puerto ${fmtUnit(P.portDay, 'día')}</span></div>
+      <div class="row">${D.slots && !d.service ? `<button data-act="depotswap" class="${o.swap ? 'on' : ''}" ${o.tanks <= 0 && !o.swap ? 'disabled' : ''}>${o.swap ? 'Detener el cambio de tanques' : `Cambiar tanques (vacíos y a medio llenar por llenos) · ≈ ${fmtCr(swapCost)}`}</button>` : ''}<button data-act="depotfeed" class="${o.feedLH2 ? 'on' : ''}" ${sh.lh2 >= SHIP.lh2Max - 1 && !o.feedLH2 ? 'disabled' : ''}>${o.feedLH2 ? 'Detener la carga' : `Cargar el tanque central · ≈ ${fmtCr(needC * P.lh2)}`}</button></div>
+      <p class="note">Se cobra lo transferido al detener o completar cada trasvase; suministros y tasa de puerto, al desacoplar (BITÁCORA → Contratos y cuentas).</p></div>`;
   }
 
   private navHtml(): string {
@@ -368,7 +380,9 @@ export class Panels {
     const s = this.sim, tg = skipTarget(s);
     if (!tg) return '';
     const why = s.skipBlocker(tg.t), warn = why ? null : s.skipWarning(tg.t);
-    return `<div class="row"><button data-act="skip" class="warn big" ${why ? `disabled data-why="${esc(why)}"` : ''}>⏩ Saltar ${fmtDuration(tg.t - s.t)}</button><span class="note">hasta ${esc(tg.what)} · Mayús + .</span></div>${why ? `<p class="note">No se puede saltar: ${esc(why)}.</p>` : warn ? `<p class="note warnc">⚠ ${esc(warn)}.</p>` : ''}`;
+    return `<div class="row"><button data-act="skip" class="warn big" ${why ? `disabled data-why="${esc(why)}"` : ''}>⏩ Saltar ${fmtDuration(tg.t - s.t)}</button><span class="note">hasta ${esc(tg.what)} · Mayús + .${s.ship.docked ? ' · acoplada, los suministros se reponen' : ''}</span></div>
+      ${why ? `<p class="note">No se puede saltar: ${esc(why)}.</p>` : warn ? `<p class="note warnc">⚠ ${esc(warn)}.</p>` : ''}
+      <p class="note">El piloto IA elige la fecha de partida; el salto no la cambia, omite la espera. Saltás una etapa por vez: otro clic ofrece la siguiente.</p>`;
   }
 
   /** Orden por sistema: cada cuerpo debajo del que orbita, de adentro hacia afuera; la profundidad da la sangría. */
@@ -1129,7 +1143,7 @@ export class Panels {
       const done = m.done[st.id] !== undefined;
       const cur = i === m.idx && !m.finished;
       return `<div class="hyp ${done ? 'apoyada' : cur ? 'debilitada' : ''}"><b>${esc(st.title)}</b> ${done ? `<span class="ok">✓ ${fmtDuration(m.done[st.id])}</span>` : cur ? '<span class="warnc">en curso</span>' : ''}
-        ${cur ? `<div class="note">${esc(stepText(st, s).brief)}</div>${s.settings.assisted ? `<div class="note cy">Sugerencia: ${esc(stepText(st, s).hint)}</div>` : ''}` : ''}
+        ${cur ? `<div class="note">${esc(stepText(st, s).brief)}</div>${s.settings.assisted ? `<div class="note cy">Sugerencia: ${esc(stepText(st, s).hint)}</div>${this.stepMilestoneHtml(st.id)}` : ''}` : ''}
         ${cur && st.tasks ? st.tasks.map(t => `<div class="note">${m.done[t.id] !== undefined ? '☑' : '☐'} ${esc(t.text)}</div>`).join('') : ''}</div>`;
     }).join('');
     const debrief = m.finished && !m.free ? this.debrief() : '';
@@ -1147,6 +1161,7 @@ export class Panels {
       : `<h3>Expedición ${esc(SHIP.name)} — ${s.homeId === 'umbral' ? 'HR 7703 → GJ 784 → HR 7703' : `${esc(s.home.short)} (Sol) → GJ 784 → ${esc(s.home.short)}`}</h3>${steps}
       <h3>Opcional</h3><div class="hyp ${m.optional.petrel !== undefined ? 'apoyada' : ''}">Rescatar la Petrel y su registrador ${m.optional.petrel !== undefined ? '<span class="ok">✓</span>' : ''}<div class="note">Su RTG debería seguir tibio: el infrarrojo puede encontrarla aunque no transmita.</div></div>`;
     return `${debrief}${mission}
+      ${this.econHtml()}
       <h3>Registro de a bordo</h3><div class="logbox">${log}</div>
       <h3>Ajustes y controles</h3>
       <div class="row"><button data-act="settings">⚙ Abrir ajustes</button><span class="note">También con el pulsador ⚙ AJUSTES del tablero (a la derecha de la alarma) o la tecla O.</span></div>
@@ -1166,7 +1181,123 @@ export class Panels {
       <span class="k">Regreso</span><span>${s.flags.towed ? `remolcada por ${stationDef(String(s.flags.tugFrom || s.homeId))?.short} (no se pudo volver al nivel de la estación)` : 'por sus propios medios'}</span>
       <span class="k">Masa de GJ 784</span><span>${fmt((s.kb.starMass.get('gj784')?.v ?? 0) / M_SUN, 4)} M☉ (medida)</span>
       <span class="k">Corredor</span><span>HR 7703 ↔ GJ 784 abierto: efemérides de Cierzo ±${fmtKm(s.kb.predict('cierzo', s.t)?.sigma ?? 0)}</span></div>
-      ${sb.hypotheses.map(h => `<div class="note">${h.id} ${esc(h.title)}: <b>${h.status}</b></div>`).join('')}</div>`;
+      ${sb.hypotheses.map(h => `<div class="note">${h.id} ${esc(h.title)}: <b>${h.status}</b></div>`).join('')}
+      ${this.liquidationHtml('golondrina', used)}</div>`;
+  }
+
+  // ── CONTRATOS Y CUENTAS ────────────────────────────────────────────────────
+  private static KIND_LABEL: Record<string, string> = {
+    apertura: 'Saldo de apertura', anticipo: 'Anticipo', hito: 'Hitos entregados', prima: 'Primas por calidad', 'regalía': 'Regalías', salvamento: 'Salvamento',
+    compra: 'Compras (propulsante, suministros, repuestos)', tasa: 'Tasas de puerto', 'reparación': 'Reparaciones', remolque: 'Remolque', seguro: 'Seguro', multa: 'Multas por demora', mejora: 'Mejoras',
+  };
+
+  /** Liquidación de un contrato: lo cobrado y lo gastado imputado a él, por concepto, y el resultado. Sin calificaciones. */
+  private liquidationHtml(id: string, lh2Used: number): string {
+    const s = this.sim, c = contractById(s.economy, id);
+    if (!c) return '';
+    const L = liquidation(s, id), K = Panels.KIND_LABEL;
+    const rows = (o: Record<string, number>) => Object.entries(o).map(([k, v]) => `<span class="k">${esc(K[k] ?? k)}</span><span class="${v < 0 ? 'warnc' : 'ok'}">${fmtCr(v)}</span>`).join('');
+    const p = pricesAt(c.spec.station).lh2;
+    return `<h3>Liquidación del contrato</h3><div class="kv">${rows(L.income)}${L.pending ? `<span class="k">Pendiente (señal en viaje)</span><span>${fmtCr(L.pending)}</span>` : ''}${rows(L.costs)}
+      <span class="k">Resultado neto</span><span class="${L.net < 0 ? 'bad' : 'ok'}"><b>${fmtCr(L.net)}</b></span>
+      ${lh2Used > 1 ? `<span class="k">Propulsante a reponer</span><span>${fmtMass(lh2Used)} de LH₂ (${fmtMass(s.ship.boiloff)} por ebullición) ≈ ${fmtCr(lh2Used * p)} a precio de ${esc(stationDef(c.spec.station)?.short ?? '')}; se cobra al cargarlo</span>` : ''}</div>`;
+  }
+
+  /** Modo Asistido: qué hito del contrato se cumple en este paso de la misión guiada. */
+  private stepMilestoneHtml(stepId: string): string {
+    const c = contractById(this.sim.economy, 'golondrina');
+    if (!c || c.status !== 'aceptado') return '';
+    const ids = STEP_MILESTONES[stepId] ?? [];
+    const ms = defFor(c).ms.filter(m => ids.includes(m.id));
+    if (!ms.length) return `<div class="note">Contrato: este paso no tiene pago propio (lo cubre el anticipo).</div>`;
+    return `<div class="note cy">Hito del contrato: ${ms.map(m => `${esc(m.text)} (${fmtCr(m.pay)}${c.aboard[m.id] ? ', a bordo' : c.delivered[m.id] ? ', entregado' : ''})`).join('; ')}.</div>`;
+  }
+
+  private contractHtml(c: ContractState): string {
+    const s = this.sim, sp = c.spec, d = defFor(c), t = s.t;
+    const late = t > sp.deadline;
+    const ms = d.ms.map(m => {
+      const dl = c.delivered[m.id], ab = c.aboard[m.id];
+      const st = dl ? `<span class="ok">✓ ${dl.how === 'puerto' ? 'entregado' : 'transmitido'} ${fmtCr(dl.amount)}${dl.t > t ? ` · llega ${fmtDate(dl.t)}` : ''}</span>`
+        : ab ? `<span class="cy">▣ a bordo desde ${fmtDuration(ab.t)}${m.prime && ab.q > 0 ? ` · prima +${fmt(ab.q * 100, 0)} %` : ''}</span>`
+        : late ? '<span class="warnc">pendiente · fuera de plazo</span>' : '<span class="dim">pendiente</span>';
+      return `<div class="note">${dl ? '☑' : ab ? '▣' : '☐'} ${esc(m.text)} · ${fmtCr(m.pay)}${m.optional ? ' (opcional)' : ''} — ${st}</div>`;
+    }).join('');
+    const q = transmitQuote(s, c);
+    const tx = sp.delivery !== 'puerto' && q.n
+      ? `<div class="row"><button data-act="ctx" data-v="${esc(sp.id)}" class="warn" ${q.why ? `disabled data-why="${esc(q.why)}"` : ''}>Transmitir datos · ${fmtCr(q.amount)}</button><span class="note">${q.n} ${q.n === 1 ? 'entregable' : 'entregables'} al ${Math.round(sp.transmitFactor * 100)} %; la señal tarda ${fmtDuration(q.delay)} (cobro el ${fmtDate(t + q.delay)})${t + q.delay > sp.deadline ? ' · llega fuera de plazo' : ''}.</span></div>` : '';
+    const canIns = !c.insured && !Object.keys(c.met).length && s.ship.docked === sp.station && sp.premium > 0;
+    return `<div class="hyp ${late ? 'debilitada' : 'apoyada'}"><b>${esc(sp.title)}</b> <span class="dim">· ${esc(sp.client)}</span>
+      <div class="note">Entrega en ${esc(stationDef(sp.station)?.short ?? sp.station)} · plazo ${fmtDate(sp.deadline)} (${late ? `vencido hace ${fmtDuration(t - sp.deadline)}; multa ${fmtCr(sp.lateFee.perDay)}/día, tope ${fmtCr(sp.lateFee.cap)}` : `faltan ${fmtDuration(sp.deadline - t)}`}) · riesgo ${sp.risk}${c.insured ? ' · asegurado' : ''}${c.cargo ? ` · carga a bordo ${fmt(c.cargo, 0)} kg` : ''}</div>
+      ${ms}${tx}
+      <div class="row">${canIns ? `<button data-act="cins" data-v="${esc(sp.id)}">Asegurar · ${fmtCr(sp.premium)}</button>` : ''}${!sp.script ? `<button data-act="cresc" data-v="${esc(sp.id)}" class="danger">Rescindir</button>` : ''}</div></div>`;
+  }
+
+  private econHtml(): string {
+    const s = this.sim, e = s.economy;
+    if (!e) return '';
+    const L = e.ledger, bal = L.balance;
+    const pend = [...L.pending].sort((a, b) => a.tArrive - b.tArrive);
+    const act = active(e);
+    const hist = e.record.slice(-12).reverse().map(r => `<div class="note">${fmtDate(r.t)} · ${esc(r.title)} — ${r.outcome === 'cumplido' ? `<span class="ok">cumplido${r.onTime ? ' a tiempo' : ' fuera de plazo'}</span>` : r.outcome === 'remolque' ? `<span class="warnc">remolque${r.note ? ` (${esc(r.note)})` : ''}</span>` : `<span class="bad">${r.outcome}</span>`}</div>`).join('');
+    const book = L.entries.slice(-30).reverse().map(en => `<div class="logl ${en.amount < 0 ? 'warnc' : ''}"><span class="dim">N.º ${en.n} · ${fmtDate(en.t)}</span> ${esc(en.concept)} <b class="num">${fmtCr(en.amount)}</b></div>`).join('');
+    return `<h3>Contratos y cuentas</h3>
+      <div class="kv"><span class="k">Saldo</span><span class="${bal < 0 ? 'bad' : ''}"><b>${fmtCr(bal)}</b>${bal < 0 ? ' (deuda con la estación base: sólo contratos de bajo riesgo, sin mejoras)' : ''}</span>
+      <span class="k">Cobros pendientes</span><span>${pend.length ? `${fmtCr(pend.reduce((a, p) => a + p.amount, 0))} en ${pend.length} ${pend.length === 1 ? 'cobro' : 'cobros'}` : 'ninguno'}</span>
+      ${e.medical && s.t < e.medical.until ? `<span class="k">Licencia médica</span><span class="warnc">sin contratos nuevos hasta ${fmtDate(e.medical.until)}</span>` : ''}
+      ${e.install ? `<span class="k">Instalación</span><span class="cy">${esc(UPGRADES.find(u => u.id === e.install!.id)?.name ?? '')}: termina ${fmtDate(e.install.tEnd)} (en ${fmtDuration(Math.max(0, e.install.tEnd - s.t))})</span>` : ''}
+      ${e.upgrades.length ? `<span class="k">Mejoras</span><span>${e.upgrades.map(id => esc(UPGRADES.find(u => u.id === id)?.name ?? id)).join(' · ')}</span>` : ''}</div>
+      ${act.length ? act.map(c => this.contractHtml(c)).join('') : '<p class="note">Sin contratos en curso. Acoplada a una estación, el tablón ofrece trabajos.</p>'}
+      ${s.ship.docked ? this.portHtml(s.ship.docked) : ''}
+      ${pend.length ? `<h3>Cobros pendientes (viajan con la luz)</h3>${pend.slice(0, 12).map(p => `<div class="note">${esc(p.concept)} · <b>${fmtCr(p.amount)}</b> · llega ${fmtDate(p.tArrive)} (en ${fmtDuration(p.tArrive - s.t)})</div>`).join('')}${pend.length > 12 ? `<div class="note">… y ${pend.length - 12} más.</div>` : ''}` : ''}
+      ${hist ? `<h3>Antecedentes</h3>${hist}` : ''}
+      <h3>Libro (últimos 30 asientos)</h3><div class="logbox">${book}</div>`;
+  }
+
+  private offerHtml(o: ContractSpec): string {
+    const s = this.sim, why = offerBlocker(s, o), total = totalPay(o);
+    const dis = why ? `disabled data-why="${esc(why)}"` : '';
+    return `<div class="box"><b>${esc(o.title)}</b> <span class="dim">· ${esc(o.client)} · riesgo ${o.risk}</span>
+      <div class="note">${esc(o.desc)}</div>
+      <div class="kv"><span class="k">Pago total</span><span>${fmtCr(total)} (anticipo ${fmtCr(o.advance)})${o.p.royalty ? ` + regalía ${fmtCr(o.p.royalty.amount)} cada ${fmt(o.p.royalty.every / DAY, 0)} días (hasta ${o.p.royalty.count})` : ''}</span>
+      <span class="k">Plazo</span><span>${fmtDate(o.deadline)} (en ${fmtDuration(o.deadline - s.t)}); demora ${fmtCr(o.lateFee.perDay)}/día, tope ${fmtCr(o.lateFee.cap)}</span>
+      ${o.requires ? `<span class="k">Requisitos</span><span class="${why === o.requires.text ? 'warnc' : ''}">${esc(o.requires.text)}</span>` : ''}</div>
+      <div class="row"><button data-act="cacc" data-v="${esc(o.id)}" ${dis}>Aceptar</button>${o.premium ? `<button data-act="caccs" data-v="${esc(o.id)}" ${dis}>Aceptar con seguro · ${fmtCr(o.premium)}</button>` : ''}<button data-act="cdec" data-v="${esc(o.id)}">Rechazar</button></div></div>`;
+  }
+
+  /** Acoplada: tablón, compras, reparaciones y mejoras de la estación, y la cuenta de puerto abierta. */
+  private portHtml(sid: string): string {
+    const s = this.sim, d = stationDef(sid);
+    if (!d) return '';
+    const P = pricesAt(sid), sh = s.ship, o = stationOps(s, sid), tab = s.economy.port;
+    const offers = boardOffers(s, sid);
+    const lh2Need = Math.max(0, SHIP.lh2Max - sh.lh2), n2Need = Math.max(0, SHIP.hydrazineMax - sh.n2h4), supNeed = Math.max(0, SHIP.life.supplyDays - sh.supplies);
+    const cool = coolantNeed(s), probes = probesNeed(s), drones = dronesNeed(s);
+    const broken = Object.values(sh.components).filter(c => c.status !== 'ok');
+    const repAll = broken.reduce((a, c) => a + repairQuote(s, c.id), 0);
+    const ups = UPGRADES.filter(u => u.stations.includes(sid) && u.ships.includes(sh.model ?? 'golondrina'));
+    const row = (k: string, v: string) => `<span class="k">${k}</span><span>${v}</span>`;
+    const days = tab ? (s.t - tab.t0) / DAY : 0;
+    return `<h3>Puerto de ${esc(d.short)}</h3>
+      <div class="kv">${row('Cuenta de puerto', tab ? `${fmt(days, 2)} días acoplada · tasa ${fmtCr(days * P.portDay)} a pagar al desacoplar (${fmtUnit(P.portDay, 'día')})` : '—')}</div>
+      <h3>Tablón de contratos</h3>
+      ${offers.length ? offers.map(x => this.offerHtml(x)).join('') : `<p class="note">${d.service ? 'Estación automática: no hay agentes ni tablón de contratos. Se aceptan en Selene, en Umbral y en los depósitos.' : s.u.catalog || sid === 'umbral' ? 'No hay ofertas vigentes: el tablón se renueva cada 30 días MT.' : 'Sin catálogo estelar no hay ofertas.'}</p>`}
+      <h3>Compras</h3>
+      <div class="kv">
+        ${row('Precio del LH₂', `${fmtUnit(P.lh2, 'kg')} · faltan ${fmtMass(lh2Need)} → ${fmtCr(lh2Need * P.lh2)}`)}
+        ${row('Precio de la hidracina', `${fmtUnit(P.n2h4, 'kg')} · faltan ${fmt(n2Need, 0)} kg → ${fmtCr(n2Need * P.n2h4)}`)}
+        ${row('Soporte vital', `${fmtUnit(P.supplyDay, 'día·tripulante')} · faltan ${fmt(supNeed, 0)} días × ${SHIP.crew} → ${fmtCr(supNeed * SHIP.crew * P.supplyDay)} (se cargan solos acoplada; se cobra lo repuesto al desacoplar)`)}
+        ${row('Refrigerante (lazos)', `${fmtCr(P.coolant)} por lazo · faltan ${fmt(cool * 100, 0)} % → ${fmtCr(cool * P.coolant)}`)}
+        ${row('Sondas', `${fmtCr(P.probe)} c/u · a bordo ${sh.probes} de ${SHIP.probesMax}`)}
+        ${row('Dron', `${fmtCr(P.drone)} c/u · ${sh.drone === 'lost' ? 'perdido' : 'en la bahía'}${(sh.spareDrone ?? 0) > 0 ? ' + repuesto' : ''}`)}</div>
+      <div class="row">${d.depot ? '<span class="note">LH₂ y tanques: panel del depósito (NAV).</span>' : `<button data-act="feed" data-v="lh2" class="${o.feedLH2 ? 'on' : ''}" ${lh2Need < 0.5 && !o.feedLH2 ? 'disabled data-why="los tanques están llenos"' : ''}>${o.feedLH2 ? 'Detener LH₂' : `Cargar LH₂ · ≈ ${fmtCr(lh2Need * P.lh2)}`}</button>`}
+        <button data-act="feed" data-v="n2h4" class="${o.feedN2H4 ? 'on' : ''}" ${n2Need < 0.05 && !o.feedN2H4 ? 'disabled data-why="la hidracina está llena"' : ''}>${o.feedN2H4 ? 'Detener hidracina' : `Cargar hidracina · ≈ ${fmtCr(n2Need * P.n2h4)}`}</button>
+        <button data-act="buycool" ${cool < 0.01 ? 'disabled data-why="lazos y reserva llenos"' : ''}>Refrigerante · ${fmtCr(cool * P.coolant)}</button>
+        <button data-act="buyprobes" ${probes ? '' : 'disabled data-why="la bahía de sondas está llena"'}>${probes ? `${probes} ${probes === 1 ? 'sonda' : 'sondas'} · ${fmtCr(probes * P.probe)}` : 'Sondas completas'}</button>
+        <button data-act="buydrone" ${drones ? '' : 'disabled data-why="no falta ningún dron"'}>${drones ? `Dron · ${fmtCr(drones * P.drone)}` : 'Dron en la bahía'}</button></div>
+      <h3>Reparaciones</h3>
+      ${broken.length ? `${broken.map(c => `<div class="row"><span class="lbl">${esc(c.name)} · ${c.status}</span><button data-act="repair1" data-v="${c.id}">Reparar · ${fmtCr(repairQuote(s, c.id))}</button></div>`).join('')}<div class="row"><button data-act="repairall">Reparar todo · ${fmtCr(repAll)}</button><span class="note">En vuelo, el dron parcha con repuestos (${Math.round(ECON.droneRepairFrac * 100)} % del precio, se reponen en el próximo puerto).</span></div>` : '<p class="note">Todos los componentes en servicio.</p>'}
+      ${ups.length ? `<h3>Mejoras</h3>${ups.map(u => { const why = installBlocker(s, u.id); return `<div class="box"><b>${esc(u.name)}</b> <span class="dim">· ${fmtCr(upgradePrice(u.id))} · ${upgradeDays(u.id)} ${upgradeDays(u.id) === 1 ? 'día' : 'días'} acoplada</span><div class="note">${esc(u.desc)}</div><div class="row"><button data-act="upg" data-v="${u.id}" ${why ? `disabled data-why="${esc(why)}"` : ''}>${s.economy.upgrades.includes(u.id) ? 'Instalada' : 'Instalar'}</button></div></div>`; }).join('')}` : ''}`;
   }
 
   // ── eventos ────────────────────────────────────────────────────────────────
@@ -1327,6 +1458,20 @@ export class Panels {
       case 'depotswap': if (s.ship.docked) startDepotSwap(s, s.ship.docked, !stationOps(s, s.ship.docked).swap); break;
       case 'depotfeed': if (s.ship.docked) { const on = !stationOps(s, s.ship.docked).feedLH2; setStationOp(s, s.ship.docked, 'feedLH2', on); } break;
       case 'shelter': s.ship.shelter = !s.ship.shelter; break;
+      // contratos y cuentas (economy/)
+      case 'feed': if (s.ship.docked && (v === 'lh2' || v === 'n2h4')) toggleStationFeed(s, s.ship.docked, v); break;
+      case 'cacc': acceptOffer(s, v, false); break;
+      case 'caccs': acceptOffer(s, v, true); break;
+      case 'cdec': declineOffer(s, v); break;
+      case 'cresc': rescind(s, v); break;
+      case 'cins': insureContract(s, v); break;
+      case 'ctx': transmitData(s, v); break;
+      case 'repair1': repairComponent(s, v); break;
+      case 'repairall': for (const c of Object.values(s.ship.components)) if (c.status !== 'ok') repairComponent(s, c.id); break;
+      case 'buycool': buyCoolant(s); break;
+      case 'buyprobes': buyProbes(s); break;
+      case 'buydrone': buyDrone(s); break;
+      case 'upg': if (startInstall(s, v)) { const tEnd = s.economy.install!.tEnd; if (!s.timeSkip(tEnd + 60, 'el fin de la instalación')) s.say('info', 'La instalación sigue: acelerá el tiempo hasta que termine (la nave no puede desacoplar mientras tanto).'); } break;
     }
     this.render(true);
   }

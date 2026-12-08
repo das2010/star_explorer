@@ -32,15 +32,30 @@ export function solveKeplerE(M: number, e: number): number {
   return E;
 }
 
-/** Rota un vector del plano orbital (perifocal) al marco de referencia. */
+/** Matriz perifocal → referencia de unos elementos, con los ángulos con que se calculó. */
+type PeriRot = { i: number; raan: number; argp: number; r11: number; r12: number; r21: number; r22: number; r31: number; r32: number };
+const periCache = new WeakMap<Elements, PeriRot>();
+
+/**
+ * Rota un vector del plano orbital (perifocal) al marco de referencia. Los cuerpos sobre rieles piden su estado decenas
+ * de veces por cuadro con los mismos elementos: la matriz (seis senos y cosenos) se guarda por objeto de elementos y se
+ * rehace si cambió alguno de sus tres ángulos. Los coeficientes son los mismos números: el resultado no cambia.
+ */
 function perifocalToRef(x: number, y: number, el: Elements): Vec3 {
-  const cO = Math.cos(el.raan), sO = Math.sin(el.raan);
-  const cw = Math.cos(el.argp), sw = Math.sin(el.argp);
-  const ci = Math.cos(el.i), si = Math.sin(el.i);
-  const r11 = cO * cw - sO * sw * ci, r12 = -cO * sw - sO * cw * ci;
-  const r21 = sO * cw + cO * sw * ci, r22 = -sO * sw + cO * cw * ci;
-  const r31 = sw * si, r32 = cw * si;
-  return v3(r11 * x + r12 * y, r21 * x + r22 * y, r31 * x + r32 * y);
+  let m = periCache.get(el);
+  if (!m || m.i !== el.i || m.raan !== el.raan || m.argp !== el.argp) {
+    const cO = Math.cos(el.raan), sO = Math.sin(el.raan);
+    const cw = Math.cos(el.argp), sw = Math.sin(el.argp);
+    const ci = Math.cos(el.i), si = Math.sin(el.i);
+    m = {
+      i: el.i, raan: el.raan, argp: el.argp,
+      r11: cO * cw - sO * sw * ci, r12: -cO * sw - sO * cw * ci,
+      r21: sO * cw + cO * sw * ci, r22: -sO * sw + cO * cw * ci,
+      r31: sw * si, r32: cw * si,
+    };
+    periCache.set(el, m);
+  }
+  return v3(m.r11 * x + m.r12 * y, m.r21 * x + m.r22 * y, m.r31 * x + m.r32 * y);
 }
 
 export const meanMotion = (el: Elements) => Math.sqrt(el.mu / Math.abs(el.a * el.a * el.a));

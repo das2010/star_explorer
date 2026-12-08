@@ -48,7 +48,7 @@ export function modelSoi(kb: KnowledgeBase, tr: Track, t: number): number {
   if (!tr.parent || !tr.mass) return Infinity;
   const par = kb.tracks.get(tr.parent)!;
   const mPar = par.kind === 'star' ? kb.starMass.get(tr.systemId)?.v ?? 1 : par.mass?.v ?? 1;
-  const p = kb.predict(tr.id, t), pp = kb.predict(par.id, t);
+  const p = kb.predictRV(tr.id, t), pp = kb.predictRV(par.id, t);
   if (!p || !pp) return Infinity;
   const a = len(sub(p.r, pp.r));
   return a * Math.pow(tr.mass.v / mPar, 0.4);
@@ -76,7 +76,7 @@ export function modelReference(kb: KnowledgeBase, sid: string, x: Vec3, t: numbe
     let found: Track | null = null;
     for (const tr of kb.tracks.values()) {
       if (tr.systemId !== sid || tr.parent !== parent || !tr.mass || tr.mass.v < 1e18) continue;
-      const p = kb.predict(tr.id, t);
+      const p = kb.predictRV(tr.id, t);
       if (!p) continue;
       if (len(sub(x, p.r)) < modelSoi(kb, tr, t)) { found = tr; best = { id: tr.id, name: tr.name, p: p.r, v: p.v, mu: G * tr.mass.v }; break; }
     }

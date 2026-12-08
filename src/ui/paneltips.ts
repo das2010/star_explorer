@@ -31,7 +31,7 @@ const ACTS: Record<string, Entry> = {
   'tkind': E('Filtrar por tipo', 'Muestra sólo planetas, lunas, estaciones u otros contactos. El número es cuántos hay de cada tipo. Se recuerda entre sesiones.'),
   'tkind:all': E('Todos los contactos', 'Quita el filtro por tipo.'),
   'tsort': E('Orden de la lista', 'Por distancia: del más cercano al más lejano. Por sistema: cada luna o estación debajo del cuerpo que orbita, de adentro hacia afuera. Se recuerda entre sesiones.'),
-  'skip': E('Saltar el tiempo', 'Salta hasta el final de la espera: la ventana de salida del piloto IA o una hora antes del encendido programado. Se simula entero un día, se miden los consumos (ebullición del LH₂, suministros, dosis) y el resto del lapso la órbita avanza sobre rieles keplerianos con esos consumos extrapolados.', 'Mayús + .'),
+  'skip': E('Saltar el tiempo', 'Salta una espera larga, etapa por etapa: hasta el desacople antes de la ventana, hasta la próxima corrección del crucero o hasta una hora antes del encendido. El piloto IA elige la fecha de partida; el salto no la cambia. Con el botón de NAV o Mayús + .; se simula entero un día y el resto avanza sobre rieles keplerianos, con los consumos extrapolados.', 'Mayús + .'),
   'skipwin': E('Saltar cerca de la ventana', 'Salta hasta poco antes de la ventana de Hohmann (hasta 30 días antes): ahí el piloto IA calcula la ventana real y, si falta, ofrece su propio salto hasta el encendido.'),
   'dvstep': E('Paso de Δv', 'Suma o resta esa cantidad de m/s a la componente de la maniobra. También se puede escribir el valor en el campo.'),
   'tug': E('Pedir remolque a Umbral', 'Un remolcador de la estación viene a buscarte y te lleva al puerto. Es el recurso para cuando ya no podés llegar por tus medios.', undefined, 'El remolque ya está en camino.'),
@@ -60,6 +60,20 @@ const ACTS: Record<string, Entry> = {
   'repair': E('Reparar con el dron', 'El dron sale a reparar el panel de radiador.', undefined, 'El dron no está en la bahía.'),
   // bitácora
   'settings': E('Abrir ajustes', 'Ayuda, sonido, cámara, gráficos, guardar o cargar la expedición y la lista de controles. La simulación se pausa mientras están abiertos.', 'O'),
+  // contratos y cuentas
+  'ctx': E('Transmitir datos', 'Envía los entregables de datos que van a bordo a la estación de entrega por la antena. Pagan una fracción de lo que valen entregados en el puerto, y el cobro queda pendiente hasta que la señal llega: distancia / c (de GJ 784 a Umbral, 3,2 años). Lo transmitido ya no se puede entregar en el puerto.', undefined, 'No se puede transmitir ahora.'),
+  'cacc': E('Aceptar el contrato', 'Firma el contrato: cobrás el anticipo ahora y te comprometés a entregar antes del plazo. Si lo abandonás, se devuelve la parte del anticipo que no justifica lo entregado.', undefined, 'No se puede aceptar.'),
+  'caccs': E('Aceptar con seguro', 'Lo mismo, pagando la prima del seguro: mientras dure el contrato, cubre las reparaciones en puerto y el remolque, menos la franquicia.', undefined, 'No se puede aceptar.'),
+  'cdec': E('Rechazar la oferta', 'La quita del tablón de esta estación. No afecta los antecedentes.'),
+  'cresc': E('Rescindir el contrato', 'Abandona el contrato: se cobra lo ya entregado y se devuelve la parte del anticipo no justificada. Queda en los antecedentes.'),
+  'cins': E('Asegurar el contrato', 'Contrata el seguro antes de cumplir el primer hito, acoplada en la estación de entrega.'),
+  'feed': E('Trasvase de la estación', 'Abre o cierra la línea del puerto. Se cobra lo efectivamente transferido, al precio de esta estación, al detener o completar el trasvase.', undefined, 'Los tanques ya están llenos.'),
+  'buycool': E('Recargar refrigerante', 'Llena los dos lazos de los radiadores y la reserva de a bordo.', undefined, 'No falta refrigerante.'),
+  'buyprobes': E('Reponer sondas', 'Carga sondas de muestreo hasta llenar la bahía.', undefined, 'La bahía está llena.'),
+  'buydrone': E('Reponer el dron', 'Un dron de servicio nuevo (y el de repuesto, si la nave tiene la mejora).', undefined, 'No falta ningún dron.'),
+  'repair1': E('Reparar en el puerto', 'El taller de la estación deja el componente como nuevo. Un componente degradado cuesta la mitad. En la frontera es más caro.'),
+  'repairall': E('Reparar todo', 'Repara en el puerto todos los componentes que no están en servicio pleno.'),
+  'upg': E('Instalar la mejora', 'Paga el equipo y la instalación. La nave queda acoplada los días del trabajo (el tiempo de misión corre y la tasa de puerto también); se salta el tiempo hasta el final si se puede.', undefined, 'No se puede instalar ahora.'),
 };
 
 /** Selectores, campos y deslizadores (data-bind). */
@@ -147,6 +161,16 @@ const READ: Record<string, Entry> = {
   'Campo magnético': E('Campo magnético', 'Intensidad medida en la nave.'),
   'Polvo': E('Polvo', 'Flujo de partículas de polvo que golpean la nave.'),
   'Partículas': E('Partículas', 'Cuentas por segundo del detector de partículas cargadas.'),
+  'Saldo': E('Saldo', 'Créditos (₡) de la tripulación: la suma de todos los asientos del libro. Puede quedar negativo como deuda con la estación base: entonces sólo se aceptan contratos de bajo riesgo y no se venden mejoras.'),
+  'Cobros pendientes': E('Cobros pendientes', 'Pagos que viajan con la luz: datos transmitidos y regalías. Se acreditan cuando la señal llega al cliente, una sola vez.'),
+  'Cuenta de puerto': E('Cuenta de puerto', 'Se abre al acoplar. Las líneas (LH₂, hidracina, tanques) se facturan al detenerse; los suministros repuestos y la tasa por día acoplada, al desacoplar.'),
+  'Licencia médica': E('Licencia médica', 'La dosis acumulada superó el límite de misión de 250 mSv: la tripulación no puede aceptar contratos nuevos hasta la fecha indicada.'),
+  'Precio del LH₂': E('Precio del LH₂', 'Lo que cobra esta estación por kilo entregado y cuánto costaría llenar el tanque. La frontera (Umbral) cobra más que Selene o los depósitos del Sistema Solar.'),
+  'Precio de la hidracina': E('Precio de la hidracina', 'Por kilo entregado por la línea de propulsante de actitud, y lo que costaría llenar.'),
+  'Soporte vital': E('Soporte vital', 'Por día de suministros y tripulante. Acoplada, la estación los repone sola; al desacoplar se cobra lo que subió la reserva de a bordo.'),
+  'Pago total': E('Pago total', 'Anticipo más los pagos de los hitos entregados en el puerto antes del plazo. Las primas por calidad y las regalías van aparte.'),
+  'Requisitos': E('Requisitos', 'Antecedentes que pide el cliente, como en una licitación: contratos de levantamiento cumplidos a tiempo.'),
+  'Resultado neto': E('Resultado neto', 'Lo cobrado menos lo gastado imputado a este contrato. El propulsante consumido se paga al reponerlo.'),
 };
 
 /** Mapas de las consolas. */

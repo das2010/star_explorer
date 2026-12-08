@@ -63,6 +63,8 @@ export interface ShipState {
   docked: string | null;       // id de la estación si está acoplada
   dockOffset: Vec3;            // posición relativa al acoplar
   probes: number; drone: 'bay' | 'out' | 'lost';
+  /** Drones de repuesto en la bahía (mejora instalada en un puerto). */
+  spareDrone?: number;
   mt: number;                  // tiempo MT del estado
   properTimeOffset: number;    // s: diferencia reloj de a bordo − MT por relatividad ordinaria
   boiloff: number;             // kg perdidos por ebullición
@@ -733,7 +735,10 @@ export function stepSystems(s: ShipState, env: Environment, inp: SystemsInput, d
     const radFrac = area / exposed;
     if (rand() < radFrac) {
       const live = RAD_SEGMENTS.filter(id => s.components[id].status === 'ok' || s.components[id].status === 'degradado');
-      if (live.length) {
+      // radiadores reforzados (mejora): la lámina de Whipple detiene una parte de los impactos (con los de serie no se
+      // sortea nada más: la secuencia aleatoria queda igual)
+      if (live.length && SHIP.radArmor < 1 && rand() >= SHIP.radArmor) events.push('Impacto de polvo en un radiador: la lámina de refuerzo lo detuvo, sin perforación.');
+      else if (live.length) {
         const id = live[Math.floor(rand() * live.length)];
         const c = s.components[id];
         c.status = 'falla'; c.health = Math.max(0, c.health - 0.6);

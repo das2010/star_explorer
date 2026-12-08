@@ -82,8 +82,10 @@ export class StarSystem {
   /** orden topológico (padres antes que hijos) */
   order: BodyDef[] = [];
   gravList: BodyDef[] = [];
+  /** Estados en cacheT: se calculan por cuerpo cuando se piden (con sus ancestros); `full` cuando están todos. */
   private cacheT = NaN;
   private cache = new Map<string, State>();
+  private full = false;
 
   constructor(def: SystemDef) {
     this.def = def;
@@ -100,24 +102,46 @@ export class StarSystem {
 
   get star(): BodyDef { return this.order[0]; }
 
-  /** Estado absoluto (marco del sistema) de todos los cuerpos en t. Cacheado por t. */
+  /**
+   * Estado absoluto (marco del sistema) de todos los cuerpos en t. Cacheado por t, en el orden topológico.
+   *
+   * Cada cuerpo se calcula igual que antes (su estado relativo más el absoluto de su padre, o la fracción del par en un
+   * punto de Lagrange), pero recién cuando se pide: `stateOf` calcula sólo el cuerpo y sus ancestros. La dinámica de
+   * la nave pide unos 30 cuerpos con masa en cada evaluación del integrador, y en el Sistema Solar hay 63 (con las
+   * estaciones): calcularlos todos duplicaba el trabajo. Los resultados son idénticos bit a bit.
+   */
   states(t: number): Map<string, State> {
-    if (t === this.cacheT) return this.cache;
-    const m = new Map<string, State>();
-    for (const b of this.order) {
-      if (b.lagrange) {
-        const L = b.lagrange, p = m.get(L.primary)!, s = m.get(L.secondary)!, k = this.lRatio(b);
-        m.set(b.id, { r: add(p.r, scale(sub(s.r, p.r), k)), v: add(p.v, scale(sub(s.v, p.v), k)) });
-        continue;
-      }
-      if (!b.elements || !b.parent) { m.set(b.id, { r: v3(), v: v3() }); continue; }
+    const m = this.at(t);
+    if (this.full) return m;
+    // en el orden topológico (quien recorre el mapa lo encuentra como siempre), reusando los ya calculados
+    const out = new Map<string, State>();
+    for (const b of this.order) out.set(b.id, this.st(b, t));
+    this.cache = out; this.full = true;
+    return out;
+  }
+
+  /** Mapa de estados de t (vacío si cambió t). */
+  private at(t: number): Map<string, State> {
+    if (t !== this.cacheT) { this.cacheT = t; this.cache = new Map(); this.full = false; }
+    return this.cache;
+  }
+
+  /** Estado de un cuerpo en cacheT (at(t) ya llamado), calculando antes los cuerpos de los que depende. */
+  private st(b: BodyDef, t: number): State {
+    let s = this.cache.get(b.id);
+    if (s) return s;
+    if (b.lagrange) {
+      const L = b.lagrange, p = this.st(this.byId.get(L.primary)!, t), q = this.st(this.byId.get(L.secondary)!, t), k = this.lRatio(b);
+      s = { r: add(p.r, scale(sub(q.r, p.r), k)), v: add(p.v, scale(sub(q.v, p.v), k)) };
+    } else if (!b.elements || !b.parent) s = { r: v3(), v: v3() };
+    else {
       const rel = stateAt(b.elements, t);
       const r = qRotate(this.def.plane, rel.r), v = qRotate(this.def.plane, rel.v);
-      const ps = m.get(b.parent)!;
-      m.set(b.id, { r: add(ps.r, r), v: add(ps.v, v) });
+      const ps = this.st(this.byId.get(b.parent)!, t);
+      s = { r: add(ps.r, r), v: add(ps.v, v) };
     }
-    this.cacheT = t; this.cache = m;
-    return m;
+    this.cache.set(b.id, s);
+    return s;
   }
 
   private lRatios = new Map<string, number>();
@@ -132,12 +156,12 @@ export class StarSystem {
     return k;
   }
 
-  stateOf(id: string, t: number): State { return this.states(t).get(id)!; }
-  posOf(id: string, t: number): Vec3 { return this.states(t).get(id)!.r; }
+  stateOf(id: string, t: number): State { this.at(t); return this.st(this.byId.get(id)!, t); }
+  posOf(id: string, t: number): Vec3 { return this.stateOf(id, t).r; }
 
   gravBodies(t: number): GravBody[] {
-    const s = this.states(t);
-    return this.gravList.map(b => ({ id: b.id, mu: G * b.mass, p: s.get(b.id)!.r, r: b.radius }));
+    this.at(t);
+    return this.gravList.map(b => ({ id: b.id, mu: G * b.mass, p: this.st(b, t).r, r: b.radius }));
   }
 
   /**
@@ -150,7 +174,8 @@ export class StarSystem {
    * y el movimiento relativo a R queda el correcto: su atracción más las mareas reales de los demás cuerpos.
    */
   frameAccel(refId: string, t: number): Vec3 {
-    const s = this.states(t);
+    this.at(t);
+    const s = { get: (id: string) => this.st(this.byId.get(id)!, t) };
     let ax = 0, ay = 0, az = 0;
     for (let b = this.byId.get(refId); b && b.parent && b.elements; b = this.byId.get(b.parent)) {
       const pb = s.get(b.id)!.r, pp = s.get(b.parent)!.r;
@@ -177,7 +202,7 @@ export class StarSystem {
 
   /** Cuerpo de referencia: el menor cuerpo masivo cuya esfera de influencia contiene x. */
   referenceBody(x: Vec3, t: number): BodyDef {
-    const s = this.states(t);
+    const s = { get: (id: string) => this.stateOf(id, t) };
     let best = this.star;
     // recorrer jerarquía: estrella → planetas → lunas
     let level: BodyDef[] = this.gravList.filter(b => b.parent === this.star.id);

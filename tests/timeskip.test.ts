@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { Simulation } from '../src/sim/simulation.ts';
 import { engageAi } from '../src/sim/aipilot.ts';
-import { skipTarget } from '../src/sim/timeskip.ts';
+import { skipTarget, skipHint } from '../src/sim/timeskip.ts';
 import { orbitSummary } from '../src/physics/kepler.ts';
 import { sub, add, scale, v3 } from '../src/core/vec3.ts';
 import { DAY } from '../src/core/units.ts';
@@ -30,11 +30,17 @@ for (const [to, name] of [['sol-e', 'Marte']] as const) {
     assert.match(sim.ai.note, /Acoplada a Selene, esperando/);
     const tg = skipTarget(sim);
     assert.ok(tg, 'hay un salto disponible');
+    // el mismo salto se anuncia en la fascia y en el HUD (sin abrir NAV)
+    const hint = skipHint(sim);
+    assert.ok(hint && hint.startsWith('⏩ Saltar'), `aviso: ${hint}`);
+    assert.match(hint, /Mayús \+ \. o NAV \[1\]/, hint);
+    assert.ok(hint.includes('hasta'), hint);
     const span = tg!.t - sim.t;
     assert.ok(span > 100 * DAY, `espera de ${(span / DAY).toFixed(0)} d`);
     const lh0 = sim.ship.lh2;
     assert.equal(sim.timeSkip(tg!.t, tg!.what), true, sim.log.at(-1)?.text);
     assert.ok(Math.abs(sim.t - tg!.t) < 1, 'llega a la hora pedida');
+    assert.equal(skipHint(sim), null, 'se acabó la espera: el aviso desaparece');
     const msg = sim.log.filter(l => l.text.startsWith('Salto de tiempo')).map(l => l.text);
     assert.match(msg[0] ?? '', /la estación mantuvo los suministros/, msg.join(' | '));
     assert.ok(sim.ship.supplies > 135, `suministros ${sim.ship.supplies.toFixed(0)} d: la estación los repone`);

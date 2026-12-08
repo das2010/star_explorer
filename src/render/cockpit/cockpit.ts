@@ -72,6 +72,8 @@ export class Cockpit {
   private scrCol = [0, 1, 2].map(() => ({ c: new THREE.Color(0.66, 0.74, 0.8), lum: 0.06 }));
   private sampleT = 0; private sampleI = 0;
   private sampleCtx: CanvasRenderingContext2D | null = null;
+  /** Muestreo en curso de cada pantalla (createImageBitmap es asincrónico: uno por pantalla a la vez). */
+  private samplePending = [false, false, false];
   private tmpC = new THREE.Color();
   /** Dirección del cuerpo de los vidrios en el marco de la cabina. */
   private winLocal = new THREE.Vector3(1, 0, 0);
@@ -545,14 +547,26 @@ export class Cockpit {
     if (wb.ang < 0.004) wb.col.setRGB(0, 0, 0);
   }
 
-  /** Mide el color medio de una pantalla principal (lienzo reducido a 8×4). */
+  /**
+   * Color medio de una pantalla (para su luz sobre la cabina): la pantalla reducida a 8×4. La reducción la hace el
+   * navegador de forma asincrónica (createImageBitmap) y sólo se leen esos 32 píxeles. Antes, drawImage del canvas de la
+   * pantalla (acelerado en la GPU) sobre uno de CPU bajaba la pantalla entera y bloqueaba el cuadro hasta tenerla: más de
+   * la mitad del JavaScript de la cabina y tirones de cientos de ms en una placa integrada. Los colores son los mismos
+   * (medido en las once pantallas); llegan uno o dos cuadros después, dentro del muestreo cada 0,2 s y su suavizado.
+   */
   private sampleScreen(scrs: Screen[], i: number) {
     const scr = scrs[i];
-    if (!scr || scr.power < 0.05) return;
+    if (!scr || scr.power < 0.05 || this.samplePending[i]) return;
     if (!this.sampleCtx) { const c = document.createElement('canvas'); c.width = 8; c.height = 4; this.sampleCtx = c.getContext('2d', { willReadFrequently: true }); }
     const x = this.sampleCtx; if (!x) return;
-    x.drawImage(scr.canvas, 0, 0, 8, 4);
-    const d = x.getImageData(0, 0, 8, 4).data;
+    this.samplePending[i] = true;
+    createImageBitmap(scr.canvas, { resizeWidth: 8, resizeHeight: 4, resizeQuality: 'low' })
+      .then(bm => { try { x.clearRect(0, 0, 8, 4); x.drawImage(bm, 0, 0); this.applySample(i, x.getImageData(0, 0, 8, 4).data); } finally { bm.close(); } })
+      .catch(() => { /* pantalla sin contenido todavía: se vuelve a intentar en el próximo muestreo */ })
+      .finally(() => { this.samplePending[i] = false; });
+  }
+
+  private applySample(i: number, d: Uint8ClampedArray) {
     let r = 0, g = 0, b = 0;
     for (let k = 0; k < d.length; k += 4) { this.tmpC.setRGB(d[k] / 255, d[k + 1] / 255, d[k + 2] / 255, THREE.SRGBColorSpace); r += this.tmpC.r; g += this.tmpC.g; b += this.tmpC.b; }
     const n = d.length / 4; r /= n; g /= n; b /= n;

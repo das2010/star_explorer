@@ -28,7 +28,9 @@ export const newAutopilot = (): AutopilotState => ({ point: 'hold', trans: 'off'
 /** Contexto de navegación estimada que el asistente necesita (calculado por la simulación desde el MODELO). */
 export interface NavContext {
   vRelRef: Vec3; rRelRef: Vec3;          // respecto del cuerpo de referencia elegido
-  target: { rRel: Vec3; vRel: Vec3; portAxis?: Vec3 } | null; // objetivo relativo a la nave (estimado)
+  /** Objetivo relativo a la nave (estimado). En una estación: el eje del puerto, su velocidad angular inercial `omega`
+   *  (el eje mira en sentido opuesto al cuerpo que orbita y gira con la órbita) y la distancia `arm` del centro al puerto. */
+  target: { rRel: Vec3; vRel: Vec3; portAxis?: Vec3; omega?: Vec3; arm?: number } | null;
   nodeDir: Vec3 | null;                  // dirección inercial del Δv de la maniobra
   /** Unitario hacia la estrella (para la sombra del tanque); null en tránsito. */
   starDir?: Vec3 | null;
@@ -168,7 +170,7 @@ export function autopilotControls(ap: AutopilotState, s: ShipState, pilot: Contr
     } else if (ap.trans === 'approach' || ap.trans === 'station') {
       const fwdNow = qRotate(s.q, v3(1, 0, 0));
       const alignErr = nav.target.portAxis ? Math.acos(clamp(-dot(fwdNow, norm(nav.target.portAxis)), -1, 1)) * 57.2958 : 0;
-      const g = approachGuidance(nav.target.rRel, nav.target.vRel, nav.target.portAxis ?? null, ap.trans === 'station', alignErr, !!ap.retreat);
+      const g = approachGuidance(nav.target.rRel, nav.target.vRel, nav.target.portAxis ?? null, ap.trans === 'station', alignErr, !!ap.retreat, nav.target.omega ?? null, nav.target.arm ?? 0);
       ap.retreat = g.retreat;
       aWant = g.aWant;
       status += ` · ${g.label}`;
@@ -215,14 +217,21 @@ const HOLD = 12;       // m: punto de espera antes del contacto final
  * rRel: puerto − nariz; vRel: v_objetivo − v_nave; axis: eje del puerto hacia afuera.
  * Corredor cónico: fuera del cono la nave va primero a un punto de espera sobre el eje (sin cruzar la estación);
  * dentro, cierra a lo largo del eje corrigiendo la deriva lateral con una velocidad acotada.
+ *
+ * El corredor está fijo al eje del puerto, que gira con la órbita de la estación a `omega` (rad/s, inercial): las
+ * velocidades se comparan en ese marco rotante. Un punto del eje a una distancia x del centro se mueve de costado a
+ * ω·x: en Umbral (órbita de un día) son 0,07 m/s a 1 km, pero a 400 km de Marte (órbita de 2 h) son 0,9 m/s, tanto como
+ * la velocidad de cierre: medida en el marco inercial, la nave no podía quedarse en el corredor. `arm` es la distancia
+ * del centro de la estación al puerto (vRel es la del centro).
  */
-export function approachGuidance(rRel: Vec3, vRel: Vec3, portAxis: Vec3 | null, station: boolean, alignErr = 0, retreating = false): { aWant: Vec3; label: string; phase: string; retreat: boolean } {
+export function approachGuidance(rRel: Vec3, vRel: Vec3, portAxis: Vec3 | null, station: boolean, alignErr = 0, retreating = false, omega: Vec3 | null = null, arm = 0): { aWant: Vec3; label: string; phase: string; retreat: boolean } {
   const axis = portAxis ? norm(portAxis) : norm(scale(rRel, -1));
   const p = scale(rRel, -1);                      // nave relativa al puerto
   const along = dot(p, axis);
   const lat = sub(p, scale(axis, along));
   const latD = len(lat);
-  const vShip = scale(vRel, -1);                  // velocidad de la nave relativa al objetivo
+  // velocidad de la nave relativa al punto del marco rotante donde está (sin rotación: relativa al objetivo)
+  const vShip = omega ? sub(scale(vRel, -1), cross(omega, add(p, scale(axis, arm)))) : scale(vRel, -1);
   let vDes: Vec3, phase: string, retreat = retreating;
   if (station) {
     const e = sub(scale(axis, 30), p);

@@ -8,6 +8,7 @@ import { G, AU, M_EARTH, R_EARTH, M_JUP, R_JUP, DEG, L_SUN } from '../core/units
 import { stellarFromSpectral } from './stellar.ts';
 import type { SystemDef, BodyDef } from './system.ts';
 import type { CatalogStar } from './universe.ts';
+import { SOL_SERVICE, serviceOrbitRadius, serviceId, bareName } from './serviceStations.ts';
 
 /** Estrellas del catálogo que ya tienen un sistema del escenario. */
 export const CATALOG_SYSTEMS: Record<string, string> = { 'hd-191408': 'hr7703', 'hd-191849': 'gj784' };
@@ -230,6 +231,21 @@ export function systemFromCatalog(st: CatalogStar): SystemDef {
       bodies.push({ id, name, kind: 'station', parent: pri, mass: 2.4e6, radius: 45, provenance: 'escenario',
         lagrange: { primary: pri, secondary: sec, point: 1 },
         surface: { albedo: 0.55, emissivity: 0.8, composition: ['tanques de LH₂', 'aislamiento multicapa', 'celosía', 'brazo robótico'], crossSection: 1_800 } });
+    }
+    // estaciones de servicio automáticas en órbita de cada planeta y de cada luna principal (serviceStations.ts): circular,
+    // en el plano del ecuador del cuerpo (las lunas sincrónicas lo tienen en el de su órbita), con la fase de una semilla
+    // propia de cada una. Van al final para no cambiar el orden ni las semillas de lo demás
+    for (const [bodyId, label] of SOL_SERVICE) {
+      const b = bodies.find(x => x.id === bodyId), p = b?.parent ? bodies.find(x => x.id === b.parent) : undefined;
+      if (!b || !p || !b.elements) continue;
+      const rOrb = serviceOrbitRadius(b, p);
+      if (rOrb === null) continue;
+      const rs = mulberry(hashSeed('servicio:' + bodyId));
+      const pl = b.kind === 'planet' && b.surface.pole ? moonPlane(b.surface.pole, 0, rs() * 360) : { i: b.elements.i / DEG, raan: b.elements.raan / DEG };
+      const M_SRV = 1.2e6;
+      bodies.push({ id: serviceId(bodyId), name: `Estación de servicio ${bareName(label)}`, kind: 'station', parent: bodyId, mass: M_SRV, radius: 45, provenance: 'escenario',
+        elements: el(rOrb, 0.0005, pl.i, pl.raan, rs() * 360, rs() * 360, b.mass, M_SRV),
+        surface: { albedo: 0.55, emissivity: 0.8, composition: ['tanques de LH₂ e hidracina', 'aislamiento multicapa', 'celosía', 'brazo robótico'], crossSection: 1_800 } });
     }
   } else {
     const named = st.pl ?? [];

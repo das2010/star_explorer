@@ -43,7 +43,7 @@ Cada sistema del juego declara en qué categoría vive. La interfaz respeta esta
 | Planetas y lunas sobre órbitas keplerianas fijas (cónicas anidadas) | Las efemérides no derivan numéricamente; la nave sí se integra con N cuerpos. Las decisiones de encuentro dependen de la nave, no de perturbaciones seculares de los planetas. |
 | Planetas del Sol con sus elementos orbitales reales (J2000, eclíptica; Standish/JPL), propagados con el movimiento medio hasta MT 0 = año 2384 (sin las variaciones seculares de ϖ y Ω, décimas de grado por siglo) | Antes eran generados (e = 0,02, inclinaciones de ~2,7° con nodos al azar): la Tierra y Marte quedaban a 4,1° en vez de 1,85° y toda ventana costaba de 1,7 a 2 veces lo real. Las partidas guardadas antes (versión 1) se trasladan al cargar: la nave en vuelo junto a un planeta y la salida planificada de un pliegue hacia el Sol se mueven con el planeta, el modelo toma las efemérides nuevas y un plan del piloto IA en el sistema solar se descarta con un aviso. |
 | Corrección del marco para la nave (`StarSystem.frameAccel`): a = Σ g(x) + [a_rieles(R) − Σ_{b≠R} g_b(R)], con R su cuerpo de referencia | Sobre rieles la Tierra no cae hacia la Luna, la Luna no siente la marea del Sol y la estrella no se mueve por los planetas. Sin la corrección, la nave sentía esas atracciones de lleno respecto de su referencia (≈ 3·10⁻⁵ m/s² cerca de la Tierra o de la Luna, 20 veces la marea real). Con ella, el movimiento relativo a R es dos cuerpos más las mareas reales. |
-| Las estaciones libres (Selene, Umbral) también van sobre rieles keplerianos, sin las mareas. A menos de 100 km de una, la corrección del marco se toma respecto de la estación: a = Σ g(x) + [a_rieles(S) − Σ g(S)]. Entre 100 y 300 km se apaga con un suavizado C¹ (`sim/shiparc.ts`) | La nave sí siente las mareas y la estación no: la marea de la Tierra a 5000 km de la Luna (≈ 7·10⁻⁵ m/s²) separaba 22 km por día de Selene a una nave puesta en su mismo estado. Con la corrección local, cerca de la estación el movimiento relativo es su atracción diferencial exacta: la nave co-ubicada la acompaña (< 1 m en 24 h, test) y una 200 m más afuera deriva como derivaría de verdad, con un error del 1 % (test). Más allá de 300 km la nave siente las mareas y la estación no: alrededor de Selene, unos 20 km por día de diferencia entre la órbita de la estación y la que tendría con mareas, que el encuentro corrige de cerca. Los depósitos de los puntos de Lagrange no la llevan: sostienen su posición con propulsores, y una nave libre a su lado deriva de verdad. |
+| Las estaciones libres (Selene, Umbral y las estaciones de servicio del Sistema Solar) también van sobre rieles keplerianos, sin las mareas. A menos de 100 km de una, la corrección del marco se toma respecto de la estación: a = Σ g(x) + [a_rieles(S) − Σ g(S)]. Entre 100 y 300 km se apaga con un suavizado C¹ (`sim/shiparc.ts`) | La nave sí siente las mareas y la estación no: la marea de la Tierra a 5000 km de la Luna (≈ 7·10⁻⁵ m/s²) separaba 22 km por día de Selene a una nave puesta en su mismo estado. Con la corrección local, cerca de la estación el movimiento relativo es su atracción diferencial exacta: la nave co-ubicada la acompaña (< 1 m en 24 h, test) y una 200 m más afuera deriva como derivaría de verdad, con un error del 1 % (test). Más allá de 300 km la nave siente las mareas y la estación no: alrededor de Selene, unos 20 km por día de diferencia entre la órbita de la estación y la que tendría con mareas, que el encuentro corrige de cerca. Los depósitos de los puntos de Lagrange no la llevan: sostienen su posición con propulsores, y una nave libre a su lado deriva de verdad. |
 | Las pistas de los planetas y lunas del Sistema Solar casi no tienen ruido de proceso (10⁻¹⁴ contra 10⁻⁶ m²/s³) | Son las efemérides de la humanidad, con errores de km en décadas. Con el ruido de un cuerpo medido por la nave, en un año la σ de Venus llegaba a ≈ 100 000 km y el piloto IA la quería medir sin fin, desde lejos, hasta rendirse a las 40 observaciones en medio del crucero. |
 | El modelo de navegación propaga cada cuerpo con μ = G(M_padre + m) | Es el problema de dos cuerpos: sin la masa propia, el período de la Luna salía un 0,6 % largo y su predicción se corría ≈ 600 km por día (110 000 km en dos meses; la nave en órbita lunar se creía fuera de la esfera de la Luna). |
 | Integrador Dormand-Prince 5(4) adaptativo para la nave, por el método de Encke: se integra sólo la desviación respecto de la cónica osculadora alrededor del cuerpo de referencia, en coordenadas relativas a él (`sim/shiparc.ts`). Durante el empuje se usan pasos fijos cortos. Un paso que el control lleva a su mínimo (1 ms) sin cumplir la tolerancia se acepta, pero se cuenta y se avisa en la bitácora (test) | Antes la tolerancia se escalaba a la posición heliocéntrica, ≈ 1,5 m por paso junto a la Tierra y ≈ 45 m junto a Neptuno: una órbita de 2100 km a ×100 000 se corría ≈ 0,9 km en 10 días. Ahora se corre metros (test). El estado se guarda absoluto, con el ulp de la posición del sistema: ≈ 1 mm a 30 UA. |
@@ -242,6 +242,7 @@ src/
   science/    hipótesis y evidencia
   sim/        bucle maestro, aceleración temporal, eventos, guardado
   mission/    guion de la expedición
+  economy/    contratos, libro contable, precios, costos y mejoras (lee la simulación; ver §14)
   render/     Three.js: la ventana (lo que la luz muestra) y la cabina 3D (cockpit/: modelo, instrumentos, cabeza, HUD)
   ui/         consolas de la cabina y sus paneles (sólo leen MODELO y telemetría)
   audio/      sonido sintetizado y sonificaciones
@@ -269,6 +270,9 @@ src/
 | Regreso | Salto corto a la esfera de Ceniza con v_rel < 100 m/s (R5); Lambert vs. propagación; aproximación desde 3 km hasta el acople |
 | Aceleración temporal | Mismo resultado a ×1 y ×1000 en crucero; corte en eventos |
 | Guardado | Guardar → cargar → avanzar = avanzar sin guardar |
+| Economía (`economy.test.ts`) | Saldo = Σ asientos; un cobro pendiente se acredita una vez (también tras saltos de años); hitos sin doble pago al guardar y cargar; transmisión con demora d/c y su factor; compras por kg transferido; factura del remolque; tablón determinista y sin masa ni corredor para estrellas múltiples; contratos de masa que piden el radio medido con la cámara; regalías programadas una sola vez; migración de partidas v 2; mejoras que rehacen SHIP; calibración |
+| Atajos de rendimiento (`perfEquivalence.test.ts`) | Estados de los cuerpos pedidos de a uno idénticos al cálculo completo (también los de Lagrange y en el orden de siempre); `predictRV` igual a `predict` en todas las pistas; la rotación perifocal cacheada sigue a los elementos si cambian |
+| Estaciones de servicio (`serviceStations.test.ts`) | Una por planeta y luna principal (salvo la Luna, Fobos y Deimos); órbitas sobre la alta atmósfera y dentro de 0,45 radios de Hill; ficha en `STATIONS` y pistas en el modelo, también al cargar partidas viejas; acople, cuenta de puerto y LH₂ a su precio, sin tablón; el piloto IA acopla a 400 km de Marte y a 20 km de Mimas (guiado en el marco rotante del puerto) |
 
 ### 10.1 La cabina
 
@@ -804,6 +808,33 @@ En este equipo el tiempo de GPU es ruidoso (la comparte el resto de la aplicaci�
     Lo que convierte medidas en píxeles usa la escala efectiva: el tamaño de las estrellas y partículas, el alto en px de la cabina, el recorte del vidrio visto desde afuera, y las lámparas de la estación y el halo del anillo (que leen el viewport actual). Medido con cambios de escala seguidos: el cuadro del cambio pasó de 129–185 ms a 8–28 ms, lo mismo que un cuadro normal, y la imagen es la misma.
   * Estrellas y partículas se dimensionan con la resolución efectiva. El contador de rendimiento muestra la escala cuando es menor que 100 %.
 
+**Cuarta ronda: simulación, compilación de sombreadores y cabina** (tres olas medidas en la Intel Iris Xe, sin cambiar la física ni la imagen).
+
+1. **CPU de la simulación.** Un perfil en órbita de Europa a ×1000 mostró que el 38 % se iba en calcular el estado de todos los cuerpos del sistema en cada evaluación del integrador, y el 24 % en elegir el cuerpo de referencia propagando pistas del modelo con su covarianza.
+   * **Estados por cuerpo** (`StarSystem.stateOf`): cada cuerpo se calcula recién cuando se pide, con sus ancestros y las mismas operaciones. La gravedad pide unos 30 cuerpos con masa; el Sol tiene 63 contando las estaciones.
+   * **Estaciones al alcance:** el integrador sólo considera las estaciones libres que pueden quedar a menos de `STATION_FADE` durante el arco. La cota es física: v_rel·Δt + ½·60 m/s²·Δt². Las demás aportaban exactamente cero.
+   * **`predictRV`:** posición y velocidad del modelo sin la covarianza (una propagación en lugar de siete). La usan la referencia y las esferas de influencia, que no miran la σ.
+   * **Rotación perifocal cacheada** por objeto de elementos, rehecha si cambia un ángulo.
+   * Resultado, comprobado bit a bit contra el código anterior en cinco escenas (Europa ×1000, Marte ×10000, Selene ×1000, Umbral y el acople del piloto IA en Marte) y con `tests/perfEquivalence.test.ts`:
+
+     | Escena (ms de simulación por cuadro) | Antes | Después |
+     |---|---|---|
+     | Órbita de Europa ×1000 | 3,4 | 0,94 |
+     | Órbita de Marte ×10000 | 4,0 | 1,08 |
+     | Órbita de la Tierra ×1 | 0,96 | 0,44 |
+     | Selene acoplada ×1000 | 1,0 | 0,42 |
+
+2. **Compilación de sombreadores.** La precarga en Umbral tardaba 93 s en frío: se compilan unos 400 programas, y el de planeta rocoso cuesta 15–19 s en D3D11. La caché de programas de Chrome es por código fuente (una fuente repetida enlaza en 15 ms), pero three.js inserta el nombre del material en el código (`#define SHADER_NAME`). Con un nombre por cuerpo (`planeta ceniza`, `planeta ascua`…), cada planeta y cada luna compilaba su propio programa idéntico.
+   * Ahora el nombre es común por variante (`planeta`, `atmósfera`, `anillos`) y el cuerpo queda en `userData.body`.
+   * Precarga en Umbral: 93 → 77 s en frío y 78 → 62 s en caliente.
+   * En el juego, al llegar a Marte, el primer cuadro pasaba de 45 s a 25 s, y la primera vista de Titán de 4,8 s a 0,24 s.
+   * **Probado y descartado:**
+     * Bucles con límite dinámico: la misma compilación (14,6 contra 15 s). El costo no está en desenrollarlos.
+     * Compilar en segundo plano en la pantalla de inicio: sin dibujar no cambia el fondo, pero el estado de la cabina encendida no se puede reproducir sin que se vea. Se compilaban ≈ 60 programas que la precarga no usaba, y sólo mejoraba si el jugador esperaba más de un minuto y medio.
+3. **Cabina: color de las pantallas sin bloquear.** La luz que cada pantalla derrama sobre la cabina sale de su color medio, muestreado cada 0,2 s. `drawImage` del canvas de la pantalla (acelerado en la GPU) sobre uno de CPU bajaba la pantalla entera y bloqueaba el cuadro: era el 58 % del JavaScript de la cabina y dejaba tirones de 0,4–0,9 s.
+   * Ahora la reducción a 8×4 la hace `createImageBitmap` de forma asincrónica. Los colores son los mismos en las once pantallas (diferencia 0,0000) y llegan uno o dos cuadros después, dentro del suavizado.
+   * Comparado en la misma sesión: el peor cuadro baja de 600–880 ms a 210–310 ms y el tiempo total queda igual o un 5–24 % menor. La mediana sube porque el trabajo de la GPU ya no se acumula hasta el tirón.
+
 ### 10.3 Objetivo y piloto IA (`sim/aipilot.ts`)
 
 **Elegir el objetivo.** Tab recorre los contactos del sistema del más cercano al más lejano; un clic sobre un contacto en el cielo lo elige, en la cabina o en la vista exterior (el contacto más cercano al puntero, a menos de 30 px). La consola NAV tiene la lista con tipo, estado y distancia. En modo normal el HUD muestra todos los contactos como rombos tenues con su nombre; el modo técnico agrega incertidumbre y antigüedad.
@@ -1046,6 +1077,16 @@ En este equipo el tiempo de GPU es ruidoso (la comparte el resto de la aplicaci�
     * carga del tanque central y de la hidracina;
     * suministros completos en dos días.
   * **Recarga automática:** acoplado por el piloto IA, todo eso se pide solo, y no planifica la salida hasta terminar la recarga.
+* **Estaciones de servicio** (`universe/serviceStations.ts`, `stations.ts`, `stationOps.ts`). Una estación automática en órbita de cada planeta y de cada luna principal del Sistema Solar: 26 en total, 8 en planetas y 18 en lunas.
+  * **Excepciones:** la Luna ya tiene a Selene, que es tripulada. Fobos y Deimos no tienen dónde orbitarlas: su esfera de Hill (16 y 21 km) apenas supera su tamaño (11 y 6 km), y la órbita más baja posible no entra en la zona estable.
+  * **Órbitas** (circulares, en el plano del ecuador del cuerpo, con la fase de una semilla propia):
+    * planetas rocosos: 400 km de altitud, como la ISS, por encima de la alta atmósfera (≈ 170 km en Venus, la Tierra y Marte);
+    * gigantes: lejos de los cinturones de radiación y de los anillos, por fuera de las lunas grandes. Júpiter a 2,5 millones de km (35 radios, por fuera de Calisto); Saturno a 2 millones, entre Titán y Jápeto; Urano a 700 000 km; Neptuno a 500 000 km, entre Tritón y el periastro de Nereida;
+    * lunas: una décima del radio de altitud, entre 20 y 300 km, y 200 km por encima de la alta atmósfera (Titán, a 1 385 km). La órbita tiene que quedar dentro de 0,45 radios de Hill, el límite de las órbitas prógradas estables. La más ajustada es Mimas, con 0,43.
+  * **Como los depósitos:** el mismo modelo, el mismo puerto (a 45 m del centro) y el mismo brazo; baliza de 1 millón de km; LH₂, hidracina, suministros, refrigerante, sondas y dron; reparaciones robóticas. El piloto IA pide la recarga al acoplar.
+  * **A diferencia de los depósitos:** no tienen tanques desmontables (los de la Albatros sólo se cambian en los depósitos de Lagrange), ni tablón de contratos, ni mejoras. El planificador de viajes no las usa como escala de recarga, porque decide por los puntos de Lagrange.
+  * **En el modelo de navegación:** entran con las efemérides del Sol al crear la partida y al cargarla, también en las partidas guardadas antes de que existieran.
+  * **Guiado de acople en órbitas rápidas:** el corredor del puerto está fijo al eje del puerto, que mira en sentido opuesto al cuerpo y gira con la órbita a ω = r × v / r². Un punto del eje a 1 km se corre de costado a ω·1 km: en Umbral son 0,07 m/s, pero a 400 km de Marte (órbita de 2 h) son 0,9 m/s, tanto como la velocidad de cierre. El guiado compara las velocidades en ese marco rotante (`approachGuidance`). Antes, a 400 km de Marte, la nave pasaba horas entrando y saliendo del corredor sin acoplar; ahora acopla en ≈ 1,2 h desde 30 km, a 0,07 m/s y 0,2° (test, también a 20 km de Mimas).
   * **Planificación:** alrededor de su primario. El L1 Tierra–Luna queda apenas dentro de la esfera de la Luna, pero lo que manda ahí es la Tierra.
 * **Lo que aprendió el piloto IA para viajar entre depósitos:**
   * **Encuentro:** los saltos cortos hacia un depósito, y las correcciones de la transferencia, se calculan por disparo numérico con el modelo (`nav/shoot.ts`: movimiento relativo al planeta con las mareas de la luna y del Sol). Clohessy-Wiltshire y Lambert alrededor del planeta no ven a la luna, que en la última hora desvía cientos de km. Si Newton no converge, hay continuación: las mareas crecen de a poco desde cero.
@@ -1231,3 +1272,98 @@ Probado aparte:
 * Sin N cuerpos para planetas, sin atmósferas para aerofrenado ni aterrizajes.
 * El modelo de navegación es un EKF por cuerpo, no un ajuste orbital global.
 * La galaxia fuera del vecindario de Imperial no tiene datos estelares individuales.
+
+## 14. Economía de contratos (`src/economy/`)
+
+La nave trabaja como un **contratista**: una agencia o un consorcio (siempre ficticios) le encarga un trabajo y le paga contra **entregables verificables con el estado de la simulación**, como los pasos de la misión guiada. La tripulación compra en las estaciones lo que consume y paga averías, remolques y tasas de puerto. No hay puntajes, multiplicadores, medallas ni recompensas al azar: todo crédito (₡, entero) que entra o sale es un **asiento** del libro (`ledger.ts`) con su concepto, su fecha de misión (MT), su número de comprobante y el contrato al que se imputa. El saldo es siempre la suma de los asientos (test).
+
+La economía **lee** la simulación y no cambia su física. Las únicas excepciones son acciones explícitas del jugador: comprar consumibles, pagar reparaciones, instalar mejoras y subir o bajar la carga de un contrato de transporte (que pesa y baja el Δv).
+
+### 14.1 La información vale cuando llega
+
+Es la regla central del juego (§4) expresada en dinero. Un hito de datos se **cumple** donde se mide (la masa de GJ 784 al salir del pliegue, las efemérides de Cierzo con σ < 150 000 km) y queda **a bordo**. **Vale** cuando lo recibe quien lo compró:
+
+* **Entregado en el puerto** de la estación de entrega (al acoplar, por sus medios o remolcada): paga el total, más la prima por calidad si la tiene.
+* **Transmitido** con la orden «Transmitir datos»: paga una fracción (el *factor de transmisión*, porque se envían productos comprimidos y no los registros crudos), y el cobro queda **pendiente hasta que la señal llega**, MT + d/c. De GJ 784 a Umbral son 3,22 años, casi siempre después del plazo, así que además se cobra la multa por demora.
+
+Los cobros pendientes (datos transmitidos, regalías) se acreditan una sola vez, con la hora de llegada de la señal, aunque un salto de tiempo los pase de largo (test). Lo transmitido ya no se puede entregar en el puerto.
+
+### 14.2 Contratos
+
+Un contrato (`contracts.ts`) se guarda como datos: cliente, estación de entrega, anticipo, plazo y gracia, hitos con su pago, factor de transmisión, multa por día de demora con tope, política de abandono y seguro opcional. Sus condiciones, funciones puras sobre `sim`, se reconstruyen al cargar. Estados: ofrecido, aceptado, cumplido, vencido o rescindido. Después del plazo, la entrega se acepta con multa hasta la gracia; pasada la gracia, el contrato vence. Al vencer o rescindirlo se cobra lo entregado y, si el contrato lo dice, se devuelve la parte del anticipo no justificada.
+
+| Tipo | Entregable (condición verificable) | Estado |
+|---|---|---|
+| Expedición Golondrina | Tránsito a GJ 784; masa de GJ 784 (σ < 1 % en `kb.starMass`); Cierzo observado con σ < 150 000 km (prima por σ); hipótesis de Ámbar resueltas (≥ 2, con evidencia de ≥ 2 instrumentos propios; prima si se resuelven las cuatro); regreso al puerto de partida; salvamento opcional de la Petrel (40 % de su valor declarado) | Implementado. Los `STEPS` de `mission.ts` siguen iguales; el contrato va encima |
+| Efemérides | Un cuerpo con nombre observado con σ ≤ la pedida, o N planetas de un sistema sin planetas conocidos | Generado |
+| Masa y radio estelar | σ relativa de la masa ≤ 0,5 % o 0,3 % y del radio ≤ 1 %. La masa la mide la salida del pliegue (≈ 0,1 %); el radio pide apuntar la cámara a la estrella desde dentro del sistema (diámetro aparente y distancia), porque el catálogo lo da con 10–15 %. Así no alcanza con pasar por la estrella en una escala: hay que observarla. Los contratos de masa aceptados antes de este cambio no piden el radio | Generado |
+| Corredor | Umbral explícito para saltar con seguridad: masa ≤ 0,3 % y todos los planetas conocidos del sistema con σ ≤ 50 000 km (al menos dos, si los hay). Paga además una regalía por uso: cobros pendientes programados cada 120 días, hasta 10. Se programan una sola vez por contrato, con la primera entrega de sus datos | Generado |
+| Transporte | La carga (kg) sube a bordo al aceptar y se paga al entregarla en la estación de destino. El viaje de la Albatros (relevo del depósito de Neptuno y regreso) es un transporte con entregas en `dep-neptuno` y `dep-tierra`, verificado con `flags['alb:neptuno']` y `flags['alb:vuelta']` | Generado y de guion |
+| Investigación | Hipótesis resueltas con evidencia de ≥ 2 instrumentos | Dentro de la Expedición (es la única investigación del juego) |
+| Salvamento | Objeto recuperado y entregado en el puerto (la Petrel) | Dentro de la Expedición |
+| Despliegue | Sonda dejada en una órbita con tolerancias de a, e o altitud | **Diseñado, sin implementar**: las sondas de la simulación (`ProbeFlight`) vuelan hasta un blanco y se pierden; no tienen estado orbital que verificar. Hace falta una sonda o baliza como cuerpo propagado |
+| Asistencia | Llegar junto a una nave sin propulsión y llevarla al puerto | **Diseñado, sin implementar**: no hay naves sin propulsión en la simulación (la Petrel es una sonda y entra como salvamento) |
+
+**Tablón.** Cada estación ofrece de 3 a 5 contratos, que se renuevan cada 30 días MT. El tablón depende sólo de la estación, del período, de la nave y del catálogo: cada estrella usa su semilla fija (la misma familia de semillas que `procedural.ts`), así que dos partidas nuevas, o una guardada y cargada, ven las mismas ofertas (test). El tipo, el cuerpo, la precisión pedida, el pago y el plazo salen de esa semilla y de la dificultad: `D = 0,6·escalas + d/10 ly + factor espectral` (0 para las enanas M, 0,8 para gigantes, enanas blancas o marrones). El pago base se multiplica por 1 + D; el riesgo es bajo por debajo de 1,5 y alto desde 3.
+
+Como aproximación declarada, el tablón sólo ofrece relevamientos posibles: el generador sabe cuántos planetas tiene el sistema.
+
+**Estrellas múltiples.** El catálogo registra 267 sistemas con componentes (por ejemplo, 36 Ophiuchi: K2V+K1V+K5V), pero el generador modela una sola estrella, y la salida del pliegue mediría la masa de todo el sistema. Por eso el tablón no ofrece masa ni corredor para ellas: sólo efemérides de sus planetas y transporte. Si una estrella no admite ningún trabajo, cede su lugar a otra candidata, y el tablón sigue teniendo de 3 a 5 ofertas (test).
+
+**Antecedentes.** Se registran los contratos cumplidos (a tiempo o no), los vencidos, los rescindidos y los remolques. Los contratos de más valor (≥ ₡ 100 000) y los corredores piden antecedentes, como en una licitación: «se requieren 2 levantamientos cumplidos a tiempo». La interfaz los muestra como un historial, no como un nivel.
+
+**Saldo negativo.** Es deuda con la estación base. Mientras dura, el tablón sólo muestra contratos de bajo riesgo y la estación no vende mejoras. Nunca bloquea el juego.
+
+### 14.3 Costos
+
+Se cobra sólo cuando hay una transacción real (`costs.ts`):
+
+* **Compras:** al acoplar se abre la cuenta de puerto. Lo que entregan las líneas en `stationService` (LH₂, hidracina, LH₂ y estructura de los tanques del brazo robótico) se factura al detenerse o completarse cada trasvase. Antes de empezar se muestra el costo estimado: en el botón, en el panel del depósito y, desde la sala de mando de la estación, en el registro al abrirse la línea. Los suministros que la estación repone se cobran por lo que subió la reserva de a bordo, porque acoplada se reponen solos y un salto de tiempo acoplado los extrapola.
+* **Tasa de puerto:** por día acoplada, liquidada al desacoplar. Cubre amarre, umbilical y lo que la tripulación consume acoplada.
+* **Reparaciones:** en el puerto, por componente que no está en servicio pleno (un componente degradado cuesta la mitad). El parche del dron en vuelo sólo gasta repuestos (30 % del precio), que se reponen y se pagan en el próximo puerto.
+* **Reposición** de sondas, del dron perdido y del refrigerante (lazos y reserva).
+* **Remolque:** factura al completarse en `stepTug`: fijo + horas desde el pedido + km hasta la nave. Si el contrato está asegurado, la póliza devuelve el siniestro menos la franquicia.
+* **Dosis:** por encima de 250 mSv, la tripulación queda en licencia médica (30 días + 0,2 días por mSv de exceso) sin aceptar contratos nuevos. No hay multa en dinero.
+* **Seguro opcional:** prima del 4 % del contrato al aceptar, o antes del primer hito acoplada en la estación de entrega. Cubre reparaciones y remolque, con una franquicia de ₡ 10 000.
+
+La ebullición y el propulsante gastado de más no se cobran aparte: se pagan al reponerlos. La **liquidación** del contrato (en el informe de la expedición) suma lo cobrado y lo gastado imputado a él, por concepto, y muestra el propulsante a reponer. Lo que se repone en la escala donde termina un contrato se imputa a ese contrato. La carga inicial de la Expedición la provee el cliente.
+
+| Precio | Umbral (frontera) | Selene | Depósitos | Estaciones de servicio |
+|---|---|---|---|---|
+| LH₂ | ₡ 2,00/kg | ₡ 1,20/kg | ₡ 1,00/kg | ₡ 1,40/kg |
+| Hidracina | ₡ 20/kg | ₡ 12/kg | ₡ 12/kg | ₡ 15/kg |
+| Soporte vital | ₡ 45/día·tripulante | ₡ 30 | ₡ 30 | ₡ 36 |
+| Tasa de puerto | ₡ 600/día | ₡ 400/día | ₡ 150/día | ₡ 200/día |
+| Remolque | ₡ 50 000 + ₡ 500/h + ₡ 0,05/km | ₡ 40 000 + ₡ 400/h + ₡ 0,04/km | ídem Selene | ₡ 45 000 + ₡ 450/h + ₡ 0,045/km |
+| Reparaciones | ×1,5 | ×1 | ×1 | ×1,3 (robóticas) |
+
+Umbral está a 3 ly de cualquier otra estación y trae casi todo por pliegue. Selene produce LH₂ con el hielo polar de la Luna. Las estaciones de servicio se abastecen desde los depósitos, así que el LH₂ y la hidracina llevan el flete, y sus reparaciones las hacen robots. Todos los valores salen de un solo objeto, `ECON` en `prices.ts`.
+
+### 14.4 Mejoras
+
+Pocas y realistas (`upgrades.ts`). Se pagan y se instalan acoplada: la nave queda retenida los días del trabajo, el MT corre (se salta si se puede) y la tasa de puerto también.
+
+* **Tanque de LH₂ ampliado** (₡ 110 000, 6 días): 36 t en lugar de 30, con 900 kg de estructura. Cambian la inercia seca y la del propulsante.
+* **Radiadores reforzados** (₡ 65 000, 3 días): perforan dos de cada cinco impactos; 350 kg.
+* **Detector infrarrojo de bajo ruido** (₡ 45 000, 2 días): el ruido térmico baja al 60 %.
+* **Dron de repuesto** (₡ 50 000, 1 día): queda listo si se pierde el primero; 180 kg.
+* **Bahía de sondas ampliada** (₡ 40 000, 1 día): entran cuatro sondas; 60 kg.
+
+`applyUpgrades` parte de la nave de serie (`selectShip`) y aplica las instaladas en orden, así que al cargar una partida SHIP y la inercia quedan iguales que al guardarla. Más masa seca es menos Δv con la misma carga (test). Con los paneles de serie, el sorteo de impactos no cambia.
+
+### 14.5 Calibración
+
+Verificada con estados sintéticos del recorrido de referencia (§9.1: ≈ 26 t de LH₂ con el encuentro final, ≈ 300 kg de hidracina, ≈ 40 días, un radiador parchado por el dron y reposición completa en Umbral al volver):
+
+| Relación | Resultado |
+|---|---|
+| Expedición limpia (regreso por sus medios, Petrel recuperada, hipótesis resueltas): ganancia neta positiva que alcanza para una mejora intermedia | ≈ ₡ 287 000 netos; las mejoras intermedias cuestan ₡ 45 000–65 000 |
+| La misma expedición remolcada desde 700 000 km: claramente menor, no ruinosa | ≈ ₡ 215 000 (≈ 75 % de la limpia; el remolque cuesta ≈ ₡ 90 000 y ahorra ≈ 7 t de LH₂) |
+| Llenar los 30 t de LH₂ en Umbral: parte significativa del contrato (15–35 %) | ₡ 60 000 contra ₡ 280 000: ≈ 21 % |
+| Transmitir los datos de GJ 784 en vez de traerlos | El 35 % de su valor, 3,22 años después, y con multa por demora (tope ₡ 40 000) |
+
+Pagos de la Expedición: anticipo ₡ 60 000; tránsito ₡ 30 000, masa ₡ 40 000, Cierzo ₡ 50 000, Ámbar ₡ 60 000, regreso ₡ 40 000; primas por calidad de hasta el 25 % en Cierzo y Ámbar; Petrel ₡ 60 000. Plazo: 365 días con 365 de gracia y ₡ 400 por día de demora. Saldo de apertura: ₡ 20 000.
+
+### 14.6 Guardado y partidas viejas
+
+La economía (libro, contratos, antecedentes, mejoras, licencia, cuenta de puerto) se guarda con la partida desde la versión 3. Una partida de antes (v ≤ 2) recibe una economía coherente con su progreso: el saldo de apertura, el contrato del guion aceptado en MT 0 con su anticipo, y los hitos que `mission.done` (o las banderas de la Albatros) ya registran, cumplidos y acreditados una sola vez. Lo que todavía no se entregó físicamente (la Petrel sin volver al puerto) queda a bordo. El viaje libre empieza sin contrato, con el saldo de apertura. El autoguardado de `main.ts` no cambia: todo vive dentro de `sim`.

@@ -10,6 +10,7 @@ import { G } from '../src/core/units.ts';
 import { Simulation } from '../src/sim/simulation.ts';
 import { propagateShipArc, freeStations, STATION_FADE } from '../src/sim/shiparc.ts';
 import { inertia } from '../src/ship/ship.ts';
+import { SOL_SERVICE, serviceId } from '../src/universe/serviceStations.ts';
 import type { ShipState } from '../src/ship/ship.ts';
 import type { Catalog } from '../src/universe/universe.ts';
 
@@ -26,7 +27,22 @@ function arcs(sim: Simulation, r: Vec3, v: Vec3, t0: number, n: number, stationF
 
 test('Estaciones libres: sólo las que van sobre una cónica (los depósitos sostienen su punto de Lagrange con propulsores)', () => {
   const sim = new Simulation(catalog, 41, 'selene');
-  assert.deepEqual(freeStations(sim.u.sys('sol')).map(b => b.id), ['selene']);
+  // Selene y las estaciones de servicio en órbita de los planetas y las lunas (serviceStations.ts)
+  assert.deepEqual(freeStations(sim.u.sys('sol')).map(b => b.id), ['selene', ...SOL_SERVICE.map(([b]) => serviceId(b))]);
+});
+
+for (const id of ['srv-sol-e', 'srv-mimas']) test(`${id}: una nave puesta en el estado de la estación de servicio la acompaña 24 h en la simulación`, () => {
+  // a 400 km de Marte (órbita de 2 h) y a 20 km de Mimas (dentro de 0,43 radios de Hill, con la marea de Saturno)
+  const sim = new Simulation(catalog, 41, 'selene'), sys = sim.u.sys('sol');
+  sim.ship.radDeployed = true; sim.undock();
+  assert.equal(sim.ship.docked, null, 'desacoplada');
+  const s0 = sys.stateOf(id, sim.t);
+  sim.ship.r = s0.r; sim.ship.v = s0.v;
+  sim.ap.point = 'hold'; sim.ap.holdQ = null;
+  const step = (sim as unknown as { step(h: number): void }).step.bind(sim);
+  let worst = 0;
+  for (let k = 0; k < 1440; k++) { step(60); worst = Math.max(worst, len(sub(sim.ship.r, sys.stateOf(id, sim.t).r))); }
+  assert.ok(worst < 100, `separación máxima en 24 h: ${worst.toFixed(2)} m`);
 });
 
 test('Selene: una nave puesta en el estado de la estación la acompaña 24 h (antes se separaba 22 km por la marea terrestre)', () => {
@@ -41,7 +57,8 @@ test('Selene: una nave puesta en el estado de la estación la acompaña 24 h (an
 
 test('Selene: lo mismo en la simulación (desacoplada, mantener actitud, pasos de 300 s)', () => {
   const sim = new Simulation(catalog, 41, 'selene'), sys = sim.u.sys('sol');
-  sim.undock();
+  sim.ship.radDeployed = true; sim.undock();
+  assert.equal(sim.ship.docked, null, 'desacoplada (sin radiadores la estación no la suelta)');
   const s0 = sys.stateOf('selene', sim.t);
   sim.ship.r = s0.r; sim.ship.v = s0.v;
   sim.ap.point = 'hold'; sim.ap.holdQ = null;

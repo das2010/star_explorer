@@ -8,6 +8,7 @@ import { fmtSpeed } from '../core/units.ts';
 import { INSTRUMENTS } from '../sensors/instruments.ts';
 import { stationDef } from '../universe/stations.ts';
 import { aiTripLines } from '../sim/aipilot.ts';
+import { skipHint } from '../sim/timeskip.ts';
 
 /** Tipografía de instrumento (la misma de las pantallas de la cabina y las consolas). */
 const HUDF = 'Bahnschrift, "DIN Alternate", "Segoe UI", system-ui, sans-serif';
@@ -98,6 +99,8 @@ export function drawHud(ctx: CanvasRenderingContext2D, sim: Simulation, sc: Cock
   lines.push(`ROT ${(len(s.w) * 57.2958).toFixed(2)} °/s · ruedas ${(s.tel.wheelSat * 100).toFixed(0)} % · acel. ${(s.tel.accel).toFixed(3)} m/s²`);
   lines.push(`POS ±${fmtKm(sim.kb.ship.sigR)} (estimada) · τ ${sim.u.tau(s.systemId, s.r, sim.t).toExponential(1)} s⁻²`);
   lines.push(...aiTripLines(sim));
+  const sh = skipHint(sim);
+  if (sh) lines.push(sh);
   // panel de telemetría: vidrio oscuro con encabezado y acento cian (mismo lenguaje que las consolas)
   ctx.font = `13px ${HUDF}`;
   const nL = lines.length + (s.docked ? 1 : 0);
@@ -111,7 +114,11 @@ export function drawHud(ctx: CanvasRenderingContext2D, sim: Simulation, sc: Cock
   ctx.letterSpacing = '2px'; ctx.fillText('TELEMETRÍA · MODO TÉCNICO', 34, 37); ctx.letterSpacing = '0px';
   ctx.font = `13px ${HUDF}`;
   ctx.fillStyle = '#d4e0ec';
-  lines.forEach((l, i) => ctx.fillText(l, 34, 58 + i * 17));
+  lines.forEach((l, i) => {
+    if (l.startsWith('⏩') || l.startsWith('SALTO BLOQUEADO')) ctx.fillStyle = l.startsWith('⏩') ? '#ffbf4d' : '#ff6b57';
+    ctx.fillText(l, 34, 58 + i * 17);
+    ctx.fillStyle = '#d4e0ec';
+  });
   if (s.docked) { ctx.fillStyle = '#59d8ff'; ctx.fillText(`ACOPLADA — umbilical de ${stationDef(s.docked)?.short ?? 'la estación'} conectado`, 34, 58 + lines.length * 17); }
 }
 

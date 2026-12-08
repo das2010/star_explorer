@@ -51,7 +51,7 @@ export function freeStations(sys: StarSystem): BodyDef[] {
 
 /** Aceleración de un cuerpo sobre sus rieles keplerianos anidados (marco del sistema), en t. */
 export function railAccel(sys: StarSystem, id: string, t: number): Vec3 {
-  const s = sys.states(t);
+  const s = { get: (x: string) => sys.stateOf(x, t) };
   let ax = 0, ay = 0, az = 0;
   for (let b = sys.byId.get(id); b && b.parent && b.elements; b = sys.byId.get(b.parent)) {
     const pb = s.get(b.id)!.r, pp = s.get(b.parent)!.r;
@@ -89,7 +89,15 @@ export function propagateShipArc(sys: StarSystem, refId: string, r: Vec3, v: Vec
   const muR = iR >= 0 ? mus[iR] : 0;
   const aT = opts.aT, dg = opts.drag;
   const thrust = !!aT && (aT.x !== 0 || aT.y !== 0 || aT.z !== 0);
-  const local = opts.stationFrame === false ? [] : freeStations(sys);
+  // estaciones libres que pueden quedar a menos de STATION_FADE de la nave durante el arco: el resto aporta exactamente
+  // cero. Cota física: la distancia no se acorta más que v_rel·Δt + ½·a·Δt², con a ≤ 60 m/s² (la gravedad en las nubes
+  // de Júpiter es 25 m/s²; el empuje de la nave, menos de 1). Con 32 estaciones en el Sol, calcular la posición de todas
+  // en cada evaluación del integrador costaba tanto como la gravedad misma
+  const span0 = Math.abs(t1 - t0), reach = (d: number, vr: number) => d <= STATION_FADE + vr * span0 + 30 * span0 * span0;
+  const local = opts.stationFrame === false ? [] : freeStations(sys).filter(b => {
+    const st = sys.stateOf(b.id, t0);
+    return reach(Math.hypot(r.x - st.r.x, r.y - st.r.y, r.z - st.r.z), Math.hypot(v.x - st.v.x, v.y - st.v.y, v.z - st.v.z));
+  });
   const g0 = new Float64Array(6);
   // corrección local del marco de cada estación libre, por tt (no depende de la nave): ρ_S y, sólo si hace falta (con la
   // nave cerca), ä_S − ä_R − a(ρ_S)
@@ -97,8 +105,8 @@ export function propagateShipArc(sys: StarSystem, refId: string, r: Vec3, v: Vec
   let cT = NaN, cS: Corr[] = [];
   const stationPos = (tt: number) => {
     if (tt === cT) return cS;
-    const st = sys.states(tt), pR = st.get(refId)!.r;
-    cS = local.map(b => { const pS = st.get(b.id)!.r; return { id: b.id, x: pS.x - pR.x, y: pS.y - pR.y, z: pS.z - pR.z, a: null }; });
+    const pR = sys.stateOf(refId, tt).r;
+    cS = local.map(b => { const pS = sys.stateOf(b.id, tt).r; return { id: b.id, x: pS.x - pR.x, y: pS.y - pR.y, z: pS.z - pR.z, a: null }; });
     cT = tt;
     return cS;
   };
@@ -112,7 +120,7 @@ export function propagateShipArc(sys: StarSystem, refId: string, r: Vec3, v: Vec
   };
   /** Gravedad sobre ρ en tt: atracción de R (salvo `noR`) más las mareas de los demás cuerpos. */
   const grav = (tt: number, rx: number, ry: number, rz: number, out: Float64Array, noR: boolean) => {
-    const st = sys.states(tt), pR = st.get(refId)!.r;
+    const pR = sys.stateOf(refId, tt).r;
     let ax = 0, ay = 0, az = 0;
     for (let i = 0; i < n; i++) {
       const mu = mus[i];
@@ -123,7 +131,7 @@ export function propagateShipArc(sys: StarSystem, refId: string, r: Vec3, v: Vec
         continue;
       }
       // d: de R al cuerpo b; e = d − ρ: de la nave al cuerpo b
-      const pb = st.get(bodies[i].id)!.r;
+      const pb = sys.stateOf(bodies[i].id, tt).r;
       const dx = pb.x - pR.x, dy = pb.y - pR.y, dz = pb.z - pR.z;
       const ex = dx - rx, ey = dy - ry, ez = dz - rz;
       const d2 = dx * dx + dy * dy + dz * dz, e2 = ex * ex + ey * ey + ez * ez;

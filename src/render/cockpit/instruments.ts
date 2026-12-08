@@ -1,6 +1,7 @@
 // Instrumentos de la cabina dibujados en texturas dinámicas. Leen sólo el MODELO (base de conocimiento),
 // la telemetría propia y el estado de los asistentes: nunca la verdad del universo.
 import { PHASE_LABEL, aiTripLines } from '../../sim/aipilot.ts';
+import { skipHint } from '../../sim/timeskip.ts';
 import type { Simulation } from '../../sim/simulation.ts';
 import { fmtKm, WARP_LEVELS, DOCK_CONTACT } from '../../sim/simulation.ts';
 import type { Screen } from './model.ts';
@@ -682,6 +683,15 @@ export function drawMission(scr: Screen, sim: Simulation, nowReal: number, lastM
   }
   const m = sim.mission;
   const step = STEPS[m.idx];
+  // una espera larga del piloto IA se anuncia en la fascia: el salto es la acción obvia y no hace falta abrir NAV
+  const wait = skipHint(sim);
+  if (wait && (sim.ai.active || sim.ap.burn?.active)) {
+    x.fillStyle = wait.startsWith('⏩') ? COL.cyan : COL.red;
+    x.fillRect(0, H * 0.18, Math.max(4, W * 0.006), H * 0.64);
+    marquee(x, wait, W * 0.02, W * 0.86, H * 0.68, H * 0.44, wait.startsWith('⏩') ? COL.cyan : COL.red, nowReal, W);
+    txt(x, '[1]', W * 0.98, H * 0.68, H * 0.42, COL.amberDim, 'right', SANS, 600);
+    return;
+  }
   if (guideText && !m.finished) {
     x.fillStyle = COL.cyan; x.fillRect(0, H * 0.18, Math.max(4, W * 0.006), H * 0.64);
     marquee(x, '▸ ' + guideText, W * 0.02, W * 0.86, H * 0.68, H * 0.44, COL.cyan, nowReal, W);
@@ -763,6 +773,8 @@ export function technicalLines(sim: Simulation): string[] {
   }
   lines.push(...aiTripLines(sim));
   lines.push(`ROT ${fmt(len(s.w) * 57.2958, 2)} °/s · ruedas ${fmt(s.tel.wheelSat * 100, 0)} % · acel ${fmt(s.tel.accel, 3)} m/s²`);
+  const hint = skipHint(sim);
+  if (hint) lines.push(hint);
   lines.push(`POS ±${fmtKm(sim.kb.ship.sigR)} (estimada) · τ ${sim.u.tau(s.systemId, s.r, sim.t).toExponential(1)} s⁻²`);
   lines.push(`Masa ${fmt(shipMass(s) / 1e3, 2)} t · reactor ${fmt(s.reactorSet * 100, 0)} % · radiadores ${fmt(s.tel.radArea, 0)} m²`);
   lines.push(`Calor primario ${fmt(s.tel.heatPrimaryIn / 1e3, 0)}→${fmt(s.tel.heatPrimaryOut / 1e3, 0)} kW · cabina ${fmt(s.tel.heatCabinIn / 1e3, 1)}→${fmt(s.tel.heatCabinOut / 1e3, 1)} kW`);

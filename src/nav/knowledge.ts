@@ -191,6 +191,47 @@ export class KnowledgeBase {
     return null;
   }
 
+  /**
+   * Sólo la posición y la velocidad predichas (marco del sistema), sin la covarianza: las mismas cuentas que `predict`,
+   * con los mismos resultados, pero una propagación kepleriana por pista en lugar de siete (la matriz de transición
+   * de la covarianza sale de seis propagaciones más por diferencias finitas). Para quien no usa la σ: elegir el cuerpo
+   * de referencia y sus esferas de influencia, que se piden varias veces por cuadro.
+   */
+  predictRV(id: string, t: number, depth = 0): { r: Vec3; v: Vec3 } | null {
+    const tr = this.tracks.get(id);
+    if (!tr || depth > 4) return null;
+    if (tr.kind === 'star') return { r: v3(), v: v3() };
+    if (tr.lagrange) {
+      const L = tr.lagrange, a = this.predictRV(L.primary, t, depth + 1), b = this.predictRV(L.secondary, t, depth + 1);
+      const ta = this.tracks.get(L.primary), tb = this.tracks.get(L.secondary);
+      const m1 = ta?.kind === 'star' ? this.starMass.get(ta.systemId)?.v ?? 0 : ta?.mass?.v ?? 0, m2 = tb?.mass?.v ?? 0;
+      if (!a || !b || !(m1 > 0)) return null;
+      const k = lagrangeRatio(G * m1, G * m2, L.point);
+      return { r: add(a.r, scale(sub(b.r, a.r), k)), v: add(a.v, scale(sub(b.v, a.v), k)) };
+    }
+    if (!tr.parent) return null;
+    const par = this.predictRV(tr.parent, t, depth + 1);
+    if (!par) return null;
+    if (tr.x && tr.P) {
+      const mu = this.muParent(tr);
+      let r: Vec3, v: Vec3;
+      if (mu <= 0) { r = v3(tr.x[0], tr.x[1], tr.x[2]); v = v3(tr.x[3], tr.x[4], tr.x[5]); }
+      else {
+        const o = propagate({ r: v3(tr.x[0], tr.x[1], tr.x[2]), v: v3(tr.x[3], tr.x[4], tr.x[5]) }, mu, t - tr.epoch);
+        r = v3(o.r.x, o.r.y, o.r.z); v = v3(o.v.x, o.v.y, o.v.z);
+      }
+      return { r: add(par.r, r), v: add(par.v, v) };
+    }
+    if (tr.inferred) {
+      const inf = tr.inferred;
+      const lon = inf.lon0 + inf.n * (t - inf.epoch);
+      const nrm = this.planeNormal.get(tr.systemId) ?? v3(0, 0, 1);
+      const e1 = anyPerp(nrm), e2 = cross(nrm, e1);
+      return { r: add(par.r, add(scale(e1, inf.a * Math.cos(lon)), scale(e2, inf.a * Math.sin(lon)))), v: v3() };
+    }
+    return null;
+  }
+
   /** σ de la posición relativa al padre (sin el error del padre). */
   relSigma(id: string, t: number): number {
     const tr = this.tracks.get(id);

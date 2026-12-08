@@ -1,10 +1,13 @@
 // Operación de una estación desde su sala de mando: lo que la tripulación de la Golondrina puede ordenar en la consola
 // (propulsores, antena, luces, focos, trasvase de propulsante, pasadas del radar). Vive en sim.flags, así que se guarda
 // con la partida; el modelo de la estación, la sala y la simulación lo leen de acá.
+import { SOL_SERVICE, serviceId } from '../universe/serviceStations.ts';
 import { tankSlotsOf } from './tankRelease.ts';
 import type { Simulation } from './simulation.ts';
 import { SHIP } from '../ship/config.ts';
 import { STATIONS } from '../universe/stations.ts';
+import { portFeed, portAfterService } from '../economy/costs.ts';
+import { fmtDuration } from '../core/units.ts';
 
 /** Propulsores eléctricos: arcos automáticos de mantenimiento de órbita, encendidos o apagados a mano. */
 export type ThrMode = 'auto' | 'on' | 'off';
@@ -40,6 +43,8 @@ export const DEPOT: Record<string, { lh2: number; n2h4: number; tanks?: number }
   'dep-saturno': { lh2: 800_000, n2h4: 10_000, tanks: 20 },
   'dep-urano': { lh2: 800_000, n2h4: 10_000, tanks: 20 },
   'dep-neptuno': { lh2: 1_000_000, n2h4: 12_000, tanks: 24 },
+  // estaciones de servicio en órbita de los planetas y las lunas: LH₂ e hidracina, sin tanques desmontables
+  ...Object.fromEntries(SOL_SERVICE.map(([b]) => [serviceId(b), { lh2: 300_000, n2h4: 5_000, tanks: 0 }])),
 };
 /** Brazo robótico de un depósito: un tanque desmontable cambiado o acoplado cada 30 min. */
 export const SWAP_EACH = 1800;
@@ -77,7 +82,8 @@ export function thrustLevel(o: StationOps, t: number): number {
 
 /**
  * Servicios del puerto en cada paso con la nave acoplada: trasvase de LH₂ e hidracina desde el depósito de la
- * estación, hasta llenar los tanques o vaciar el depósito (entonces se corta solo y lo avisa).
+ * estación, hasta llenar los tanques o vaciar el depósito (entonces se corta solo y lo avisa). Lo que pasa por las
+ * líneas va a la cuenta de puerto (economy/costs.ts): se factura lo efectivamente transferido.
  */
 export function stationService(sim: Simulation, dt: number) {
   const s = sim.ship, id = s.docked;
@@ -92,21 +98,38 @@ export function stationService(sim: Simulation, dt: number) {
     sim.say('info', `${name}: pasada del radar completa; ${(14 + Math.round((sim.t / 600) % 9))} GB de imágenes en cola para bajar a la Tierra.`);
   }
   if (o.feedLH2) {
-    const q = Math.min(FEED.lh2 * dt, SHIP.lh2Max - s.lh2, o.lh2);
+    const q = Math.max(0, Math.min(FEED.lh2 * dt, SHIP.lh2Max - s.lh2, o.lh2));
     s.lh2 += q; setStationOp(sim, id, 'lh2', o.lh2 - q);
+    portFeed(sim, 'lh2', q);
     if (SHIP.lh2Max - s.lh2 < 0.5 || o.lh2 - q < 0.5) {
       setStationOp(sim, id, 'feedLH2', false);
       sim.say('info', SHIP.lh2Max - s.lh2 < 0.5 ? `Trasvase de LH₂ desde ${name} completo: tanques llenos (${(s.lh2 / 1e3).toFixed(1)} t).` : `El depósito de LH₂ de ${name} se vació; trasvase detenido.`);
     }
   }
   if (o.feedN2H4) {
-    const q = Math.min(FEED.n2h4 * dt, SHIP.hydrazineMax - s.n2h4, o.n2h4);
+    const q = Math.max(0, Math.min(FEED.n2h4 * dt, SHIP.hydrazineMax - s.n2h4, o.n2h4));
     s.n2h4 += q; setStationOp(sim, id, 'n2h4', o.n2h4 - q);
+    portFeed(sim, 'n2h4', q);
     if (SHIP.hydrazineMax - s.n2h4 < 0.05 || o.n2h4 - q < 0.05) {
       setStationOp(sim, id, 'feedN2H4', false);
       sim.say('info', SHIP.hydrazineMax - s.n2h4 < 0.05 ? `Trasvase de hidracina desde ${name} completo (${s.n2h4.toFixed(0)} kg).` : `El depósito de hidracina de ${name} se vació; trasvase detenido.`);
     }
   }
+  // la cuenta de puerto: cotiza lo que empieza y factura lo que terminó
+  const o2 = stationOps(sim, id);
+  portAfterService(sim, id, o2.feedLH2, o2.feedN2H4, o2.swap);
+}
+
+/** Trasvase pedido desde la consola de la nave: empieza (con los chequeos de lo que lo impide) o se detiene. */
+export function toggleStationFeed(sim: Simulation, id: string, what: 'lh2' | 'n2h4') {
+  const o = stationOps(sim, id), f = what === 'lh2' ? 'feedLH2' : 'feedN2H4', on = what === 'lh2' ? o.feedLH2 : o.feedN2H4, name = what === 'lh2' ? 'LH₂' : 'hidracina';
+  if (on) { setStationOp(sim, id, f, false); sim.say('info', `Trasvase de ${name} detenido.`); return; }
+  const s = sim.ship, need = what === 'lh2' ? SHIP.lh2Max - s.lh2 : SHIP.hydrazineMax - s.n2h4, rate = what === 'lh2' ? FEED.lh2 : FEED.n2h4;
+  if (s.docked !== id) { sim.say('aviso', `Trasvase de ${name}: la nave no está acoplada a ${STATIONS[id]?.short ?? id}.`); return; }
+  if (need < (what === 'lh2' ? 0.5 : 0.05)) { sim.say('info', `Trasvase de ${name}: los tanques ya están llenos.`); return; }
+  if ((what === 'lh2' ? o.lh2 : o.n2h4) < 0.5) { sim.say('aviso', `Trasvase de ${name}: el depósito de ${STATIONS[id].short} está vacío.`); return; }
+  setStationOp(sim, id, f, true);
+  sim.say('info', `Trasvase de ${name} desde ${STATIONS[id].short}: ${rate.toLocaleString('es-AR')} kg/s, ${fmtDuration(need / rate)} hasta llenar.`);
 }
 
 /**
@@ -126,8 +149,14 @@ export function depotSwapStep(sim: Simulation, id: string, o = stationOps(sim, i
     const free = Array.from({ length: D.slots }, (_, p) => p).filter(p => !sl.includes(p));
     const slot = free.find(p => sl.includes(p ^ 1)) ?? free[0];
     s.tanks.unshift(D.lh2); sl.unshift(slot);
+    // un tanque nuevo: su estructura y su LH₂
+    portFeed(sim, 'tanks', 1); portFeed(sim, 'tankLh2', D.lh2);
   }
-  else if (partial >= 0) { setStationOp(sim, id, 'lh2', o.lh2 + s.tanks[partial]); s.tanks[partial] = D.lh2; }
+  else if (partial >= 0) {
+    // canje: el LH₂ que le quedaba vuelve al depósito; se paga la diferencia
+    portFeed(sim, 'tankLh2', D.lh2 - s.tanks[partial]);
+    setStationOp(sim, id, 'lh2', o.lh2 + s.tanks[partial]); s.tanks[partial] = D.lh2;
+  }
   else { done(`${name}: los ${D.slots} tanques desmontables están llenos.`); return; }
   setStationOp(sim, id, 'tanks', o.tanks - 1);
   setStationOp(sim, id, 'swapT', sim.t + SWAP_EACH);

@@ -20,7 +20,7 @@ npm test
 npm run typecheck
 ```
 
-Las pruebas (Node 22+, sin dependencias extra) cubren conservación de energía y momento angular, Tsiolkovsky, equilibrio térmico, tiempo de luz, ruido instrumental, invariantes del pliegue (ε conservada, ciclos sin ganancia, deriva isopotencial → masa), bloqueo por marea, aceleración temporal, consumo de actitud y guardado/restauración determinista.
+Las pruebas (Node 22+, sin dependencias extra) cubren conservación de energía y momento angular, Tsiolkovsky, equilibrio térmico, tiempo de luz, ruido instrumental, invariantes del pliegue (ε conservada, ciclos sin ganancia, deriva isopotencial → masa), bloqueo por marea, aceleración temporal, consumo de actitud y guardado/restauración determinista. `tests/economy.test.ts` verifica la contabilidad (saldo = suma de los asientos, cobros pendientes acreditados una vez), los hitos, la transmisión con demora de luz, las compras, el remolque, el tablón determinista, la migración de partidas viejas, las mejoras y la calibración de la Expedición Golondrina.
 
 ## Recursos estáticos y arranque
 
@@ -42,6 +42,7 @@ El generador necesita Node 22+ y Chrome o Edge (variable `CHROME` para otra ubic
 
 * `src/data/catalog.json`: 3 369 estrellas reales del mapa galáctico de Imperial, con posición 3D reconstruida (`npm run catalog` lo regenera desde `../imperial/src/data/galaxy.json`).
 * Los sistemas planetarios de HR 7703 y GJ 784 son **generados para la misión** (ficticios); el catálogo no registra planetas confirmados en esas estrellas.
+* En el Sistema Solar, además de Selene y los depósitos de los puntos de Lagrange, hay una **estación de servicio automática** (ficticia) en órbita de cada planeta y de cada luna principal, salvo la Luna (tiene a Selene) y Fobos y Deimos (no admiten órbitas estables). Venden propulsante, suministros y refrigerante, reparan y tienen baliza; no tienen tablón de contratos.
 
 ## Cabina
 
@@ -50,9 +51,10 @@ Se juega sentado en la cabina, a pantalla completa: parabrisas panorámico, cons
 * **Frente izquierdo:** objetivo (distancia, velocidad relativa, cierre, estado del encuentro o del acople).
 * **Centro:** pantalla táctica con contactos del modelo, incertidumbre, trayectoria y vectores.
 * **Frente derecho:** estado de la nave (potencia, energía, propulsante, temperaturas, advertencias).
-* **Fascia:** empuje solicitado y aplicado, modo de propulsión, asistentes, preparación del pliegue, misión o mensajes y cronómetro.
+* **Fascia:** empuje solicitado y aplicado, modo de propulsión, asistentes, preparación del pliegue, misión o mensajes y cronómetro. Cuando el piloto IA está esperando una ventana, la fascia y el HUD muestran el aviso «⏩ Saltar N días» (Mayús + . o NAV [1]); el salto omite la espera, no cambia la fecha de partida que eligió la IA y se hace de a una etapa por vez.
 * **Botonera y pedestal:** asistentes de actitud y traslación, aceleración temporal, radiadores, lidar, radar, fijación de posición y pulsadores protegidos de desacople, formación del campo y aborto.
 * **Consolas:** 1 navegación (NAV, PLIEGUE, CARTA) · 2 sistemas · 3 ciencia · 4 bitácora (misión y registro).
+* **Contratos y créditos:** la nave trabaja por contrato y cobra en créditos (₡) contra entregables verificables: los datos valen al entregarlos en el puerto, o una fracción transmitidos, cuando llega la señal. En la bitácora están el saldo, los contratos con sus hitos, los cobros pendientes y el libro. Acoplada, también el tablón de la estación, las compras, las reparaciones y las mejoras ([docs/DESIGN.md §14](docs/DESIGN.md)).
 * **Ajustes del juego:** pulsador ⚙ AJUSTES del tablero, a la derecha de la alarma maestra (o tecla O). Abre un panel con nivel de ayuda, sonido y volumen, sonificación, movimiento de cámara, sensibilidad y sentido del arrastre para mirar, modo técnico, gráficos (niveles de calidad Baja/Media/Alta/Ultra, resolución de render 50–150 %, sombras, partículas, manchas y polvo del vidrio, reflejos del tablero (no / pantallas / completos), resplandor del sol, brillo, campo visual, límite de cuadros, suavizado MSAA y contador de rendimiento), guardar o cargar la expedición y la lista de controles. La simulación queda en pausa mientras está abierto.
 
 ## Controles

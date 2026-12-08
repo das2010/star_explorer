@@ -1,5 +1,6 @@
 // Estaciones orbitales con puerto de acople: dónde están, su puerto y lo que se dice de ellas. La partida empieza
 // acoplada a una de ellas (se elige al iniciar); el acople, las balizas, el remolque y el regreso valen para todas.
+import { SOL_SERVICE, serviceId, bareName } from './serviceStations.ts';
 
 export interface StationDef {
   id: string;
@@ -22,6 +23,9 @@ export interface StationDef {
   crewed?: boolean;
   /** Depósito de combustible: tanques desmontables llenos, LH₂ y suministros para las naves de larga distancia. */
   depot?: boolean;
+  /** Estación de servicio automática en órbita de un planeta o una luna (serviceStations.ts): el puerto y los servicios
+   *  de un depósito, sin tanques desmontables, sin tablón de contratos ni mejoras. */
+  service?: boolean;
 }
 
 /** Depósito automático en un punto de Lagrange (puerto a 45 m del centro, baliza de 1 millón de km). */
@@ -45,6 +49,14 @@ export const STATIONS: Record<string, StationDef> = {
   'dep-saturno': depot('dep-saturno', 'Depósito Saturno–Titán L1', 'Depósito Saturno', 'sol-g', 'Saturno', 'L1 de Saturno y Titán'),
   'dep-urano': depot('dep-urano', 'Depósito Urano–Titania L1', 'Depósito Urano', 'sol-h', 'Urano', 'L1 de Urano y Titania'),
   'dep-neptuno': depot('dep-neptuno', 'Depósito Neptuno–Tritón L1', 'Depósito Neptuno', 'sol-i', 'Neptuno', 'L1 de Neptuno y Tritón'),
+  // estaciones de servicio en órbita de cada planeta y luna principal del Sol (el padre es el cuerpo que orbitan)
+  ...Object.fromEntries(SOL_SERVICE.map(([body, label]): [string, StationDef] => {
+    const id = serviceId(body), bare = bareName(label);
+    return [id, {
+      id, name: `Estación de servicio ${bare}`, short: `Servicio ${bare}`, systemId: 'sol', starId: 'sol', parent: body, parentName: label,
+      port: 45, beaconRange: 1e9, place: `órbita de ${label} (Sistema Solar)`, tidalKm: 0, orbitKm: 0, crewed: false, depot: true, service: true,
+    }];
+  })),
 };
 
 export const stationDef = (id: string | null | undefined): StationDef | null => (id && STATIONS[id]) || null;

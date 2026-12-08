@@ -67,6 +67,11 @@ const GOLONDRINA = {
   reserveFrac: 0.1,
   /** Potencia eléctrica del reactor al arrancar (fracción de la máxima). */
   reactorSet0: 0.15,
+  /** Mejoras instaladas en un puerto (economy/upgrades.ts): fracción de los impactos de polvo en un radiador que lo
+   *  perforan (1: paneles de serie), ruido del detector infrarrojo relativo al de serie y sondas que entran en la bahía. */
+  radArmor: 1,
+  irNoise: 1,
+  probesMax: 2,
 };
 
 export type ShipModel = 'golondrina' | 'albatros';
