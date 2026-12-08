@@ -808,7 +808,7 @@ En este equipo el tiempo de GPU es ruidoso (la comparte el resto de la aplicaci�
     Lo que convierte medidas en píxeles usa la escala efectiva: el tamaño de las estrellas y partículas, el alto en px de la cabina, el recorte del vidrio visto desde afuera, y las lámparas de la estación y el halo del anillo (que leen el viewport actual). Medido con cambios de escala seguidos: el cuadro del cambio pasó de 129–185 ms a 8–28 ms, lo mismo que un cuadro normal, y la imagen es la misma.
   * Estrellas y partículas se dimensionan con la resolución efectiva. El contador de rendimiento muestra la escala cuando es menor que 100 %.
 
-**Cuarta ronda: simulación, compilación de sombreadores y cabina** (tres olas medidas en la Intel Iris Xe, sin cambiar la física ni la imagen).
+**Cuarta ronda: simulación, compilación de sombreadores y cabina** (cuatro mejoras medidas en la Intel Iris Xe, sin cambiar la física ni la imagen).
 
 1. **CPU de la simulación.** Un perfil en órbita de Europa a ×1000 mostró que el 38 % se iba en calcular el estado de todos los cuerpos del sistema en cada evaluación del integrador, y el 24 % en elegir el cuerpo de referencia propagando pistas del modelo con su covarianza.
    * **Estados por cuerpo** (`StarSystem.stateOf`): cada cuerpo se calcula recién cuando se pide, con sus ancestros y las mismas operaciones. La gravedad pide unos 30 cuerpos con masa; el Sol tiene 63 contando las estaciones.
@@ -834,6 +834,13 @@ En este equipo el tiempo de GPU es ruidoso (la comparte el resto de la aplicaci�
 3. **Cabina: color de las pantallas sin bloquear.** La luz que cada pantalla derrama sobre la cabina sale de su color medio, muestreado cada 0,2 s. `drawImage` del canvas de la pantalla (acelerado en la GPU) sobre uno de CPU bajaba la pantalla entera y bloqueaba el cuadro: era el 58 % del JavaScript de la cabina y dejaba tirones de 0,4–0,9 s.
    * Ahora la reducción a 8×4 la hace `createImageBitmap` de forma asincrónica. Los colores son los mismos en las once pantallas (diferencia 0,0000) y llegan uno o dos cuadros después, dentro del suavizado.
    * Comparado en la misma sesión: el peor cuadro baja de 600–880 ms a 210–310 ms y el tiempo total queda igual o un 5–24 % menor. La mediana sube porque el trabajo de la GPU ya no se acumula hasta el tirón.
+4. **Sombreador de planeta sólido por tipo de mundo.** Era un único sombreador con todas las ramas: hielo con lineae, mapas reales, océanos, lava, casquetes y nubes. D3D copia el ruido de cada rama aunque su condición sea falsa, y quitar sólo el ruido bajaba la compilación de ≈ 30 a 4 s (medido programa por programa en Chrome sin ventana, donde los tiempos son mayores que en la ventana).
+   * Ahora cada rama está entre `#ifdef` (`ICE`, `MAPS`, `OCEAN`, `GLOW`, `CAPS`, `CLOUDS`) y `buildPlanet` define sólo las que el cuerpo usa. Adentro quedan las mismas condiciones sobre los mismos uniformes fijos, así que la imagen no cambia. Los cuerpos con las mismas ramas comparten el programa.
+   * Compilación: un rocoso sin ninguna rama pasa de ≈ 29 a ≈ 6 s.
+   * Precarga en Umbral: 77 → 68 s en frío y 62 → 48 s en caliente. Primera vista de Marte: 25,5 → 18,7 s.
+   * Imagen: comparada contra el sombreador completo en 16 cuerpos (Sol y procedurales, una combinación de ramas de cada tipo), de lejos, a media distancia, de cerca y al ras. Sale idéntica salvo unos pocos píxeles con 1/255 de diferencia, el redondeo de otro código compilado.
+   * GPU por cuadro, con el planeta a pantalla completa: igual o hasta un 3 % menos.
+   * **Probado y descartado:** las siete escalas de cráteres por una sola llamada, dentro de un bucle de largo uniforme. Bajaba otros 6 s de compilación, pero cada cuadro salía un 2–9 % más lento en la GPU, porque se pierden las constantes de cada escala. Los bucles internos de cráteres, rayos y lineae con límite dinámico no cambian la compilación.
 
 ### 10.3 Objetivo y piloto IA (`sim/aipilot.ts`)
 

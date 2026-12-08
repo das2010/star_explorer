@@ -685,6 +685,7 @@ void main(){
     col = mix(col, uC2 * mix(0.78, 0.95, smoothstep(-0.3, 0.3, fbm(sp * 9.0, 3))), mare * 0.85);
     col = mix(col, uC3, clamp(ej * 0.7 * kMare, 0.0, 0.45));
     col *= 0.94 + 0.12 * smoothstep(-0.004, 0.004, h);   // el color apenas cambia con la altura: los cráteres se leen por el relieve
+#ifdef ICE
     if (uKind == 1) {
       // hielo: casi todo claro; las manchas oscuras grandes se reducen a terreno caótico pequeño
       col = mix(uC0, uC1, smoothstep(-0.2, 0.4, big) * 0.6);
@@ -712,6 +713,7 @@ void main(){
       col = mix(col, uC3, stripes * 0.9 + southK * 0.25);
       h -= stripes * 0.0015; hN -= stripes * 0.0015;
     }
+#endif
     // meteorización espacial: el terreno maduro se oscurece y enrojece, el fresco queda más claro y azulado; manchas
     // finas de albedo, rayos claros de los cráteres jóvenes y el detalle fino cuando se resuelve
     col *= 0.93 + 0.14 * smoothstep(-0.5, 0.5, fbm(sp * 22.0, 2));
@@ -725,6 +727,7 @@ void main(){
     float fineCol = wD > 0.001 ? wD * fbm(sp * 120.0, 2) * 0.05 : 0.0;
 #endif
 #ifndef EARTH
+#ifdef MAPS
     if (uMaps > 1.5) {
       // la Luna: color real (LRO WAC) y elevación real (LOLA, de −9 a +11 km). De cerca, donde el mapa (≈ 2,7 km por
       // píxel en color, 7,6 km en elevación) se vería blando, el relieve suma los cráteres chicos procedurales y el color
@@ -767,6 +770,7 @@ void main(){
       if (uTopoOn > 0.5) { float kk = mix(1.0, 0.35 * wM, cov); hN *= kk; gCr *= kk; }
       else { hN = mix(hN, hFineN, cov); gCr = mix(gCr, g4, cov); }
     }
+#endif
 #else
     {
       // mapas reales: color del día, máscara de agua y luces nocturnas; el relieve fino sólo en tierra
@@ -826,6 +830,7 @@ void main(){
     }
 #endif
 #ifndef EARTH
+#ifdef OCEAN
     if (uOcean > 0.0) {
       // continentes del ruido de gran escala; el nivel del mar deja cubierta la fracción pedida
       float elev = big * 0.9 + rel * 0.6 + fbm(sp * 9.0, 3) * 0.12;
@@ -843,6 +848,8 @@ void main(){
       col = mix(land, sea, water);
       h *= 1.0 - water; hN *= 1.0 - water; gCr *= 1.0 - water;
     }
+#endif
+#ifdef GLOW
     if (uGlow > 0.0) {
       // lava: una red de grietas incandescentes y lagos en las regiones bajas (emiten también de noche)
       float crack = ridged(sp * 5.0, 5);
@@ -851,7 +858,9 @@ void main(){
       col *= 1.0 - 0.6 * clamp(hot, 0.0, 1.0);
     }
 #endif
+#endif
     // casquetes polares (sólo en los mundos que los tienen: el ruido del borde no se calcula en los demás)
+#ifdef CAPS
     if (uCaps < 1.5) {
       // borde irregular y escarcha en manchas (se junta en el fondo de los cráteres y en las laderas frías): sin esto el
       // casquete era un disco blanco recortado que parecía un error
@@ -862,6 +871,7 @@ void main(){
       col = mix(col, vec3(0.8, 0.8, 0.8) * (0.92 + 0.08 * patchy), cap * 0.72);
       water *= 1.0 - cap;
     }
+#endif
 #ifdef EARTH
     {
       // nubes reales (mapa de la NASA), con una deriva lenta hacia el este; de cerca, donde el mapa (≈ 10 km por
@@ -945,6 +955,7 @@ void main(){
       emit *= 1.0 - 0.75 * cloud;   // las nubes tapan las luces (las difunden: queda un resplandor)
     }
 #else
+#ifdef CLOUDS
     if (uClouds > 0.0) {
       // nubes: remolinos deformados por el viento, más en el ecuador y en las latitudes medias (frentes), menos en
       // los subtrópicos; tapan el relieve y el brillo del mar
@@ -959,6 +970,7 @@ void main(){
       h *= 1.0 - cloud; hN *= 1.0 - cloud; gCr *= 1.0 - cloud;
       emit *= 1.0 - 0.75 * cloud;   // las nubes tapan las luces (las difunden: queda un resplandor)
     }
+#endif
 #endif
   }
 #endif
@@ -1678,6 +1690,20 @@ export function buildPlanet(b: BodyDef): PlanetVisual {
   if (L.kind === 2) defines.GAS = 1;
   if (earth) defines.EARTH = 1;
   if (L.rings) defines.RINGS = 1;
+  // Ramas de los sólidos que sólo se compilan en los mundos que las usan (las condiciones de adentro siguen siendo las
+  // mismas, con los mismos uniformes fijos: la imagen no cambia). El sombreador con todas compilaba en 15–19 s en una
+  // GPU integrada (D3D copia el ruido de cada rama); uno sin océano, lava, casquetes, nubes, hielo ni mapas, en ≈ 6 s.
+  // Los cuerpos parecidos siguen compartiendo el mismo programa
+  if (L.kind !== 2) {
+    if (L.caps < 1.5) defines.CAPS = 1;
+    if (!earth) {
+      if (L.kind === 1) defines.ICE = 1;
+      if (moon) defines.MAPS = 1;
+      if (L.ocean > 0) defines.OCEAN = 1;
+      if (L.glow > 0) defines.GLOW = 1;
+      if (L.clouds > 0) defines.CLOUDS = 1;
+    }
+  }
   const mat = new THREE.ShaderMaterial({ uniforms, defines, vertexShader: VERT, fragmentShader: FRAG });
   // El nombre del material entra en el código del sombreador (#define SHADER_NAME): con uno por cuerpo, cada planeta y
   // cada luna compilaba su propio programa idéntico (13–17 s en una placa integrada, sin pasar por la caché de programas
