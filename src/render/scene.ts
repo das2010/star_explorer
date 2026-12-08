@@ -2,7 +2,7 @@
 // o tamaño angular, en su posición retardada. Etiquetas y marcadores salen del modelo (HUD), no de acá.
 import * as THREE from 'three';
 import { PERF } from './perf.ts';
-import { blackEnvironment, compileCapture, compileSelection } from './shaderWarmup.ts';
+import { blackEnvironment, compileCapture, compileSelection, shaderSelection } from './shaderWarmup.ts';
 import { ROOMS } from './roomSpecs.ts';
 import type { RoomSpec } from './roomSpecs.ts';
 import type { StationRoom } from './stationRoom.ts';
@@ -502,7 +502,71 @@ export class CockpitScene {
   takeWarpJolt() { return this.tunnel.takeJolt(); }
 
   render(sim: Simulation, dtReal: number) {
-    if (!this.preloading) this.renderFrame(sim, dtReal);
+    if (this.preloading) return;
+    this.renderFrame(sim, dtReal);
+    this.warmEventLights();
+  }
+
+  /** La precarga lo enciende al terminar: antes (pantalla de inicio, cabina apagada) el estado no es el del juego y se
+   *  compilarían programas que nunca se usan. */
+  eventWarmOn = false;
+  private eventQueue: { lights: THREE.Light[]; layer: number; roots: THREE.Object3D[] | null; rt: boolean; at: number }[] = [];
+  private eventView = '';
+  private eventProgs = -1;
+  private eventRT: THREE.WebGLRenderTarget | null = null;
+  /**
+   * Las luces de evento (alarma maestra y campo de pliegue en la cabina; chorro y tobera caliente en la nave) sólo
+   * existen mientras están encendidas: apagadas no cuestan nada por píxel (siempre presentes con intensidad 0, las dos de
+   * la cabina sumaban ≈ 9 % al cuadro; preparar sus variantes en la carga la alargaba ≈ 30 s). Pero cambian el número de luces,
+   * y three.js arma otro programa para cada material que alcanzan: el primer encendido recompilaba la vista entera en el
+   * cuadro (≈ 15 s la primera alarma en la cabina y ≈ 20 s el primer encendido del motor visto de afuera, Iris Xe).
+   * Al entrar a cada vista, y cada vez que su estado pide programas nuevos (la cabina al encenderse, otra estación a la
+   * vista…), se compilan en segundo plano (KHR_parallel_shader_compile) los programas con esas luces encendidas, con el
+   * estado de la vista recién dibujada: las mismas selecciones que prepareView y, en la cabina, la de los reflejos del
+   * parabrisas (a un destino lineal). Las luces se encienden sólo durante compile(), que es sincrónico, y nunca se dibuja
+   * nada con ellas. De a pedazos, con un tope de tiempo y de programas nuevos por cuadro: lo que cuesta del lado del
+   * navegador (armar y traducir cada sombreador) queda repartido en pausas cortas en lugar de un congelamiento.
+   */
+  private warmEventLights() {
+    const r = this.renderer;
+    if (!this.eventWarmOn || this.transfer || r.getRenderTarget() !== null) return;
+    const nProg = () => (r.info.programs ?? []).length;
+    const view = this.external ? 'ext:' + this.exteriorModel : this.stationView ? 'sala:' + this.stationView : 'cabina';
+    if (view !== this.eventView || (!this.eventQueue.length && nProg() !== this.eventProgs)) {
+      this.eventView = view; this.eventQueue = [];
+      const add = (lights: THREE.Light[], layer: number, roots: THREE.Object3D[] | null = null, rt = false) => this.eventQueue.push({ lights, layer, roots, rt, at: 0 });
+      if (view === 'cabina') {
+        const L = this.cockpit.model.interiorLights;
+        for (const lights of [[L.warn], [L.warn, L.warp]]) {   // la alarma y el pliegue son el mismo tipo de luz: 1 y 2
+          add(lights, COCKPIT_LAYER); add(lights, GLASS_LAYER); add(lights, COCKPIT_LAYER, null, true);
+        }
+      } else if (this.external) {
+        const ev = this.exterior.eventLights;
+        for (let i = 1; i <= ev.length; i++) { add(ev.slice(0, i), 0); add(ev.slice(0, i), 0, [this.shipMesh]); }
+      }
+    }
+    const job = this.eventQueue[0];
+    if (!job) { this.eventProgs = nProg(); return; }
+    const camera = this.camera.clone(); camera.layers.set(job.layer);
+    const was = job.lights.map(l => l.visible);
+    const t0 = performance.now(), p0 = nProg();
+    if (job.rt) { this.eventRT ??= new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType }); r.setRenderTarget(this.eventRT); }
+    try {
+      job.lights.forEach(l => { l.visible = true; });
+      const meshes = shaderSelection(job.roots ?? [this.scene], camera, !!job.roots).children.slice();
+      // pedazos de 4 mallas hasta 2 programas nuevos o 5 ms; el orden de la selección se mantiene entre cuadros
+      while (job.at < meshes.length && nProg() - p0 < 2 && performance.now() - t0 < 5) {
+        const part = new THREE.Group();
+        for (const m of meshes.slice(job.at, job.at + 4)) part.add(m);
+        job.at += 4;
+        r.compile(part, camera, this.scene);
+      }
+      if (job.at >= meshes.length) this.eventQueue.shift();
+    } finally {
+      job.lights.forEach((l, i) => { l.visible = was[i]; });
+      if (job.rt) r.setRenderTarget(null);
+    }
+    this.eventProgs = nProg();
   }
 
   /** Configura la vista y sus luces sin dibujar ni capturar reflejos. */

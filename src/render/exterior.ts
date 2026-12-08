@@ -402,6 +402,9 @@ export interface ShipExterior {
   setEnv(env: THREE.Texture, k: number): void;
   /** Posición de la cámara (mundo) para orientar los destellos de las luces. */
   setCamera(p: THREE.Vector3): void;
+  /** Luces que sólo existen mientras están encendidas (chorro, tobera caliente), en el orden en que se encienden:
+   *  la escena compila en segundo plano los programas con 1, 2… de ellas (si no, el primer encendido trababa el juego). */
+  eventLights: THREE.Light[];
 }
 
 export function buildShipExterior(): ShipExterior {
@@ -1844,6 +1847,7 @@ export function buildShipExterior(): ShipExterior {
   return {
     group: g,
     jets,
+    eventLights: [jetLight, plumeLight],
     setEnv(env: THREE.Texture, k: number) {
       g.traverse(o => {
         const mm = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;

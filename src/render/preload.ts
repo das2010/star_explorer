@@ -113,6 +113,7 @@ export async function preloadGame(scene: CockpitScene, sim: () => Simulation, pr
       try { R.initTexture(t); } catch { /* ídem: no bloquear el resto de la precarga */ }
     }
     await step('Listo', 1);
+    scene.eventWarmOn = true;   // desde ahora, las luces de evento se compilan de fondo en cada vista (ver scene.ts)
   } finally {
     recordPhase();
     scene.external = wasExt; scene.stationView = wasRoom;

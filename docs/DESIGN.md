@@ -808,7 +808,7 @@ En este equipo el tiempo de GPU es ruidoso (la comparte el resto de la aplicaci�
     Lo que convierte medidas en píxeles usa la escala efectiva: el tamaño de las estrellas y partículas, el alto en px de la cabina, el recorte del vidrio visto desde afuera, y las lámparas de la estación y el halo del anillo (que leen el viewport actual). Medido con cambios de escala seguidos: el cuadro del cambio pasó de 129–185 ms a 8–28 ms, lo mismo que un cuadro normal, y la imagen es la misma.
   * Estrellas y partículas se dimensionan con la resolución efectiva. El contador de rendimiento muestra la escala cuando es menor que 100 %.
 
-**Cuarta ronda: simulación, compilación de sombreadores y cabina** (cuatro mejoras medidas en la Intel Iris Xe, sin cambiar la física ni la imagen).
+**Cuarta ronda: simulación, compilación de sombreadores y cabina** (cinco mejoras medidas en la Intel Iris Xe, sin cambiar la física ni la imagen).
 
 1. **CPU de la simulación.** Un perfil en órbita de Europa a ×1000 mostró que el 38 % se iba en calcular el estado de todos los cuerpos del sistema en cada evaluación del integrador, y el 24 % en elegir el cuerpo de referencia propagando pistas del modelo con su covarianza.
    * **Estados por cuerpo** (`StarSystem.stateOf`): cada cuerpo se calcula recién cuando se pide, con sus ancestros y las mismas operaciones. La gravedad pide unos 30 cuerpos con masa; el Sol tiene 63 contando las estaciones.
@@ -841,6 +841,19 @@ En este equipo el tiempo de GPU es ruidoso (la comparte el resto de la aplicaci�
    * Imagen: comparada contra el sombreador completo en 16 cuerpos (Sol y procedurales, una combinación de ramas de cada tipo), de lejos, a media distancia, de cerca y al ras. Sale idéntica salvo unos pocos píxeles con 1/255 de diferencia, el redondeo de otro código compilado.
    * GPU por cuadro, con el planeta a pantalla completa: igual o hasta un 3 % menos.
    * **Probado y descartado:** las siete escalas de cráteres por una sola llamada, dentro de un bucle de largo uniforme. Bajaba otros 6 s de compilación, pero cada cuadro salía un 2–9 % más lento en la GPU, porque se pierden las constantes de cada escala. Los bucles internos de cráteres, rayos y lineae con límite dinámico no cambian la compilación.
+5. **Luces de evento sin congelamientos.** La alarma maestra y el campo de pliegue en la cabina, y el chorro y la tobera caliente en la nave, sólo existen mientras están encendidos: apagados no cuestan nada por píxel. Pero cambian el número de luces, y three.js arma otro programa para cada material que alcanzan. Tras la precarga completa:
+   * La primera alarma congelaba la cabina 15,7 s (68 programas).
+   * El primer encendido del motor visto desde afuera congelaba la vista 20,2 s (63 programas), y la tobera caliente pedía otra tanda.
+   * Ahora `CockpitScene.warmEventLights` compila esas variantes en segundo plano (KHR_parallel_shader_compile) al entrar a cada vista y cada vez que su estado pide programas nuevos, a partir del fin de la precarga. Usa las mismas selecciones que `prepareView` y, en la cabina, también la de los reflejos del parabrisas, que van a un destino lineal.
+   * Las luces se encienden sólo durante `compile()`, que es sincrónico, y nunca se dibuja con ellas: la imagen y el costo del cuadro no cambian.
+   * Lo que cuesta del lado del navegador (armar y traducir cada sombreador, ≈ 15–100 ms cada uno en el hilo de la GPU de Chrome) se reparte en pedazos de hasta 2 programas o 5 ms por cuadro.
+   * Resultado: la alarma tarda 0,23–0,25 s, contra cuadros de la cabina de ≈ 0,13 s en Chrome sin ventana. El chorro tarda 0,18–0,21 s y chorro más tobera 0,13–0,16 s.
+   * Mientras compila de fondo en el exterior, la mediana del cuadro queda igual (24–31 ms), el 5 % más lento llega a 130–190 ms y el peor a ≈ 0,5–0,6 s. La precarga sigue en 412 programas y el mismo tiempo.
+   * **Probado y descartado:**
+     * Las luces siempre presentes con intensidad 0: en la cabina sumaban ≈ 9 % al cuadro (88 → 96 ms). En el exterior no cambiaban el cuadro, pero agrandaban cada programa y la precarga pasaba de 68 a 98 s, sumada la variante de la alarma.
+     * Preparar la variante de la alarma en la precarga: ≈ 19 s más de carga.
+     * Compilar justo antes de cada pasada real: concentra la traducción en un cuadro (5–8 s por tanda).
+     * Lanzar en paralelo las tandas de `prepareView`: la carga no baja (66 contra 68 s) y aparecían programas de más. Chrome ya compila con todo el paralelismo que tiene.
 
 ### 10.3 Objetivo y piloto IA (`sim/aipilot.ts`)
 

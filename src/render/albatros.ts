@@ -1141,6 +1141,7 @@ export function buildAlbatrosExterior(): ShipExterior {
   return {
     group: g,
     jets,
+    eventLights: [plumeLight],
     setEnv(env: THREE.Texture, k: number) {
       setExteriorFill(k);
       g.traverse(o => {
