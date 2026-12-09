@@ -4,6 +4,7 @@ import { buildAlbatrosExterior } from '../src/render/albatros.ts';
 import { buildDepotModel } from '../src/render/depot.ts';
 import { buildStationModel } from '../src/render/station.ts';
 import { buildStationRoom } from '../src/render/stationRoom.ts';
+import { makeMaterials as buildCockpitMaterials } from '../src/render/cockpit/materials.ts';
 import { textureTemplates, geometryTemplates } from '../src/render/staticAssets.ts';
 import type { GeometryArray } from '../src/render/staticAssets.ts';
 
@@ -21,6 +22,7 @@ const api = {
       ['golondrina', buildShipExterior], ['albatros', buildAlbatrosExterior], ['depósito', buildDepotModel],
       ['estación umbral', () => buildStationModel('umbral')], ['estación selene', () => buildStationModel('selene')],
       ['sala umbral', () => buildStationRoom('umbral')], ['sala selene', () => buildStationRoom('selene')],
+      ['cabina', buildCockpitMaterials],
     ] as const) {
       build(); console.info('RECURSOS ' + name); await new Promise(r => setTimeout(r, 0));
     }
