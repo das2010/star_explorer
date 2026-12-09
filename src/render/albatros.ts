@@ -19,6 +19,7 @@
 import * as THREE from 'three';
 import { ConvexGeometry } from 'three/addons/geometries/ConvexGeometry.js';
 import { roundedBoxGeometry } from './staticGeometry.ts';
+import { makeRcsJets, updateRcsJets } from './rcsJet.ts';
 import { mergeStatic } from './merge.ts';
 import { markerLights, applyExteriorFill, setExteriorFill, memoTex, tankSkin, tankQuilt, aoFrame, type Marker } from './depot.ts';
 import { microDetail, shieldTextures, carbonTextures, dishTexture, radiatorPBR, foilPBR, nozzleOuterPBR, nozzleHeatProfile, heatGlow, ringPBR } from './exteriorFx.ts';
@@ -957,29 +958,8 @@ export function buildAlbatrosExterior(): ShipExterior {
       quad(V3(FRAMES[2], 0, 0).addScaledVector(d, OUT_R + 0.1), d, k % 2 ? [V3(1, 0, 0), V3(-1, 0, 0), t, t.clone().negate(), d] : [V3(1, 0, 0), t, t.clone().negate(), d]);
     }
   }
-  const jets = new THREE.Group(); jets.name = 'rcs-jets';
-  const jetGeo = new THREE.CylinderGeometry(1.5, 0.12, 6.5, 18, 1, true); jetGeo.translate(0, 3.25, 0);
-  const jetBase = new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
-    uniforms: { uK: { value: 0 }, uSeed: { value: 0 }, uTime: { value: 0 } },
-    vertexShader: `varying vec2 vUv; varying float vFacing; void main(){ vUv = uv; vec4 mv = modelViewMatrix*vec4(position,1.0); vec3 n = normalize(normalMatrix*normal); vFacing = abs(dot(n, normalize(-mv.xyz))); gl_Position = projectionMatrix*mv; }`,
-    fragmentShader: `uniform float uK; uniform float uSeed; uniform float uTime; varying vec2 vUv; varying float vFacing;
-      void main(){
-        float along = vUv.y;
-        float flick = 0.82 + 0.18 * sin(uTime * 61.0 + uSeed * 17.0 + along * 9.0);
-        float core = exp(-along * 7.0), body = exp(-along * 2.4) * smoothstep(0.0, 0.03, along);
-        vec3 col = mix(vec3(1.0, 0.97, 0.9), vec3(0.75, 0.85, 1.0), smoothstep(0.0, 0.35, along));
-        float a = uK * flick * (1.5 * body + 3.2 * core) * pow(vFacing, 0.7);
-        gl_FragColor = vec4(col * a, a);
-      }`,
-  });
-  const jetList = rcsNozzles.map(nz => {
-    const mat = jetBase.clone(); mat.uniforms.uSeed.value = Math.random();
-    const m = new THREE.Mesh(jetGeo, mat); m.position.copy(nz.p); m.quaternion.setFromUnitVectors(V3(0, 1, 0), nz.d);
-    m.visible = false; m.frustumCulled = false; m.renderOrder = 5; jets.add(m);
-    const u = nz.d.clone().negate(), tq = new THREE.Vector3().crossVectors(nz.p, u);
-    return { m, mat, u, tq: tq.length() > 0.5 ? tq.normalize() : null, k: 0 };
-  });
+  // chorros: pluma de hidracina integrada en volumen (ver rcsJet.ts); boca de 20 cm de radio
+  const { group: jets, list: jetList } = makeRcsJets(rcsNozzles, { re: 0.2, len: 6.5, gain: 5 });
 
   // ══════════════ 6 · Antenas y luces ══════════════
   // antena de alta ganancia de 5 m (banda Ka): a 30 UA, con 1 kW de RF, da ≈ 1 Mbit/s a una antena de 34 m en Tierra
@@ -1134,7 +1114,7 @@ export function buildAlbatrosExterior(): ShipExterior {
     [M.alu, 1.0], [M.darkAlu, 0.9], [M.shield, 1.0], [M.core, 0.8], [M.gold, 1.1], [M.nozzle, 0.6], [M.nozzleIn, 0.7], [M.coreFace, 0.15], [M.glass, 1.6],
     [ringCase, 1.0], [M.hull, 0.35], [M.beta, 0.12], [M.rad, 0.45], [M.graphite, 0.35], [M.black, 0.25], [M.stripe, 0.3], [M.tank, 0.25],
   ]);
-  const fRcs = new THREE.Vector3(), tRcs = new THREE.Vector3(), camWorld = new THREE.Vector3(), tmpV = new THREE.Vector3();
+  const camWorld = new THREE.Vector3(), tmpV = new THREE.Vector3();
   // (para las capturas de desarrollo: deja los radiadores y el calor de las toberas en su estado final sin esperar el
   // minuto del despliegue)
   g.userData.settle = (deployed: boolean, heat = IDLE_HEAT) => { radDeploy = deployed ? 1 : 0; nozzleHeat = heat; };
@@ -1157,22 +1137,7 @@ export function buildAlbatrosExterior(): ShipExterior {
       });
     },
     setCamera(p: THREE.Vector3) { camPos = p; },
-    updateJets(sim: Simulation, dt: number, now: number) {
-      const act = sim.lastAct, R = SHIP.rcs;
-      const live = !!act && act.mdotRcs > 1e-6 && !sim.ship.docked && sim.warp.phase !== 'transit';
-      if (act && live) {
-        fRcs.set((act.forceBody.x - act.thrustMain) / (R.thrust * R.perAxisFwd), act.forceBody.y / (R.thrust * R.perAxis), act.forceBody.z / (R.thrust * R.perAxis));
-        tRcs.set(act.torqueRcs.x / (2 * R.thrust * R.armRoll), act.torqueRcs.y / (2 * R.thrust * R.armPitchYaw), act.torqueRcs.z / (2 * R.thrust * R.armPitchYaw));
-      }
-      for (const j of jetList) {
-        let want = 0;
-        if (live) want = Math.min(1, Math.max(0, j.u.dot(fRcs)) + (j.tq ? Math.max(0, j.tq.dot(tRcs)) : 0));
-        if (want < 0.06) want = 0;
-        j.k += (want - j.k) * Math.min(1, dt * (want > j.k ? 40 : 14));
-        j.m.visible = j.k > 0.02;
-        if (j.m.visible) { j.mat.uniforms.uK.value = 0.35 + 0.65 * j.k; j.mat.uniforms.uTime.value = now; const sc = 0.6 + 0.4 * j.k; j.m.scale.set(sc, sc, sc); }
-      }
-    },
+    updateJets(sim: Simulation, dt: number, now: number, cam: THREE.Vector3) { updateRcsJets(jets, jetList, sim, dt, now, cam); },
     update(sim: Simulation, dt: number, now: number) {
       const s = sim.ship, act = sim.lastAct;
       // anillo de pliegue: la junta brilla con la energía de formación y queda latiendo en el tránsito

@@ -2,6 +2,7 @@
 // o tamaño angular, en su posición retardada. Etiquetas y marcadores salen del modelo (HUD), no de acá.
 import * as THREE from 'three';
 import { PERF } from './perf.ts';
+import { RCS_SUN } from './rcsJet.ts';
 import { blackEnvironment, compileCapture, compileSelection, shaderSelection } from './shaderWarmup.ts';
 import { ROOMS } from './roomSpecs.ts';
 import type { RoomSpec } from './roomSpecs.ts';
@@ -674,7 +675,7 @@ export class CockpitScene {
     if (Math.abs(this.camera.fov - fovNow) > 0.01) { this.camera.fov = fovNow; this.camera.updateProjectionMatrix(); }
     // exterior de la nave: radiadores, anillo, tobera y pluma, antena, luces (sólo se ve en la vista externa)
     if (outside) { this.exterior.setCamera(this.camera.position); this.exterior.update(sim, Math.min(0.1, dtReal), performance.now() / 1000); }
-    this.exterior.updateJets(sim, Math.min(0.1, dtReal), performance.now() / 1000);
+    this.exterior.updateJets(sim, Math.min(0.1, dtReal), performance.now() / 1000, this.camera.position);
 
     for (const o of this.bodies.values()) o.visible = false;
     this.starGlow.visible = false;
@@ -737,6 +738,8 @@ export class CockpitScene {
     if (illum < 0.02) this.cockpit.sunDirLocal = null;
     this.sunWorld = illum < 0.02 ? null : new THREE.Vector3(sd.x, sd.y, sd.z);
     this.sunLight.color.setRGB(...blackbodyRGB(sys.star.teff ?? 5000));
+    // luz del Sol para las plumas del RCS (se ven por la luz que dispersan; en eclipse casi desaparecen)
+    RCS_SUN.dir.set(sd.x, sd.y, sd.z); RCS_SUN.col.copy(this.sunLight.color).multiplyScalar(this.sunLight.intensity);
     const vpH = this.renderer.domElement.height || 800;
     const pxPerRad = vpH / (this.fovDeg * Math.PI / 180);
     this.nearBodyD = Infinity;

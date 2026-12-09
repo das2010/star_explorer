@@ -4,6 +4,7 @@
 // escudo de sombra, celosía con alas de radiadores, reactor NTR y tobera. Partes vivas: radiadores (despliegue real),
 // anillo (formación y tránsito), tobera (calor), pluma, antena de alta ganancia (apunta a casa) y luces de navegación.
 import * as THREE from 'three';
+import { makeRcsJets, updateRcsJets } from './rcsJet.ts';
 import { staticTextures } from './staticAssets.ts';
 import { roundedBoxGeometry } from './staticGeometry.ts';
 import { DecalGeometry } from 'three/addons/geometries/DecalGeometry.js';
@@ -397,7 +398,8 @@ export interface ShipExterior {
   /** Chorros del RCS (grupo propio: se dibujan en las dos vistas). */
   jets: THREE.Group;
   update(sim: Simulation, dt: number, now: number): void;
-  updateJets(sim: Simulation, dt: number, now: number): void;
+  /** cam: posición de la cámara (mundo), para integrar las plumas a lo largo del rayo de vista. */
+  updateJets(sim: Simulation, dt: number, now: number, cam: THREE.Vector3): void;
   /** Mapa de entorno (PMREM) para los reflejos; k escala todos los materiales. */
   setEnv(env: THREE.Texture, k: number): void;
   /** Posición de la cámara (mundo) para orientar los destellos de las luces. */
@@ -1360,52 +1362,9 @@ export function buildShipExterior(): ShipExterior {
       g.add(new THREE.Mesh(geo, sootMat));
     }
   }
-  // chorros del RCS: un cono aditivo por tobera, encendido según la fuerza y el par que piden los mandos.
-  // Van en un grupo aparte (visible también desde la cabina, donde el casco no se dibuja).
-  const jets = new THREE.Group();
-  jets.name = 'rcs-jets';
-  // el gas sale subexpandido al vacío y se abre mucho (≈ 25° de semiángulo): núcleo corto y brillante pegado a la boca,
-  // envolvente ancha y tenue que se diluye en un par de metros
-  const jetGeo = new THREE.CylinderGeometry(1.25, 0.05, 2.8, 20, 1, true); jetGeo.translate(0, 1.4, 0); // base en la boca, +Y = escape
-  const jetBase = new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
-    uniforms: { uK: { value: 0 }, uSeed: { value: 0 }, uTime: { value: 0 } },
-    vertexShader: `#include <common>
-      #include <logdepthbuf_pars_vertex>
-      varying vec2 vUv; varying float vFacing; void main(){ vUv = uv; vec4 mv = modelViewMatrix*vec4(position,1.0); vec3 n = normalize(normalMatrix*normal); vFacing = abs(dot(n, normalize(-mv.xyz))); gl_Position = projectionMatrix*mv;
-      #include <logdepthbuf_vertex>
-      }`,
-    fragmentShader: `#include <common>
-      #include <logdepthbuf_pars_fragment>
-      uniform float uK; uniform float uSeed; uniform float uTime; varying vec2 vUv; varying float vFacing;
-      void main(){
-        #include <logdepthbuf_fragment>
-        float along = vUv.y;                                   // 0 en la boca, 1 en el extremo
-        float flick = 0.82 + 0.18 * sin(uTime * 61.0 + uSeed * 17.0 + along * 9.0);
-        // turbulencia que corre aguas abajo (la nube no es un cono liso)
-        float tb = 0.7 + 0.6 * fract(sin(dot(floor(vec2(vUv.x * 14.0, along * 9.0 - uTime * 30.0)), vec2(12.9898, 78.233))) * 43758.5453);
-        float core = exp(-along * 14.0);                       // núcleo caliente pegado a la tobera
-        float body = exp(-along * 3.2) * smoothstep(0.0, 0.02, along) * tb;
-        vec3 col = mix(vec3(1.0, 0.96, 0.88), vec3(0.78, 0.86, 1.0), smoothstep(0.0, 0.25, along));
-        // el núcleo satura (el posproceso le da resplandor): un pulso breve y brillante en la boca de cada tobera
-        // (moderado: con 6× el núcleo se volvía una estrella con rayos del resplandor, y la hidracina en el vacío
-        // apenas se ve: un fogonazo breve en la boca y una nube tenue)
-        float a = uK * flick * (0.9 * body + 2.6 * core) * pow(vFacing, 1.2);
-        gl_FragColor = vec4(col * a, a);
-      }`,
-  });
-  const jetList = rcsNozzles.map(nz => {
-    const mat = jetBase.clone();
-    mat.uniforms.uSeed.value = Math.random();
-    const m = new THREE.Mesh(jetGeo, mat);
-    m.position.copy(nz.p); m.quaternion.setFromUnitVectors(V3(0, 1, 0), nz.d);
-    m.visible = false; m.frustumCulled = false; m.renderOrder = 5;
-    jets.add(m);
-    // empuje sobre la nave = −escape; par respecto del centro (aprox. el centro de masa)
-    const u = nz.d.clone().negate();
-    const tq = new THREE.Vector3().crossVectors(nz.p, u);
-    return { m, mat, u, tq: tq.length() > 0.5 ? tq.normalize() : null, k: 0 };
-  });
+  // chorros del RCS: pluma de hidracina integrada en volumen (ver rcsJet.ts). Van en un grupo aparte (visible también
+  // desde la cabina, donde el casco no se dibuja). Boca de 6,6 cm de radio.
+  const { group: jets, list: jetList } = makeRcsJets(rcsNozzles, { re: 0.066, len: 2.4, gain: 5 });
 
   // ── 7 · antenas, sensores y luces ──
   // antena de alta ganancia (2,4 m) en un mástil con cardán: apunta a Umbral / al sistema de origen
@@ -1841,7 +1800,6 @@ export function buildShipExterior(): ShipExterior {
       const ax = V3(1, 0, 0).addScaledVector(q.dir, -q.dir.x).normalize();
       lookU.sootP.value[n].set(q.p.x, q.p.y, q.p.z, 1.4); lookU.sootN.value[n].copy(q.dir); lookU.sootA.value[n].copy(ax); n++;
     } }
-  const fRcs = new THREE.Vector3(), tRcs = new THREE.Vector3();
   const camWorld = new THREE.Vector3(), tmpV = new THREE.Vector3(), tmpP = new THREE.Vector3();
   let camPos = new THREE.Vector3();
   return {
@@ -1861,30 +1819,7 @@ export function buildShipExterior(): ShipExterior {
         }
       });
     },
-    updateJets(sim: Simulation, dt: number, now: number) {
-      const act = sim.lastAct;
-      const R = SHIP.rcs;
-      const live = !!act && act.mdotRcs > 1e-6 && !sim.ship.docked && sim.warp.phase !== 'transit';
-      if (act && live) {
-        // fuerza del RCS (sin el motor principal) y par, normalizados a la autoridad de cada eje
-        fRcs.set((act.forceBody.x - act.thrustMain) / (R.thrust * R.perAxisFwd), act.forceBody.y / (R.thrust * R.perAxis), act.forceBody.z / (R.thrust * R.perAxis));
-        tRcs.set(act.torqueRcs.x / (2 * R.thrust * R.armRoll), act.torqueRcs.y / (2 * R.thrust * R.armPitchYaw), act.torqueRcs.z / (2 * R.thrust * R.armPitchYaw));
-      }
-      for (const j of jetList) {
-        // asignación de toberas: dispara la que empuja a favor de la fuerza pedida o hace par a favor del par pedido
-        let want = 0;
-        if (live) want = Math.min(1, Math.max(0, j.u.dot(fRcs)) + (j.tq ? Math.max(0, j.tq.dot(tRcs)) : 0));
-        if (want < 0.06) want = 0;
-        // encendido casi instantáneo, apagado con una cola breve (válvulas de ~20 ms y gas que se disipa)
-        j.k += (want - j.k) * Math.min(1, dt * (want > j.k ? 40 : 14));
-        j.m.visible = j.k > 0.02;
-        if (j.m.visible) {
-          j.mat.uniforms.uK.value = 0.35 + 0.65 * j.k;
-          j.mat.uniforms.uTime.value = now;
-          const sc = 0.6 + 0.4 * j.k; j.m.scale.set(sc, sc, sc);
-        }
-      }
-    },
+    updateJets(sim: Simulation, dt: number, now: number, cam: THREE.Vector3) { updateRcsJets(jets, jetList, sim, dt, now, cam); },
     setCamera(p: THREE.Vector3) { camPos = p; },
     update(sim: Simulation, dt: number, now: number) {
       const s = sim.ship, act = sim.lastAct;
