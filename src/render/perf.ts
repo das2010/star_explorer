@@ -33,4 +33,10 @@ export const PERF = {
   ssao: true,
   /** Sombras de la estación cercana en la vista externa (Alta y Ultra): el encuadre de la sombra la abarca. */
   stationShadows: true,
+  /**
+   * Cabina y salas con profundidad normal en lugar de logarítmica (cabinDepth.ts): sus sombreadores dejan de escribir
+   * gl_FragDepth y la GPU descarta lo tapado antes de sombrearlo. La pasada interior, entre 25 y 35 % menos de GPU
+   * (Iris Xe: 35 → 26 ms en la cabina, 56–70 → 40–42 en la sala).
+   */
+  cabinStdDepth: true,
 };

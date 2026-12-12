@@ -61,6 +61,9 @@ const Q_POS = 1e-6; // ruido de proceso (m²/s³) mínimo, cubre perturbaciones 
 /** Procedencia de las pistas del sistema solar (efemérides conocidas desde antes de partir). */
 export const SOL_EPHEMERIS = 'Efemérides del sistema solar';
 
+/** Resultado de la referencia elegida por el planificador (modelo, no verdad). */
+export interface ModelRef { id: string; name: string; p: Vec3; v: Vec3; mu: number }
+
 export class KnowledgeBase {
   tracks = new Map<string, Track>();
   starMass = new Map<string, Estimate>();
@@ -68,8 +71,19 @@ export class KnowledgeBase {
   log: { t: number; text: string }[] = [];
   /** Plano supuesto de cada sistema (normal unitaria) cuando se conoce. */
   planeNormal = new Map<string, Vec3>();
+  /**
+   * Cachés del modelo dentro del cuadro. `predict` propaga siete cónicas y una matriz 6×6 por cuerpo (≈ 23–76 µs), y en
+   * un cuadro a ×100 000 se pide la misma posición decenas de veces (navegación, referencia, HUD, contratos). La caché
+   * es exacta: se invalida en cuanto una pista o una masa cambia, así que ningún dato nuevo se ve con un valor viejo.
+   */
+  private pcache = new Map<string, PredictedPos | null>();
+  refCache = new Map<string, ModelRef>();
+
+  /** Llama a esto después de cualquier cambio externo en `starMass`, `planeNormal` o `status`. */
+  invalidatePredictions() { this.pcache.clear(); this.refCache.clear(); }
 
   addTrack(t: Partial<Track> & Pick<Track, 'id' | 'name' | 'kind' | 'parent' | 'systemId'>): Track {
+    this.invalidatePredictions();
     const tr: Track = {
       status: 'desconocido', x: null, P: null, epoch: 0, inferred: null, radius: null, mass: null,
       lastEmit: -Infinity, lastRecv: -Infinity, nObs: 0, facts: [], provenance: '', ...t,
@@ -101,6 +115,7 @@ export class KnowledgeBase {
 
   /** Inicializa el EKF de un cuerpo con un estado y σ de posición/velocidad. */
   initOrbit(id: string, rel: State, epoch: number, sigR: number, sigV: number) {
+    this.invalidatePredictions();
     const tr = this.tracks.get(id)!;
     tr.x = Float64Array.from([rel.r.x, rel.r.y, rel.r.z, rel.v.x, rel.v.y, rel.v.z]);
     const P = eye(6);
@@ -111,6 +126,7 @@ export class KnowledgeBase {
 
   /** Inicialización con una sola dirección: incertidumbre grande a lo largo de la visual y pequeña perpendicular. */
   initOrbitLos(id: string, rel: State, epoch: number, los: Vec3, sigLos: number, sigPerp: number, sigV: number) {
+    this.invalidatePredictions();
     this.initOrbit(id, rel, epoch, sigPerp, sigV);
     const tr = this.tracks.get(id)!;
     const u = [los.x, los.y, los.z];
@@ -147,6 +163,16 @@ export class KnowledgeBase {
 
   /** Posición absoluta predicha (marco del sistema) con incertidumbre 1σ. Sólo modelo. */
   predict(id: string, t: number, depth = 0): PredictedPos | null {
+    const key = `${id}|${depth}|${t}`;
+    const hit = this.pcache.get(key);
+    if (hit !== undefined) return hit;
+    const out = this.predictAt(id, t, depth);
+    if (this.pcache.size > 4000) this.pcache.clear();   // Muchos años de MT sin actualizar el modelo: no crece sin límite
+    this.pcache.set(key, out);
+    return out;
+  }
+
+  private predictAt(id: string, t: number, depth: number): PredictedPos | null {
     const tr = this.tracks.get(id);
     if (!tr || depth > 4) return null;
     if (tr.kind === 'star') return { r: v3(), v: v3(), sigma: 0, sigAlong: 0, sigCross: 0, age: t - tr.lastEmit };
@@ -316,6 +342,7 @@ export class KnowledgeBase {
   }
 
   private kalman(tr: Track, pr: { x: Float64Array; P: Mat }, H: Mat, R: Mat, y: number[], epoch: number) {
+    this.invalidatePredictions();
     const S = addM(mul(mul(H, pr.P), T(H)), R);
     const K = mul(mul(pr.P, T(H)), inv(S));
     const dx = mul(K, mat(y.length, 1, y));

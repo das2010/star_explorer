@@ -51,6 +51,10 @@
       while (pend.length && gl.getQueryParameter(pend[0][1], gl.QUERY_RESULT_AVAILABLE)) { const [k, qq] = pend.shift(); const ns = gl.getQueryParameter(qq, gl.QUERY_RESULT); gl.deleteQuery(qq); push(k, ns / 1e6); }
     };
   };
+  // OJO (dic 2026): en Chrome sobre ANGLE/D3D11 gl.finish NO espera a la placa: devuelve con los comandos en cola. Los
+  // primeros 10–20 cuadros de un bucle sincrónico salen 3–4 veces más rápidos que el régimen sostenido y la mediana
+  // cae de un lado o del otro según el caso. Para comparar costos de GPU usar dev/shots/medir-gpu-pasadas.js (consultas
+  // de temporizador por pasada con el bucle real, alternando configuraciones).
   /**
    * Medición sincrónica (la que vale): dibuja n cuadros seguidos (cabina + escena con sus pasadas), espera a la GPU en
    * cada uno (gl.finish) y mide el tiempo total. No depende de la cadencia de requestAnimationFrame, que el navegador

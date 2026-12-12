@@ -119,6 +119,7 @@ export function buildPriors(u: Universe, rng: Rng): KnowledgeBase {
     );
   }
   void elementsFromState; void propagate; void sub; void len; void scale; void LY; void C;
+  kb.invalidatePredictions();
   return kb;
 }
 
@@ -147,6 +148,7 @@ export function addCatalogPriors(kb: KnowledgeBase, u: Universe, sid: string, t:
     { key: 'dist', label: 'Distancia', value: `${dLy.toFixed(2)} ly (luz de hace ${dLy.toFixed(1)} años)`, source: 'catalogo', tEmit: tr.lastEmit, tRecv: t },
     { key: 'planetas', label: 'Planetas', value: st?.pl?.length ? `${st.pl.length} catalogados (órbitas desconocidas)` : 'ninguno registrado', source: 'catalogo', tEmit: tr.lastEmit, tRecv: t },
   );
+  kb.invalidatePredictions();
 }
 
 /**
@@ -183,4 +185,5 @@ export function addSolEphemerides(kb: KnowledgeBase, u: Universe, t: number) {
     tr.radius = { v: b.radius, s: 1 };
     tr.facts.push({ key: 'origen', label: 'Procedencia', value: `Depósito en el punto L${b.lagrange.point} (baliza de radio)`, source: 'catalogo', tEmit: t, tRecv: t });
   }
+  kb.invalidatePredictions();
 }

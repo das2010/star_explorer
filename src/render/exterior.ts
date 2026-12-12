@@ -1869,7 +1869,8 @@ export function buildShipExterior(): ShipExterior {
         plumeMat.uniforms.uCam.value.copy(camPos); plume.worldToLocal(plumeMat.uniforms.uCam.value);
       }
       // mirando por el eje desde atrás, el resplandor de la boca no tapa el interior (el hidrógeno es casi transparente)
-      g.updateMatrixWorld(); const cL = g.worldToLocal(camWorld.copy(camPos));
+      // sólo hace falta la matriz del raíz: ningún hijo cambió desde la actualización de la pluma
+      g.updateWorldMatrix(true, false); const cL = g.worldToLocal(camWorld.copy(camPos));
       const offAxis = Math.hypot(cL.y, cL.z) / Math.max(0.1, Math.hypot(cL.x + 18.6, cL.y, cL.z));
       const axialK = cL.x < -18.6 ? 0.15 + 0.85 * Math.min(1, offAxis / 0.6) : 1;
       (exitGlow.material as THREE.SpriteMaterial).opacity = tv * 0.28 * axialK * (0.92 + 0.08 * Math.random());
@@ -1894,8 +1895,10 @@ export function buildShipExterior(): ShipExterior {
       }
       // luces: fijas o destellos (1 Hz, 80 ms)
       // luces: fijas o destellos (80 ms cada 1,2 s); el destello mide lo mismo en pantalla a cualquier distancia y
-      // se adelanta hacia la cámara para no cortarse contra el casco
-      g.updateMatrixWorld(); const camL = g.worldToLocal(camWorld.copy(camPos));
+      // se adelanta hacia la cámara para no cortarse contra el casco. La antena cambió de pose arriba: una sola
+      // actualización completa del subárbol antes de leer matrices de ella y de la nave.
+      g.updateMatrixWorld();
+      const camL = g.worldToLocal(camWorld.copy(camPos));
       if (strobeLight) strobeLight.intensity = 0;
       for (const l of navLights) {
         // estroboscópicas: doble destello de 50 ms cada 1,5 s, como las anticolisión reales

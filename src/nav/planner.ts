@@ -69,6 +69,11 @@ export function targetReference(kb: KnowledgeBase, sid: string, tgt: Track, x: V
 }
 
 export function modelReference(kb: KnowledgeBase, sid: string, x: Vec3, t: number): { id: string; name: string; p: Vec3; v: Vec3; mu: number } {
+  // La misma referencia se pide varias veces por cuadro (simulación, HUD, piloto IA, consolas). El resultado se guarda
+  // en la base de conocimiento y se devuelve copiado: nadie puede cambiar la caché, y se invalida con las predicciones.
+  const key = `${sid}|${t}|${x.x},${x.y},${x.z}`;
+  const hit = kb.refCache.get(key);
+  if (hit) return { ...hit, p: { ...hit.p }, v: { ...hit.v } };
   const star = [...kb.tracks.values()].find(tr => tr.systemId === sid && tr.kind === 'star')!;
   let best = { id: star.id, name: star.name, p: v3(), v: v3(), mu: G * (kb.starMass.get(sid)?.v ?? 0) };
   let parent = star.id;
@@ -83,7 +88,9 @@ export function modelReference(kb: KnowledgeBase, sid: string, x: Vec3, t: numbe
     if (!found) break;
     parent = found.id;
   }
-  return best;
+  if (kb.refCache.size > 2000) kb.refCache.clear();
+  kb.refCache.set(key, best);
+  return { ...best, p: { ...best.p }, v: { ...best.v } };
 }
 
 // ── Predicción de trayectoria ─────────────────────────────────────────────────────

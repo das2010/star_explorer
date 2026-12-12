@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { PERF } from './perf.ts';
 import { RCS_SUN } from './rcsJet.ts';
 import { blackEnvironment, compileCapture, compileSelection, shaderSelection } from './shaderWarmup.ts';
+import { CabinDepth } from './cabinDepth.ts';
 import { ROOMS } from './roomSpecs.ts';
 import type { RoomSpec } from './roomSpecs.ts';
 import type { StationRoom } from './stationRoom.ts';
@@ -197,12 +198,21 @@ export class CockpitScene {
   /** Destello de lente de la cámara externa (fantasmas a lo largo de la línea sol → centro). */
   private flare: { s: THREE.Sprite; t: number; size: number; a: number }[] = [];
   private flareRay = new THREE.Raycaster();
+  /** La oclusión del sol por la nave se prueba a 8 Hz: intersectar el casco entero cada cuadro es caro y el destello
+   *  cambia despacio. El resultado se reutiliza entre pruebas; los fantasmas se siguen moviendo cada cuadro. */
+  private flareT = -1;
+  private flareBlocked = false;
+  private flareP = new THREE.Vector3();
+  private flareQ = new THREE.Vector3();
   /** Objetos de la cabina que no se dibujan al verla desde afuera (espejos, manchas del vidrio, HUD, polvo). */
   private interiorHide: THREE.Object3D[] | null = null;
   private interiorMats: THREE.Material[] | null = null;
   private glassMask: THREE.MeshBasicMaterial | null = null;
   /** Prepasada de profundidad de la cabina (sólo piezas opacas) y la lista de lo que no debe tapar en ella. */
   private prepassMat = new THREE.MeshBasicMaterial({ colorWrite: false });
+  /** Cabina y salas sin profundidad logarítmica (ver cabinDepth.ts); la vista externa vuelve a la logarítmica. */
+  private cabinDepth = new CabinDepth(COCKPIT_LAYER);
+  private syncCabinDepth(full = false) { this.cabinDepth.apply(this.scene, PERF.cabinStdDepth && !this.external, full); }
   private prepassHide: THREE.Object3D[] = [];
   private prepassWas: boolean[] = [];
   /** Diámetro en píxeles del planeta o luna más grande en pantalla (la prepasada sólo conviene si es grande). */
@@ -215,6 +225,7 @@ export class CockpitScene {
   private glassMeshes: THREE.Mesh[] | null = null;
   private frustum = new THREE.Frustum(); private projView = new THREE.Matrix4(); private frustumFrame = -1;
   private tmpBoxV = new THREE.Vector3();
+  private tmpBounds = new THREE.Box3();
   /** Posproceso (resplandor, destello del sol, gradación, FXAA); null con PERF.postFx apagado. */
   private post: PostFX | null = PERF.postFx ? new PostFX() : null;
   /** MSAA del lienzo (fijado al crear el contexto); sin él, el posproceso aplica FXAA. */
@@ -222,6 +233,22 @@ export class CockpitScene {
   /** Nivel gráfico deducido de los ajustes (0 Baja … 3 Ultra): regula el costo del posproceso y las sombras. */
   private tier = 2;
   private tmpSun = new THREE.Vector3();
+  private sunWorldV = new THREE.Vector3();
+  /** Scratch del cuadro: antes, el cuerpo más visible, cada planeta y cada estación creaban vectores, cuaterniones,
+   *  matrices y colores temporales que el recolector de basura tenía que recoger cada 16 ms. Se reutilizan sin tocar
+   *  ninguna cuenta (son los mismos cálculos, con los mismos operandos). */
+  private tmpShipQ = new THREE.Quaternion();
+  private tmpSunDir = new THREE.Vector3();
+  private tmpFocus = new THREE.Vector3();
+  private tmpBodyX = new THREE.Vector3();
+  private tmpBodyY = new THREE.Vector3();
+  private tmpBodyZ = new THREE.Vector3();
+  private tmpBodyM = new THREE.Matrix4();
+  private tmpBodySun = new THREE.Vector3();
+  private axisX = new THREE.Vector3(1, 0, 0);
+  private tmpRimV = new THREE.Vector3();
+  private tmpRimOpp = new THREE.Vector3();
+  private shine = { k: 0, dir: v3(1, 0, 0), col: [1, 1, 1] as [number, number, number] };
 
   constructor(canvas: HTMLCanvasElement, cockpit: Cockpit, opts: { antialias?: boolean } = {}) {
     // en desarrollo se conserva el búfer para poder capturar la imagen aunque la pestaña esté oculta
@@ -511,7 +538,7 @@ export class CockpitScene {
   /** La precarga lo enciende al terminar: antes (pantalla de inicio, cabina apagada) el estado no es el del juego y se
    *  compilarían programas que nunca se usan. */
   eventWarmOn = false;
-  private eventQueue: { lights: THREE.Light[]; layer: number; roots: THREE.Object3D[] | null; rt: boolean; at: number }[] = [];
+  private eventQueue: { lights: THREE.Light[]; layer: number; roots: THREE.Object3D[] | null; rt: boolean; rig: boolean; at: number }[] = [];
   private eventView = '';
   private eventProgs = -1;
   private eventRT: THREE.WebGLRenderTarget | null = null;
@@ -535,13 +562,17 @@ export class CockpitScene {
     const view = this.external ? 'ext:' + this.exteriorModel : this.stationView ? 'sala:' + this.stationView : 'cabina';
     if (view !== this.eventView || (!this.eventQueue.length && nProg() !== this.eventProgs)) {
       this.eventView = view; this.eventQueue = [];
-      const add = (lights: THREE.Light[], layer: number, roots: THREE.Object3D[] | null = null, rt = false) => this.eventQueue.push({ lights, layer, roots, rt, at: 0 });
+      const add = (lights: THREE.Light[], layer: number, roots: THREE.Object3D[] | null = null, rt = false, rig = false) => this.eventQueue.push({ lights, layer, roots, rt, rig, at: 0 });
       if (view === 'cabina') {
         const L = this.cockpit.model.interiorLights;
         for (const lights of [[L.warn], [L.warn, L.warp]]) {   // la alarma y el pliegue son el mismo tipo de luz: 1 y 2
           add(lights, COCKPIT_LAYER); add(lights, GLASS_LAYER); add(lights, COCKPIT_LAYER, null, true);
         }
       } else if (this.external) {
+        // el interior visto por los vidrios (a menos de 45 m): con la cabina en profundidad normal (cabinDepth.ts), acá
+        // sus materiales usan otra variante, la logarítmica. Prepararla en la carga la alargaba ≈ 20 s; se compila de
+        // fondo al entrar a la vista externa, con la cabina visible (sus luces) sólo durante compile()
+        if (PERF.cabinStdDepth) add([], COCKPIT_LAYER, [this.cockpit.model.group], false, true);
         const ev = this.exterior.eventLights;
         for (let i = 1; i <= ev.length; i++) { add(ev.slice(0, i), 0); add(ev.slice(0, i), 0, [this.shipMesh]); }
       }
@@ -549,11 +580,12 @@ export class CockpitScene {
     const job = this.eventQueue[0];
     if (!job) { this.eventProgs = nProg(); return; }
     const camera = this.camera.clone(); camera.layers.set(job.layer);
-    const was = job.lights.map(l => l.visible);
+    const was = job.lights.map(l => l.visible), wasRig = this.cockpit.rig.visible;
     const t0 = performance.now(), p0 = nProg();
     if (job.rt) { this.eventRT ??= new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType }); r.setRenderTarget(this.eventRT); }
     try {
       job.lights.forEach(l => { l.visible = true; });
+      if (job.rig) this.cockpit.rig.visible = true;
       const meshes = shaderSelection(job.roots ?? [this.scene], camera, !!job.roots).children.slice();
       // pedazos de 4 mallas hasta 2 programas nuevos o 5 ms; el orden de la selección se mantiene entre cuadros
       while (job.at < meshes.length && nProg() - p0 < 2 && performance.now() - t0 < 5) {
@@ -565,6 +597,7 @@ export class CockpitScene {
       if (job.at >= meshes.length) this.eventQueue.shift();
     } finally {
       job.lights.forEach((l, i) => { l.visible = was[i]; });
+      this.cockpit.rig.visible = wasRig;
       if (job.rt) r.setRenderTarget(null);
     }
     this.eventProgs = nProg();
@@ -718,13 +751,18 @@ export class CockpitScene {
       sc.updateProjectionMatrix();
       this.shadowDirty = true;   // encuadre nuevo: el mapa anterior ya no sirve
     }
-    const focus = ext ? (() => { const f = qRotate(s.q, { x: this.extS.target.x, y: this.extS.target.y, z: this.extS.target.z }); return new THREE.Vector3(f.x, f.y, f.z); })() : rs ? this.camera.position.clone() : rig.position;
+    let focus: THREE.Vector3;
+    if (ext) { const f = qRotate(s.q, { x: this.extS.target.x, y: this.extS.target.y, z: this.extS.target.z }); focus = this.tmpFocus.set(f.x, f.y, f.z); }
+    else if (rs) focus = this.tmpFocus.copy(this.camera.position);
+    else focus = rig.position;
     this.sunLight.target.position.copy(focus);
     this.sunLight.position.set(focus.x + sd.x * reach, focus.y + sd.y * reach, focus.z + sd.z * reach);
     this.sunLight.target.updateMatrixWorld();
-    let shine = { k: 0, dir: v3(1, 0, 0), col: [1, 1, 1] as [number, number, number] };
+    const shine = this.shine;
+    shine.k = 0; shine.dir.x = 1; shine.dir.y = 0; shine.dir.z = 0; shine.col[0] = shine.col[1] = shine.col[2] = 1;
     this.bigBodyPx = 0;
-    this.cockpit.sunDirLocal = new THREE.Vector3(sd.x, sd.y, sd.z).applyQuaternion(shipQ.clone().invert());
+    this.tmpShipQ.copy(shipQ).invert();
+    this.cockpit.sunDirLocal = this.tmpSunDir.set(sd.x, sd.y, sd.z).applyQuaternion(this.tmpShipQ);
     const lumFactor = Math.min(3, Math.max(0.15, ((sys.star.lum ?? 3.8e26) / (4 * Math.PI * dStar * dStar)) / 400));
     // eclipse: la sombra del planeta apaga el sol (con penumbra: fracción iluminada del disco)
     const illum = Math.max(0, Math.min(1, sim.illumination));
@@ -736,7 +774,7 @@ export class CockpitScene {
     // sombra lo modelan el cielo orientado, el contraluz, el planeta y los reflejos del entorno (no un gris uniforme)
     this.ambient.intensity = ext && !rs ? this.ambientExt : 0.18;
     if (illum < 0.02) this.cockpit.sunDirLocal = null;
-    this.sunWorld = illum < 0.02 ? null : new THREE.Vector3(sd.x, sd.y, sd.z);
+    this.sunWorld = illum < 0.02 ? null : this.sunWorldV.set(sd.x, sd.y, sd.z);
     this.sunLight.color.setRGB(...blackbodyRGB(sys.star.teff ?? 5000));
     // luz del Sol para las plumas del RCS (se ven por la luz que dispersan; en eclipse casi desaparecen)
     RCS_SUN.dir.set(sd.x, sd.y, sd.z); RCS_SUN.col.copy(this.sunLight.color).multiplyScalar(this.sunLight.intensity);
@@ -747,6 +785,8 @@ export class CockpitScene {
       const ret = retardedState(sys, b.id, s.r, t);
       const rel = sub(ret.r, s.r);
       const d = len(rel);
+      // la dirección del sol desde el cuerpo se pedía dos veces por planeta (fase y sombreado)
+      const toStarB = sub(starPos, ret.r), sunFromB = norm(toStarB), dB = len(toStarB);
       const angPx = (2 * b.radius / d) * pxPerRad;
       let visible = false;
       if (b.kind === 'star') visible = true;
@@ -754,11 +794,13 @@ export class CockpitScene {
       else visible = angPx > 0.6 || appMag(reflectedFlux(sys, b, ret.r, s.r, ret.tEmit)) < 6.5;
       // luz reflejada por planetas y lunas cercanos (albedo × ángulo sólido × fase)
       if (b.kind !== 'star' && b.kind !== 'station' && b.kind !== 'probe' && d > b.radius) {
-        const toB = scale(rel, 1 / d);
-        const sunFromB = norm(sub(starPos, ret.r));
-        const phase = Math.max(0, (1 - (toB.x * sunFromB.x + toB.y * sunFromB.y + toB.z * sunFromB.z)) / 2);
+        const phase = Math.max(0, (1 - (rel.x * sunFromB.x + rel.y * sunFromB.y + rel.z * sunFromB.z) / d) / 2);
         const k = b.surface.albedo * (b.radius / d) ** 2 * phase;
-        if (k > shine.k) shine = { k, dir: toB, col: shineColor(b) };   // el color real de su superficie (paleta)
+        if (k > shine.k) {
+          // relleno cálido de los cuerpos que devuelven luz al casco: color real de su superficie (paleta)
+          shine.k = k; shine.dir.x = rel.x / d; shine.dir.y = rel.y / d; shine.dir.z = rel.z / d;
+          const sc = shineColor(b); shine.col[0] = sc[0]; shine.col[1] = sc[1]; shine.col[2] = sc[2];
+        }
       }
       if (!visible) continue;
       if (b.kind !== 'star') this.nearBodyD = Math.min(this.nearBodyD, Math.max(1, d - b.radius));
@@ -785,22 +827,20 @@ export class CockpitScene {
         // polo: perpendicular al plano orbital, inclinado por la oblicuidad (fija en el espacio: las estaciones)
         // el eje real si se conoce (planetas del Sol, polos de la IAU); los acoplados por marea, el eje de su órbita (así el
         // meridiano 0 mira al planeta y el hemisferio delantero queda a 90° O, como en los mapas reales)
-        const Y = new THREE.Vector3(0, 0, 1);
+        const Y = this.tmpBodyY.set(0, 0, 1);
         const obl = b.surface.obliquity ?? 0;
         if (b.surface.pole) { const pw = qRotate(sys.def.plane, b.surface.pole); Y.set(pw.x, pw.y, pw.z); }
         else if (b.surface.tidallyLocked) {
           const sb = sys.stateOf(b.id, ret.tEmit), sp = sys.stateOf(b.parent, ret.tEmit);
           const h = cross(sub(sb.r, sp.r), sub(sb.v, sp.v)); const hl = len(h);
           if (hl > 0) Y.set(h.x / hl, h.y / hl, h.z / hl);
-        } else if (obl) Y.applyAxisAngle(new THREE.Vector3(1, 0, 0), obl);
-        const X = new THREE.Vector3(dirP.x, dirP.y, dirP.z); X.addScaledVector(Y, -X.dot(Y)); if (X.lengthSq() < 1e-8) X.set(1, 0, 0).addScaledVector(Y, -Y.x); X.normalize();
+        } else if (obl) Y.applyAxisAngle(this.axisX, obl);
+        const X = this.tmpBodyX.set(dirP.x, dirP.y, dirP.z); X.addScaledVector(Y, -X.dot(Y)); if (X.lengthSq() < 1e-8) X.set(1, 0, 0).addScaledVector(Y, -Y.x); X.normalize();
         const rp = b.surface.rotationPeriod;
         if (rp && !b.surface.tidallyLocked) X.applyAxisAngle(Y, ((t / rp) % 1) * Math.PI * 2);
-        const Zb = new THREE.Vector3().crossVectors(X, Y);
-        o.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(X, Y, Zb));
+        const Zb = this.tmpBodyZ.crossVectors(X, Y);
+        o.quaternion.setFromRotationMatrix(this.tmpBodyM.makeBasis(X, Y, Zb));
         // luz: dirección real del cuerpo a su estrella, con la irradiancia a SU distancia (no a la de la nave)
-        const sunFromB = norm(sub(starPos, ret.r));
-        const dB = len(sub(starPos, ret.r));
         const kI = Math.min(3, Math.max(0.25, (dStar / dB) ** 2));
         const sunCol = this.sunLight.color.clone().multiplyScalar((1.2 + lumFactor) * kI);
         // lunas: luz reflejada por el planeta padre (albedo × ángulo sólido × fase)
@@ -815,7 +855,7 @@ export class CockpitScene {
           fillCol = sunCol.clone().multiplyScalar(Math.min(0.22, par.surface.albedo * (par.radius / dp) ** 2 * phaseP * 2));
           { const pc = shineColor(par); fillCol.r *= pc[0]; fillCol.g *= pc[1]; fillCol.b *= pc[2]; }   // con el color del planeta
         }
-        pv.update(new THREE.Vector3(sunFromB.x, sunFromB.y, sunFromB.z), sunCol, t, fillDir, fillCol);
+        pv.update(this.tmpBodySun.set(sunFromB.x, sunFromB.y, sunFromB.z), sunCol, t, fillDir, fillCol);
       }
       const stM = b.kind === 'station' ? this.stations.get(b.id) : undefined;
       if (stM) {
@@ -858,8 +898,8 @@ export class CockpitScene {
     this.planetFill.intensity = rs ? 0 : Math.min(1.4, this.sunLight.intensity * shine.k * this.planetFillK);
     // contraluz: desde atrás del sujeto (visto desde la cámara) y del lado contrario al sol
     if (ext && !rs) {
-      const v = focus.clone().sub(this.camera.position).normalize();
-      const opp = new THREE.Vector3(-sd.x, -sd.y, -sd.z);
+      const v = this.tmpRimV.copy(focus).sub(this.camera.position).normalize();
+      const opp = this.tmpRimOpp.set(-sd.x, -sd.y, -sd.z);
       const side = opp.addScaledVector(v, -opp.dot(v));
       if (side.lengthSq() < 1e-4) side.copy(this.camera.up).addScaledVector(v, -this.camera.up.dot(v));
       const L = side.normalize().multiplyScalar(0.85).addScaledVector(v, 0.55).normalize();
@@ -924,6 +964,8 @@ export class CockpitScene {
       await room.prepareEnv(r, this.scene, this.pmrem);
       room.captureEnv(r, this.scene, this.pmrem);
     }
+    // cada vista compila la cabina con su convención de profundidad (también lo oculto: lo recorre compileSelection)
+    this.syncCabinDepth(true);
     // La cámara normal termina cada cuadro en capa 0: compileAsync de toda la escena mezclaba los
     // materiales de cabina/salas con las luces del exterior. Cada selección conserva su propia capa.
     for (const layer of [0, COCKPIT_LAYER, GLASS_LAYER]) {
@@ -933,13 +975,16 @@ export class CockpitScene {
     if (this.external) {
       camera.layers.set(0);
       await compileSelection(r, this.scene, camera, [this.shipMesh], true);
-      camera.layers.set(COCKPIT_LAYER);
-      // El interior también se ve por el vidrio al acercar la cámara exterior.
-      const wasRig = this.cockpit.rig.visible;
-      try {
-        this.cockpit.rig.visible = true; // incluye sus luces, igual que passes() al mirar por el vidrio
-        await compileSelection(r, this.scene, camera, [this.cockpit.model.group], true);
-      } finally { this.cockpit.rig.visible = wasRig; }
+      // El interior también se ve por el vidrio al acercar la cámara exterior. Con la cabina en profundidad normal
+      // esa pasada usa una variante propia de cada material, que se compila de fondo (ver warmEventLights).
+      if (!PERF.cabinStdDepth) {
+        camera.layers.set(COCKPIT_LAYER);
+        const wasRig = this.cockpit.rig.visible;
+        try {
+          this.cockpit.rig.visible = true; // incluye sus luces, igual que passes() al mirar por el vidrio
+          await compileSelection(r, this.scene, camera, [this.cockpit.model.group], true);
+        } finally { this.cockpit.rig.visible = wasRig; }
+      }
     }
   }
 
@@ -949,6 +994,7 @@ export class CockpitScene {
     camera.layers.set(0);
     await compileSelection(this.renderer, this.scene, camera, [this.fx.group, this.tunnel.group, this.exterior.jets], true);
     camera.layers.set(COCKPIT_LAYER);
+    this.syncCabinDepth(true);
     await compileSelection(this.renderer, this.scene, camera, [this.cockpit.rig, this.cockpit.hud.group], true);
   }
 
@@ -1085,20 +1131,25 @@ export class CockpitScene {
     const sun = this.sunWorld;
     let k = 0;
     const cam = this.camera;
-    const p = new THREE.Vector3();
+    const p = this.flareP;
     if (this.external && this.glow && sun) {
       p.copy(cam.position).addScaledVector(sun, 1000).project(cam);
       if (p.z < 1 && Math.abs(p.x) < 1.15 && Math.abs(p.y) < 1.15) {
-        // ¿la nave tapa el sol?
-        this.flareRay.set(cam.position, sun); this.flareRay.camera = cam; this.flareRay.layers.set(0);
-        const hit = this.flareRay.intersectObject(this.shipMesh, true).some(h => (h.object as THREE.Mesh).isMesh && h.object.visible && !((h.object as THREE.Mesh).material as THREE.Material).transparent);
-        if (!hit) k = Math.min(1, 2.2 * Math.max(0, 1 - Math.hypot(p.x, p.y) / 1.8));
+        // ¿la nave tapa el sol? Sin BVH, intersectar el casco entero cuesta decenas de miles de pruebas por cuadro:
+        // se pregunta ocho veces por segundo y se usa el último resultado entre dos pruebas.
+        const nowReal = performance.now() / 1000;
+        if (nowReal - this.flareT > 0.125) {
+          this.flareT = nowReal;
+          this.flareRay.set(cam.position, sun); this.flareRay.camera = cam; this.flareRay.layers.set(0);
+          this.flareBlocked = this.flareRay.intersectObject(this.shipMesh, true).some(h => (h.object as THREE.Mesh).isMesh && h.object.visible && !((h.object as THREE.Mesh).material as THREE.Material).transparent);
+        }
+        if (!this.flareBlocked) k = Math.min(1, 2.2 * Math.max(0, 1 - Math.hypot(p.x, p.y) / 1.8));
       }
     }
     for (const f of this.flare) {
       f.s.visible = k > 0.01;
       if (!f.s.visible) continue;
-      const q = new THREE.Vector3(p.x * f.t, p.y * f.t, 0.5).unproject(cam).sub(cam.position).normalize();
+      const q = this.flareQ.set(p.x * f.t, p.y * f.t, 0.5).unproject(cam).sub(cam.position).normalize();
       f.s.position.copy(cam.position).addScaledVector(q, 10);
       const sz = 10 * f.size * Math.tan((cam.fov * Math.PI) / 360) * 2;
       f.s.scale.set(sz, sz, 1);
@@ -1346,6 +1397,7 @@ export class CockpitScene {
   /** Dos pasadas: exterior (capa 0) y cabina + simbología (capa 1) sobre un búfer de profundidad limpio. */
   private passes() {
     const r = this.renderer;
+    this.syncCabinDepth();
     r.clear();
     if (!this.external && this.bigBodyPx > 150) this.cockpitDepthPrepass();   // sólo con un planeta grande detrás del tablero
     this.camera.layers.set(0);
@@ -1363,10 +1415,18 @@ export class CockpitScene {
     if (this.external && shadowExt) r.shadowMap.needsUpdate = true;
     r.render(this.scene, this.camera);
     if (this.external) {
-      // oclusión ambiental de la nave y de la estación cercana (radio según la distancia de la cámara)
-      const roots: THREE.Object3D[] = [this.shipMesh];
-      if (this.stShadow) roots.push(this.stShadow.group);
-      this.aoPass(0, roots, THREE.MathUtils.clamp(this.extS.dist * 0.045, 1, this.stShadow ? 5 : 3));
+      // oclusión ambiental de la nave y de la estación cercana (radio según la distancia de la cámara). Si ningún
+      // sujeto está en el encuadre, la pasada de normales, el AO y su desenfoque no aportan ni un nivel de color:
+      // se omiten. El frustum es conservador (usa la esfera envolvente), así que no se pierde sombra visible.
+      this.frustum.setFromProjectionMatrix(this.projView.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse));
+      // shipMesh y el grupo de la estación son Groups (sin geometría propia): el frustum prueba su caja envolvente
+      const shipIn = this.frustum.intersectsBox(this.tmpBounds.setFromObject(this.shipMesh));
+      const stationIn = !!this.stShadow && this.frustum.intersectsBox(this.tmpBounds.setFromObject(this.stShadow.group));
+      if (shipIn || stationIn) {
+        const roots: THREE.Object3D[] = [this.shipMesh];
+        if (this.stShadow) roots.push(this.stShadow.group);
+        this.aoPass(0, roots, THREE.MathUtils.clamp(this.extS.dist * 0.045, 1, this.stShadow ? 5 : 3));
+      }
       // tijera: el vidrio, el interior y la máscara sólo se dibujan dentro del rectángulo de pantalla que ocupan los
       // vidrios. Con la profundidad logarítmica el sombreador escribe la profundidad y la GPU no puede descartar por
       // esténcil antes de sombrear; la tijera sí descarta antes (el interior pasa de ~7 ms a casi nada lejos de la cabina)

@@ -38,7 +38,7 @@ import { dopri5Integrate } from '../physics/integrators.ts';
 import { propagateShipArc } from './shiparc.ts';
 import type { Deriv } from '../physics/integrators.ts';
 import { elementsFromState, stateAt, propagate, orbitSummary } from '../physics/kepler.ts';
-import { fmtDuration } from '../core/units.ts';
+import { fmt, fmtDuration } from '../core/units.ts';
 import type { ScienceBoard } from '../science/science.ts';
 import { newScienceBoard, onAmbarThermal, onAmbarSpectrum, onAmbarOrbit, onProbeSample, onInduced, onPetrelData } from '../science/science.ts';
 import type { MissionState } from '../mission/mission.ts';
@@ -1159,6 +1159,7 @@ export class Simulation {
     tr.inferred = null;
     tr.status = 'observado';
     tr.lastEmit = this.t - dist / C; tr.lastRecv = this.t; tr.nObs = 1;
+    this.kb.invalidatePredictions();   // el descubrimiento cambia la predicción de este cuerpo
   }
 
   /** Semieje mayor estimado de una pista (del estado del EKF). */
@@ -1634,6 +1635,7 @@ export class Simulation {
     const Mnew = (prior.v * w + M * wm) / (w + wm);
     const ratio = (Mnew / prior.v - 1) * 100;
     this.kb.starMass.set(sid, { v: Mnew, s: Math.sqrt(1 / (w + wm)) });
+    this.kb.invalidatePredictions();   // cambia μ de todas las pistas de este sistema
     // posición propia: dirección a la estrella medida + distancia r
     const dirStar = norm(scale(s.r, -1));
     const noisy = norm(add(dirStar, v3(this.rng.gauss(0, 1e-6), this.rng.gauss(0, 1e-6), this.rng.gauss(0, 1e-6))));
@@ -1860,14 +1862,18 @@ export class Simulation {
   }
 }
 
+/**
+ * Distancia legible. `fmt` reutiliza los formateadores de `core/units.ts`: crear un `Intl.NumberFormat` en cada llamada
+ * costaba ≈ 65 µs y esto se llama decenas de veces por cuadro (HUD, consolas y notas del piloto IA). Misma salida,
+ * ahora ≈ 1,5 µs.
+ */
 export function fmtKm(m: number): string {
   if (!Number.isFinite(m)) return "—";
   const a = Math.abs(m);
-  const g = (x: number, d = 0) => x.toLocaleString("es-AR", { maximumFractionDigits: d, minimumFractionDigits: d });
-  if (a < 1000) return `${g(m, a < 10 ? 1 : 0)} m`;
-  if (a < 1e9) return `${g(m / 1e3, a < 1e4 ? 1 : 0)} km`;
-  if (a < 0.05 * 1.495978707e11) return `${g(m / 1e9, 2)} M km`;
-  return `${g(m / 1.495978707e11, 3)} UA`;
+  if (a < 1000) return `${fmt(m, a < 10 ? 1 : 0)} m`;
+  if (a < 1e9) return `${fmt(m / 1e3, a < 1e4 ? 1 : 0)} km`;
+  if (a < 0.05 * 1.495978707e11) return `${fmt(m / 1e9, 2)} M km`;
+  return `${fmt(m / 1.495978707e11, 3)} UA`;
 }
 
 export { holdPower, LY, stateAt };
