@@ -39,4 +39,17 @@ export const PERF = {
    * (Iris Xe: 35 → 26 ms en la cabina, 56–70 → 40–42 en la sala).
    */
   cabinStdDepth: true,
+  /**
+   * La escena se dibuja en un búfer propio de coma flotante (mainTarget.ts) en lugar del lienzo de 8 bits: el
+   * posproceso recibe la imagen sin redondear (altas luces sin escalones, degradados oscuros enteros hasta el tramado).
+   * El búfer propio cuesta lo mismo que el lienzo; el formato flotante, ≈ 7 % más de GPU (Iris Xe: 54,6 → 57,5–59,5 ms).
+   * Se decide al arrancar (con él, el lienzo se pide sin MSAA: las muestras son las del búfer propio).
+   */
+  hdrTarget: true,
+  /** Con hdrTarget: 16 bits en coma flotante desde la calidad Alta (false: siempre 8 bits, como el lienzo). */
+  hdrFloat: true,
 };
+// en desarrollo, cada interruptor se puede fijar desde la dirección (…/?hdrTarget=0&ssao=0) para medir desde el arranque
+if (import.meta.env?.DEV && typeof location !== 'undefined') {
+  for (const [k, v] of new URLSearchParams(location.search)) if (k in PERF) (PERF as Record<string, boolean>)[k] = v !== '0' && v !== 'false';
+}

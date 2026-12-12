@@ -8,7 +8,7 @@ D.start({ at: globalThis.__donde ?? 'umbral' });
 await wait(7000);
 S.dynRes = false; S.applyScale(1);
 const W = gl.drawingBufferWidth, H = gl.drawingBufferHeight;
-const shot = (flag) => { P.cabinStdDepth = flag; for (let i = 0; i < 3; i++) S.render(sim, 0); const a = new Uint8Array(W * H * 4); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, a); return a; };
+const shot = (flag) => { P.cabinStdDepth = flag; for (let i = 0; i < 3; i++) S.render(sim, 0); const a = new Uint8Array(W * H * 4); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, a); return a; };
 const diff = (a, b) => {
   let s = 0, big = 0, x0 = W, y0 = H, x1 = -1, y1 = -1, lit = 0;
   for (let i = 0, p = 0; i < a.length; i += 4, p++) {

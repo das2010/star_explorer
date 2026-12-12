@@ -364,14 +364,16 @@ uniform vec3 uVeil; uniform vec3 uVeilCol; uniform float uAAMix;
 uniform sampler2D tShaft; uniform float uShaftK; uniform float uScatter;
 varying vec2 vUv;
 ${SRGB}
-vec3 T(vec2 o){ return texture2D(tSrc, vUv + o * uTexel).rgb; }
+// (con el búfer de coma flotante la imagen puede pasar de 1 donde se suman luces: el alisado, el enfoque y la
+// aberración trabajan sobre la imagen visible, recortada como en el lienzo; lo que excede sólo alimenta el resplandor)
+vec3 T(vec2 o){ return min(texture2D(tSrc, vUv + o * uTexel).rgb, 1.0); }
 #ifdef FXAA
 // FXAA de calidad (al estilo de la 3.11 de Lottes): detecta la orientación del borde, recorre el borde en ambos
 // sentidos hasta encontrar sus extremos (FXAA_N pasos crecientes) y mezcla con el vecino según la distancia al extremo
 // más cercano. Los bordes casi horizontales o verticales largos (la celosía, los cantos de las alas solares, los radios
 // del anillo, los marcos) quedan con un degradado continuo en vez de la escalera que dejaba el filtro direccional.
 float LU(vec3 c){ return dot(c, vec3(0.299, 0.587, 0.114)); }
-float LA(vec2 uv){ return LU(texture2D(tSrc, uv).rgb); }
+float LA(vec2 uv){ return LU(min(texture2D(tSrc, uv).rgb, 1.0)); }
 vec3 fxaa(){
   vec3 m = T(vec2(0.0));
   float lm = LU(m);
@@ -409,7 +411,7 @@ vec3 fxaa(){
   bool sgn = dp <= dn ? pd >= 0.0 : nd >= 0.0;
   float eb = sgn == (lm - le0 >= 0.0) ? 0.0 : 0.5 - sh / (dp + dn);
   float b = max(eb, sub);
-  vec3 o = texture2D(tSrc, vUv + (hor ? vec2(0.0, stepL * b) : vec2(stepL * b, 0.0))).rgb;
+  vec3 o = min(texture2D(tSrc, vUv + (hor ? vec2(0.0, stepL * b) : vec2(stepL * b, 0.0))).rgb, 1.0);
   // (sobre MSAA, a medias: sólo termina de alisar lo que las muestras no resolvieron)
   return mix(m, o, uAAMix);
 }
@@ -487,9 +489,9 @@ void main(){
     vec2 dc = vUv - 0.5, da = dc * vec2(uAspect, 1.0);
     vec2 o = dc * dot(da, da) * uCA;
     // (como corrimiento sobre lo ya alisado: el FXAA no se pierde en los canales rojo y azul)
-    float m0r = texture2D(tSrc, vUv).r, m0b = texture2D(tSrc, vUv).b;
-    base.r = max(base.r + texture2D(tSrc, vUv - o).r - m0r, 0.0);
-    base.b = max(base.b + texture2D(tSrc, vUv + o).b - m0b, 0.0);
+    float m0r = min(texture2D(tSrc, vUv).r, 1.0), m0b = min(texture2D(tSrc, vUv).b, 1.0);
+    base.r = max(base.r + min(texture2D(tSrc, vUv - o).r, 1.0) - m0r, 0.0);
+    base.b = max(base.b + min(texture2D(tSrc, vUv + o).b, 1.0) - m0b, 0.0);
   }
   #endif
   vec3 c = toLin(base);
@@ -631,7 +633,9 @@ export class PostFX {
   private meterWait = 0;
   private meterGen = 0;
   private meterSync = false;
-  private src: THREE.FramebufferTexture | null = null;
+  /** La imagen que se recompone: la copia del lienzo o, con búfer propio, la textura que entrega la escena. */
+  private src: THREE.Texture | null = null;
+  private copy: THREE.FramebufferTexture | null = null;
   private mips: THREE.WebGLRenderTarget[] = [];
   private vis = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
   private quadScene = new THREE.Scene();
@@ -779,18 +783,23 @@ export class PostFX {
 
   /**
    * Recompone la imagen recién dibujada en el lienzo. vp: escala de la imagen dentro del búfer (resolución dinámica por
-   * viewport); vw, vh: tamaño lógico del lienzo; dt: tiempo real del cuadro.
+   * viewport); vw, vh: tamaño lógico del lienzo; dt: tiempo real del cuadro. image: la imagen ya resuelta en una textura
+   * de su tamaño (búfer propio, ver mainTarget.ts); sin ella se copia del lienzo.
    */
-  render(r: THREE.WebGLRenderer, vp: number, vw: number, vh: number, dt: number) {
+  render(r: THREE.WebGLRenderer, vp: number, vw: number, vh: number, dt: number, image: THREE.Texture | null = null) {
     const buf = r.getDrawingBufferSize(this.tmp);
     const bw = buf.x, bh = buf.y;
     const w = Math.max(1, Math.round(bw * vp)), h = Math.max(1, Math.round(bh * vp));
-    if (!this.src || this.src.image.width !== w || this.src.image.height !== h) {
-      this.src?.dispose();
-      this.src = new THREE.FramebufferTexture(w, h);
-      this.src.minFilter = THREE.LinearFilter; this.src.magFilter = THREE.LinearFilter;
+    if (image) this.src = image;
+    else {
+      if (!this.copy || this.copy.image.width !== w || this.copy.image.height !== h) {
+        this.copy?.dispose();
+        this.copy = new THREE.FramebufferTexture(w, h);
+        this.copy.minFilter = THREE.LinearFilter; this.copy.magFilter = THREE.LinearFilter;
+      }
+      r.copyFramebufferToTexture(this.copy, null);
+      this.src = this.copy;
     }
-    r.copyFramebufferToTexture(this.src, null);
     const auto = r.autoClear; r.autoClear = false;
     const q = this.quality, aspect = w / h;
     this.t = (this.t + dt) % 1000;

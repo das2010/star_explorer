@@ -5,6 +5,7 @@ import { PERF } from './perf.ts';
 import { RCS_SUN } from './rcsJet.ts';
 import { blackEnvironment, compileCapture, compileSelection, shaderSelection } from './shaderWarmup.ts';
 import { CabinDepth } from './cabinDepth.ts';
+import { MainTarget } from './mainTarget.ts';
 import { ROOMS } from './roomSpecs.ts';
 import type { RoomSpec } from './roomSpecs.ts';
 import type { StationRoom } from './stationRoom.ts';
@@ -212,6 +213,8 @@ export class CockpitScene {
   private prepassMat = new THREE.MeshBasicMaterial({ colorWrite: false });
   /** Cabina y salas sin profundidad logarítmica (ver cabinDepth.ts); la vista externa vuelve a la logarítmica. */
   private cabinDepth = new CabinDepth(COCKPIT_LAYER);
+  /** Búfer propio de coma flotante donde se arma la imagen (mainTarget.ts); null: se dibuja en el lienzo. */
+  private mainTarget: MainTarget | null = null;
   private syncCabinDepth(full = false) { this.cabinDepth.apply(this.scene, PERF.cabinStdDepth && !this.external, full); }
   private prepassHide: THREE.Object3D[] = [];
   private prepassWas: boolean[] = [];
@@ -253,7 +256,9 @@ export class CockpitScene {
   constructor(canvas: HTMLCanvasElement, cockpit: Cockpit, opts: { antialias?: boolean } = {}) {
     // en desarrollo se conserva el búfer para poder capturar la imagen aunque la pestaña esté oculta
     this.msaa = opts.antialias ?? true;
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: this.msaa, logarithmicDepthBuffer: true, preserveDrawingBuffer: import.meta.env.DEV, stencil: true });
+    // (con búfer propio, PERF.hdrTarget, las muestras del MSAA son las del búfer: el lienzo sólo recibe la imagen final)
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: this.msaa && !PERF.hdrTarget, logarithmicDepthBuffer: true, preserveDrawingBuffer: import.meta.env.DEV, stencil: true });
+    if (PERF.hdrTarget) this.mainTarget = new MainTarget(this.renderer, { samples: this.msaa ? 4 : 0, float: PERF.hdrFloat });
     this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
     // exposición fija y mapeo tonal: el exterior y la cabina comparten luz; las pantallas no se mapean (legibles siempre)
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -374,13 +379,15 @@ export class CockpitScene {
    * zona (con MSAA el navegador la resuelve al leerla) y un cuadro de pantalla completa con filtro bilineal, como hacía
    * el navegador al estirar un lienzo chico. Los colores ya están mapeados: se copian tal cual.
    */
-  private upscale() {
+  private upscale(image: THREE.Texture | null = null) {
     const r = this.renderer, buf = r.getDrawingBufferSize(this.tmpV2);
     const w = Math.max(1, Math.round(buf.x * this.vpScale)), h = Math.max(1, Math.round(buf.y * this.vpScale));
-    if (!this.upTex || this.upTex.image.width !== w || this.upTex.image.height !== h) {
-      this.upTex?.dispose();
-      this.upTex = new THREE.FramebufferTexture(w, h);
-      this.upTex.minFilter = THREE.LinearFilter; this.upTex.magFilter = THREE.LinearFilter;
+    if (!this.upMat || (!image && (!this.upTex || this.upTex.image.width !== w || this.upTex.image.height !== h))) {
+      if (!image) {
+        this.upTex?.dispose();
+        this.upTex = new THREE.FramebufferTexture(w, h);
+        this.upTex.minFilter = THREE.LinearFilter; this.upTex.magFilter = THREE.LinearFilter;
+      }
       if (!this.upMat) {
         this.upMat = new THREE.ShaderMaterial({
           uniforms: { uTex: { value: null } }, depthTest: false, depthWrite: false, toneMapped: false,
@@ -390,9 +397,10 @@ export class CockpitScene {
         this.upScene = new THREE.Scene();
         const q = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.upMat); q.frustumCulled = false; this.upScene.add(q);
       }
-      this.upMat.uniforms.uTex.value = this.upTex;
     }
-    r.copyFramebufferToTexture(this.upTex, null);
+    // (con búfer propio la imagen ya viene en una textura; si no, se copia del lienzo)
+    this.upMat!.uniforms.uTex.value = image ?? this.upTex;
+    if (!image) r.copyFramebufferToTexture(this.upTex!, null);
     r.setViewport(0, 0, this.vw, this.vh);
     const auto = r.autoClear; r.autoClear = false;
     r.render(this.upScene!, this.upCam);
@@ -459,6 +467,8 @@ export class CockpitScene {
     const sl = this.sunLight, want = shadowPx > 0;
     sl.castShadow = want;
     if (want && sl.shadow.mapSize.x !== shadowPx) { sl.shadow.mapSize.set(shadowPx, shadowPx); sl.shadow.map?.dispose(); sl.shadow.map = null; }
+    // búfer de la imagen: en coma flotante desde Alta (≈ 7 % más de GPU en una integrada); Media y Baja, 8 bits
+    this.mainTarget?.setFloat(PERF.hdrFloat && this.tier >= 2);
     // penumbra en texeles del mapa: más ancha con mapas finos (el disco solar subtiende ~0,5°: bordes blandos, no serruchos)
     sl.shadow.radius = [1, 1.6, 2.2, 2.8][this.tier];
     if (this.post) {
@@ -1313,7 +1323,11 @@ export class CockpitScene {
     this.gpuBegin();
     const scaled = this.vpScale < 0.999;
     if (scaled) this.renderer.setViewport(0, 0, this.vw * this.vpScale, this.vh * this.vpScale);
+    // con búfer propio, todo lo que sigue «en el lienzo» va a él; al terminar entrega la imagen en una textura
+    const own = this.mainTarget?.begin() ? this.mainTarget : null;
     this.passes();
+    let image: THREE.Texture | null = null;
+    if (own) { const b = this.renderer.getDrawingBufferSize(this.tmpV2); image = own.end(Math.max(1, Math.round(b.x * this.vpScale)), Math.max(1, Math.round(b.y * this.vpScale))); }
     // posproceso: recompone la imagen (y la estira si la resolución dinámica la achicó); sin él, sólo el estirado
     if (this.post && PERF.postFx) {
       // vista externa en Alta y Ultra: FXAA suave también sobre el MSAA (antenas, celosías y bordes de paneles más
@@ -1325,8 +1339,8 @@ export class CockpitScene {
       // dispersión del objetivo (cola ancha del resplandor, sin umbral): afuera, el halo tenue de un casco al sol contra
       // el negro; adentro, apenas (las pantallas y el parabrisas no velan el tablero)
       this.post.scatter = this.external ? this.scatterExt : this.scatterIn;
-      this.post.render(this.renderer, this.vpScale, this.vw, this.vh, dtReal);
-    } else if (scaled) this.upscale();
+      this.post.render(this.renderer, this.vpScale, this.vw, this.vh, dtReal, image);
+    } else if (scaled || image) this.upscale(image);
     this.gpuEnd();
     if (!this.preloading) this.regulate(dtReal);
   }

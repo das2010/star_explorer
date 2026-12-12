@@ -60,6 +60,8 @@ const cockpit = new Cockpit();
 const PREF_KEY = 'star-explorer-prefs';
 let msaaBoot = true;
 try { msaaBoot = (JSON.parse(localStorage.getItem(PREF_KEY) ?? '{}') as Partial<Prefs>).msaa ?? true; } catch { /* sin preferencias */ }
+// (en desarrollo, …/?msaa=0 arranca sin MSAA: para comparar imágenes píxel a píxel entre caminos de dibujo)
+if (import.meta.env.DEV && new URLSearchParams(location.search).get('msaa') === '0') msaaBoot = false;
 const scene = new CockpitScene(glCanvas, cockpit, { antialias: msaaBoot });
 setStreamRenderer(scene.renderer);   // mapas máximos de los planetas: subida por partes
 const audio = new ShipAudio();
