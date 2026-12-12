@@ -682,7 +682,8 @@ export class PostFX {
     if (!this.aoND || this.aoND.width !== w || this.aoND.height !== h) {
       this.aoND?.dispose(); this.aoA?.dispose(); this.aoB?.dispose();
       const o = { type: THREE.HalfFloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, generateMipmaps: false } as const;
-      this.aoND = new THREE.WebGLRenderTarget(w, h, { ...o, depthBuffer: true });
+      // (con la profundidad invertida, de 32 bits en coma flotante: en 24 bits una estación a 1 km resolvería ≈ 3 m)
+      this.aoND = new THREE.WebGLRenderTarget(w, h, { ...o, depthBuffer: true, ...(r.capabilities.reversedDepthBuffer ? { depthTexture: new THREE.DepthTexture(w, h, THREE.FloatType) } : {}) });
       this.aoA = new THREE.WebGLRenderTarget(w, h, { ...o, depthBuffer: false });
       this.aoB = new THREE.WebGLRenderTarget(w, h, { ...o, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false });
     }

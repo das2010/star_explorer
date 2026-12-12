@@ -215,7 +215,25 @@ export class CockpitScene {
   private cabinDepth = new CabinDepth(COCKPIT_LAYER);
   /** Búfer propio de coma flotante donde se arma la imagen (mainTarget.ts); null: se dibuja en el lienzo. */
   private mainTarget: MainTarget | null = null;
-  private syncCabinDepth(full = false) { this.cabinDepth.apply(this.scene, PERF.cabinStdDepth && !this.external, full); }
+  /** Profundidad de coma flotante invertida en lugar de la logarítmica (PERF.floatDepth; se decide al arrancar). */
+  readonly floatDepth: boolean;
+  /** Con la logarítmica, la cabina y las salas usan su propia convención de profundidad (cabinDepth.ts). */
+  private get cabinStd() { return PERF.cabinStdDepth && !this.floatDepth; }
+  /** El prefiltro del entorno; con la profundidad invertida, sus capturas de la escena llevan profundidad de 32 bits
+   *  en coma flotante (three.js las arma con 24: un planeta lejano y su atmósfera caerían en el mismo valor). */
+  private getPmrem(): THREE.PMREMGenerator {
+    if (this.pmrem) return this.pmrem;
+    const p = this.pmrem = new THREE.PMREMGenerator(this.renderer);
+    const a = p as unknown as { _allocateTargets?: () => THREE.WebGLRenderTarget };
+    if (this.floatDepth) {
+      if (typeof a._allocateTargets === 'function') {
+        const alloc = a._allocateTargets.bind(p);
+        a._allocateTargets = () => { const rt = alloc(); rt.depthTexture = new THREE.DepthTexture(rt.width, rt.height, THREE.FloatType); return rt; };
+      } else console.warn('PMREMGenerator cambió: el entorno se captura con profundidad de 24 bits');
+    }
+    return p;
+  }
+  private syncCabinDepth(full = false) { this.cabinDepth.apply(this.scene, this.cabinStd && !this.external, full); }
   private prepassHide: THREE.Object3D[] = [];
   private prepassWas: boolean[] = [];
   /** Diámetro en píxeles del planeta o luna más grande en pantalla (la prepasada sólo conviene si es grande). */
@@ -257,8 +275,22 @@ export class CockpitScene {
     // en desarrollo se conserva el búfer para poder capturar la imagen aunque la pestaña esté oculta
     this.msaa = opts.antialias ?? true;
     // (con búfer propio, PERF.hdrTarget, las muestras del MSAA son las del búfer: el lienzo sólo recibe la imagen final)
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: this.msaa && !PERF.hdrTarget, logarithmicDepthBuffer: true, preserveDrawingBuffer: import.meta.env.DEV, stencil: true });
-    if (PERF.hdrTarget) this.mainTarget = new MainTarget(this.renderer, { samples: this.msaa ? 4 : 0, float: PERF.hdrFloat });
+    // profundidad: de coma flotante invertida si se puede (búfer propio, EXT_clip_control y three.js como se espera);
+    // si no, la logarítmica de siempre. Se prueba armando el búfer: si falla, se rehace el renderizador sobre el mismo
+    // contexto con la logarítmica (el lienzo no tiene profundidad de coma flotante: la invertida ahí no alcanza).
+    const make = (floatDepth: boolean) => {
+      const r = new THREE.WebGLRenderer({ canvas, antialias: this.msaa && !PERF.hdrTarget, logarithmicDepthBuffer: !floatDepth, reversedDepthBuffer: floatDepth, preserveDrawingBuffer: import.meta.env.DEV, stencil: true });
+      const t = PERF.hdrTarget ? new MainTarget(r, { samples: this.msaa ? 4 : 0, float: PERF.hdrFloat, floatDepth }) : null;
+      return { r, t };
+    };
+    let made = make(PERF.floatDepth && PERF.hdrTarget);
+    if (PERF.floatDepth && PERF.hdrTarget && !(made.r.capabilities.reversedDepthBuffer && made.t!.probe())) {
+      console.warn('profundidad de coma flotante no disponible: se usa la logarítmica');
+      made.r.state.buffers.depth.setReversed(false); made.t?.dispose(); made.r.dispose();
+      made = make(false);
+    }
+    this.renderer = made.r; this.mainTarget = made.t;
+    this.floatDepth = this.renderer.capabilities.reversedDepthBuffer;
     this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
     // exposición fija y mapeo tonal: el exterior y la cabina comparten luz; las pantallas no se mapean (legibles siempre)
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -279,7 +311,7 @@ export class CockpitScene {
       if (this.external && Math.max(this.extS.dist, this.extDist) > 25) return false;
       if (this.frustumFrame !== this.frameNo) {
         this.frustumFrame = this.frameNo;
-        this.frustum.setFromProjectionMatrix(this.projView.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse));
+        this.frustum.setFromProjectionMatrix(this.projView.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse), THREE.WebGLCoordinateSystem, this.camera.reversedDepth);
       }
       return this.frustum.intersectsObject(m);
     };
@@ -582,7 +614,7 @@ export class CockpitScene {
         // el interior visto por los vidrios (a menos de 45 m): con la cabina en profundidad normal (cabinDepth.ts), acá
         // sus materiales usan otra variante, la logarítmica. Prepararla en la carga la alargaba ≈ 20 s; se compila de
         // fondo al entrar a la vista externa, con la cabina visible (sus luces) sólo durante compile()
-        if (PERF.cabinStdDepth) add([], COCKPIT_LAYER, [this.cockpit.model.group], false, true);
+        if (this.cabinStd) add([], COCKPIT_LAYER, [this.cockpit.model.group], false, true);
         const ev = this.exterior.eventLights;
         for (let i = 1; i <= ev.length; i++) { add(ev.slice(0, i), 0); add(ev.slice(0, i), 0, [this.shipMesh]); }
       }
@@ -941,7 +973,7 @@ export class CockpitScene {
     ia.intensity += ((this.cockpit.night ? 0.045 : 0.12) + 0.22 * this.bounceK - ia.intensity) * Math.min(1, dtReal * 4);
     if (!prepareOnly) {
       // La captura usa las luces de ESTA vista, ya actualizadas (también durante la precarga).
-      if (room && room.envDirty) { this.pmrem ??= new THREE.PMREMGenerator(this.renderer); room.captureEnv(this.renderer, this.scene, this.pmrem); }
+      if (room && room.envDirty) room.captureEnv(this.renderer, this.scene, this.getPmrem());
       this.finish(dtReal);
     }
   }
@@ -951,11 +983,10 @@ export class CockpitScene {
     this.prepareFrame(sim);
     const r = this.renderer, camera = this.camera.clone();
     if (this.external) {
-      this.pmrem ??= new THREE.PMREMGenerator(r);
       if (!this.envRT) {
         // La estación también entra en el cubo. Si se compila sin envMap en la primera captura,
         // la siguiente (ya con reflejos) crea otra tanda de programas durante el juego.
-        this.envRT = blackEnvironment(r, this.pmrem);
+        this.envRT = blackEnvironment(r, this.getPmrem());
         this.exterior.setEnv(this.envRT.texture, 0);
         for (const st of this.stations.values()) st.setEnv(this.envRT.texture, 0);
       }
@@ -970,9 +1001,8 @@ export class CockpitScene {
     }
     const room = this.currentRoom;
     if (room) {
-      this.pmrem ??= new THREE.PMREMGenerator(r);
-      await room.prepareEnv(r, this.scene, this.pmrem);
-      room.captureEnv(r, this.scene, this.pmrem);
+      await room.prepareEnv(r, this.scene, this.getPmrem());
+      room.captureEnv(r, this.scene, this.getPmrem());
     }
     // cada vista compila la cabina con su convención de profundidad (también lo oculto: lo recorre compileSelection)
     this.syncCabinDepth(true);
@@ -987,7 +1017,7 @@ export class CockpitScene {
       await compileSelection(r, this.scene, camera, [this.shipMesh], true);
       // El interior también se ve por el vidrio al acercar la cámara exterior. Con la cabina en profundidad normal
       // esa pasada usa una variante propia de cada material, que se compila de fondo (ver warmEventLights).
-      if (!PERF.cabinStdDepth) {
+      if (!this.cabinStd) {
         camera.layers.set(COCKPIT_LAYER);
         const wasRig = this.cockpit.rig.visible;
         try {
@@ -1020,7 +1050,7 @@ export class CockpitScene {
     if (this.external && sl.castShadow && this.tier >= 2 && PERF.stationShadows) {
       if (this.frustumFrame !== this.frameNo) {
         this.frustumFrame = this.frameNo;
-        this.frustum.setFromProjectionMatrix(this.projView.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse));
+        this.frustum.setFromProjectionMatrix(this.projView.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse), THREE.WebGLCoordinateSystem, this.camera.reversedDepth);
       }
       for (const st of this.stations.values()) {
         const g = st.group;
@@ -1144,7 +1174,8 @@ export class CockpitScene {
     const p = this.flareP;
     if (this.external && this.glow && sun) {
       p.copy(cam.position).addScaledVector(sun, 1000).project(cam);
-      if (p.z < 1 && Math.abs(p.x) < 1.15 && Math.abs(p.y) < 1.15) {
+      // (delante de la cámara: por el signo de la dirección, no por la profundidad proyectada, que depende de la convención)
+      if (sun.dot(cam.getWorldDirection(this.flareQ)) > 0 && Math.abs(p.x) < 1.15 && Math.abs(p.y) < 1.15) {
         // ¿la nave tapa el sol? Sin BVH, intersectar el casco entero cuesta decenas de miles de pruebas por cuadro:
         // se pregunta ocho veces por segundo y se usa el último resultado entre dos pruebas.
         const nowReal = performance.now() / 1000;
@@ -1206,7 +1237,6 @@ export class CockpitScene {
     } else if (now - this.envT < 2.5 && this.envRT) return;
     this.envT = now;
     this.envPos = { ...sim.ship.r }; this.envSys = sim.ship.systemId; this.envSun = this.sunWorld?.clone() ?? null;
-    this.pmrem ??= new THREE.PMREMGenerator(this.renderer);
     // sin las estrellas puntuales: en un cubo de 128 px cada una es un texel saturado que el prefiltrado no alcanza a
     // borrar y el metal y la MLI las devolvían como «luciérnagas» azules; queda la luz difusa de la galaxia, el sol y
     // los planetas (lo que de verdad ilumina)
@@ -1220,7 +1250,7 @@ export class CockpitScene {
     // ínfima, pero la cámara y el ojo la integran sobre superficies especulares grandes)
     const skyWas = this.sky.color.clone();
     this.sky.color.multiplyScalar(this.envSkyBoost);
-    this.envRT = this.pmrem.fromScene(this.scene, 0.015, 1, 1e9, { size: 128 });
+    this.envRT = this.getPmrem().fromScene(this.scene, 0.015, 1, 1e9, { size: 128 });
     this.sky.color.copy(skyWas);
     this.renderer.toneMappingExposure = exp;
     hide.forEach((o, i) => { o.visible = was[i]; });
@@ -1432,7 +1462,7 @@ export class CockpitScene {
       // oclusión ambiental de la nave y de la estación cercana (radio según la distancia de la cámara). Si ningún
       // sujeto está en el encuadre, la pasada de normales, el AO y su desenfoque no aportan ni un nivel de color:
       // se omiten. El frustum es conservador (usa la esfera envolvente), así que no se pierde sombra visible.
-      this.frustum.setFromProjectionMatrix(this.projView.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse));
+      this.frustum.setFromProjectionMatrix(this.projView.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse), THREE.WebGLCoordinateSystem, this.camera.reversedDepth);
       // shipMesh y el grupo de la estación son Groups (sin geometría propia): el frustum prueba su caja envolvente
       const shipIn = this.frustum.intersectsBox(this.tmpBounds.setFromObject(this.shipMesh));
       const stationIn = !!this.stShadow && this.frustum.intersectsBox(this.tmpBounds.setFromObject(this.stShadow.group));

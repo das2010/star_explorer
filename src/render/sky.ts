@@ -422,7 +422,12 @@ varying vec3 vDir;
 void main(){
   vDir = position;
   vec4 p = projectionMatrix * vec4(mat3(viewMatrix) * position, 1.0);
-  gl_Position = p.xyww;   // en el plano lejano: detrás de todo
+  // en el plano lejano: detrás de todo (con la profundidad invertida el plano lejano es z = 0)
+  #ifdef USE_REVERSED_DEPTH_BUFFER
+  gl_Position = vec4(p.xy, 0.0, p.w);
+  #else
+  gl_Position = p.xyww;
+  #endif
 }`;
 const SKY_FRAG = /* glsl */`
 uniform samplerCube uCube; uniform vec3 uColor; uniform float uMicro; uniform float uToe;

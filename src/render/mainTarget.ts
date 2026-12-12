@@ -40,12 +40,14 @@ export class MainTarget {
   private readonly samples: number;
   private type: THREE.TextureDataType;
   private readonly canFloat: boolean;
+  private readonly floatDepth: boolean;
   private readonly real: (t: THREE.WebGLRenderTarget | null, face?: number, mip?: number) => void;
   private v4 = new THREE.Vector4();
   private v2 = new THREE.Vector2();
 
-  constructor(renderer: THREE.WebGLRenderer, opts: { samples: number; float: boolean }) {
+  constructor(renderer: THREE.WebGLRenderer, opts: { samples: number; float: boolean; floatDepth?: boolean }) {
     this.renderer = renderer;
+    this.floatDepth = !!opts.floatDepth;
     const gl = renderer.getContext() as WebGL2RenderingContext;
     this.samples = Math.max(0, Math.min(opts.samples, gl.getParameter(gl.MAX_SAMPLES) as number));
     this.canFloat = renderer.extensions.has('EXT_color_buffer_float');
@@ -71,6 +73,9 @@ export class MainTarget {
     rt.texture.colorSpace = THREE.SRGBColorSpace;
     (rt as unknown as { isXRRenderTarget: boolean }).isXRRenderTarget = true;
     rt.resolveDepthBuffer = false; rt.resolveStencilBuffer = false;
+    // profundidad de 32 bits en coma flotante (con esténcil): la que necesita la profundidad invertida para resolver
+    // igual a centímetros que a millones de km. three.js elige el formato por el tipo de la textura de profundidad
+    if (this.floatDepth) { const d = new THREE.DepthTexture(w, h, THREE.FloatType); d.format = THREE.DepthStencilFormat; rt.depthTexture = d; }
   }
 
   /** Enlaza el búfer propio con el viewport y la tijera que la escena le puso al lienzo. */
@@ -82,6 +87,9 @@ export class MainTarget {
     this.real(rt);
     rt.samples = 0;   // (ver arriba: sin resolución ni descarte al final de cada render())
   }
+
+  /** Arma el búfer y hace un cuadro vacío: dice si esta versión de three.js lo deja como hace falta. */
+  probe(): boolean { if (!this.begin()) return false; this.end(1, 1); return this.ok; }
 
   /** Empieza el cuadro: desde acá y hasta end(), el «lienzo» es el búfer propio. Devuelve false si no se pudo. */
   begin(): boolean {

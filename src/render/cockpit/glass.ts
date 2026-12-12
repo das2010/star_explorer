@@ -285,6 +285,39 @@ const MIRROR_SHADER = {
 
 /** Espejo planar sobre un vidrio (cuatro o tres esquinas coplanares, en el marco de la cabina). Refleja sólo la
  *  cabina: el reflejo del tablero y las pantallas se ve sobre el negro del espacio. */
+/**
+ * El Reflector de three.js (r184) recorta lo que queda detrás del espejo cambiando la fila de profundidad de la
+ * proyección (plano de recorte oblicuo, Lengyel) con las cuentas de la profundidad de −1 a 1. Con la profundidad
+ * invertida (de 1 en el plano cercano a 0 en el lejano) esa fila queda mal: el espejo recortaba la mitad cercana de la
+ * escena y resolvía al revés lo que tapa a qué. Acá se la rehace para la convención invertida justo antes de que el
+ * espejo dibuje: fila = (0, 0, −1, 0) − C / (C·Q), con C el plano del espejo en el marco de la cámara reflejada y Q la
+ * esquina del plano lejano opuesta al plano (profundidad 1 sobre el espejo, 0 en Q).
+ */
+function reversedClip(m: Reflector, clipBias: number) {
+  const orig = m.onBeforeRender.bind(m);
+  const plane = new THREE.Plane(), n = new THREE.Vector3(), pos = new THREE.Vector3(), rot = new THREE.Matrix4();
+  type Render = THREE.WebGLRenderer['render'];
+  m.onBeforeRender = (renderer, scene, camera, ...rest) => {
+    const r = renderer as THREE.WebGLRenderer;
+    if (!r.capabilities?.reversedDepthBuffer) { orig(renderer, scene, camera, ...rest); return; }
+    const render = r.render, far = (camera as THREE.PerspectiveCamera).far;
+    (r as { render: Render }).render = (s, cam) => {
+      (r as { render: Render }).render = render;   // sólo la llamada del espejo
+      const e = cam.projectionMatrix.elements, e0 = camera.projectionMatrix.elements;
+      pos.setFromMatrixPosition(m.matrixWorld); n.set(0, 0, 1).applyMatrix4(rot.extractRotation(m.matrixWorld));
+      plane.setFromNormalAndCoplanarPoint(n, pos).applyMatrix4(cam.matrixWorldInverse);
+      const cx = plane.normal.x, cy = plane.normal.y, cz = plane.normal.z, cw = plane.constant;
+      const qx = (Math.sign(cx) + e0[8]) / e0[0], qy = (Math.sign(cy) + e0[9]) / e0[5];
+      const k = 1 / (cx * qx + cy * qy - cz + cw / far);
+      e[2] = -cx * k; e[6] = -cy * k; e[10] = -1 - cz * k + clipBias * 0.5; e[14] = -cw * k;
+      // (la cámara reflejada ya tiene la proyección invertida: que three.js no se la rehaga con sus valores por defecto)
+      (cam as unknown as { _reversedDepth: boolean })._reversedDepth = true;
+      render.call(r, s, cam);
+    };
+    try { orig(renderer, scene, camera, ...rest); } finally { (r as { render: Render }).render = render; }
+  };
+}
+
 export function paneReflector(corners: V[], res: [number, number], smudge: THREE.Texture, uvRect: [number, number, number, number], inset = 0.0035, mirrorNormal?: V): Reflector {
   const c0 = corners[0], c1 = corners[1], c2 = corners[2];
   // normal hacia el interior (hacia los ojos, en el origen)
@@ -304,6 +337,7 @@ export function paneReflector(corners: V[], res: [number, number], smudge: THREE
   geo.setAttribute('position', new THREE.Float32BufferAttribute(tri.flatMap(i => [local[i][0], local[i][1], local[i][2]]), 3));
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(tri.flatMap(i => [(local[i][0] - minX) / (maxX - minX), (local[i][1] - minY) / (maxY - minY)]), 2));
   const m = new Reflector(geo, { textureWidth: res[0], textureHeight: res[1], clipBias: 0.002, multisample: 0, shader: MIRROR_SHADER });
+  reversedClip(m, 0.002);
   const mat = m.material as THREE.ShaderMaterial;
   mat.transparent = true; mat.blending = THREE.AdditiveBlending; mat.depthWrite = false; mat.side = THREE.DoubleSide;
   mat.uniforms.tSmudge.value = smudge;

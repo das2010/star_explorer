@@ -48,6 +48,13 @@ export const PERF = {
   hdrTarget: true,
   /** Con hdrTarget: 16 bits en coma flotante desde la calidad Alta (false: siempre 8 bits, como el lienzo). */
   hdrFloat: true,
+  /**
+   * Profundidad de coma flotante invertida en lugar de la logarítmica (necesita hdrTarget y la extensión
+   * EXT_clip_control; se decide al arrancar). Con la logarítmica cada sombreador escribía la profundidad y la GPU no
+   * podía descartar lo tapado antes de sombrearlo; la invertida de 32 bits tiene la misma precisión de cerca y de lejos
+   * (≈ 6 µm a 100 m, ≈ 6 cm a 1000 km) sin escribirla. Con ella la cabina no necesita su propio interruptor.
+   */
+  floatDepth: true,
 };
 // en desarrollo, cada interruptor se puede fijar desde la dirección (…/?hdrTarget=0&ssao=0) para medir desde el arranque
 if (import.meta.env?.DEV && typeof location !== 'undefined') {
