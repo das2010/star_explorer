@@ -41,13 +41,15 @@ export class MainTarget {
   private type: THREE.TextureDataType;
   private readonly canFloat: boolean;
   private readonly floatDepth: boolean;
+  private stencil: boolean;
   private readonly real: (t: THREE.WebGLRenderTarget | null, face?: number, mip?: number) => void;
   private v4 = new THREE.Vector4();
   private v2 = new THREE.Vector2();
 
-  constructor(renderer: THREE.WebGLRenderer, opts: { samples: number; float: boolean; floatDepth?: boolean }) {
+  constructor(renderer: THREE.WebGLRenderer, opts: { samples: number; float: boolean; floatDepth?: boolean; stencil?: boolean }) {
     this.renderer = renderer;
     this.floatDepth = !!opts.floatDepth;
+    this.stencil = opts.stencil ?? true;
     const gl = renderer.getContext() as WebGL2RenderingContext;
     this.samples = Math.max(0, Math.min(opts.samples, gl.getParameter(gl.MAX_SAMPLES) as number));
     this.canFloat = renderer.extensions.has('EXT_color_buffer_float');
@@ -69,13 +71,13 @@ export class MainTarget {
 
   private make(w: number, h: number) {
     this.rt?.dispose();
-    const rt = this.rt = new THREE.WebGLRenderTarget(w, h, { type: this.type, samples: this.samples, depthBuffer: true, stencilBuffer: true, generateMipmaps: false });
+    const rt = this.rt = new THREE.WebGLRenderTarget(w, h, { type: this.type, samples: this.samples, depthBuffer: true, stencilBuffer: this.stencil, generateMipmaps: false });
     rt.texture.colorSpace = THREE.SRGBColorSpace;
     (rt as unknown as { isXRRenderTarget: boolean }).isXRRenderTarget = true;
     rt.resolveDepthBuffer = false; rt.resolveStencilBuffer = false;
     // profundidad de 32 bits en coma flotante (con esténcil): la que necesita la profundidad invertida para resolver
     // igual a centímetros que a millones de km. three.js elige el formato por el tipo de la textura de profundidad
-    if (this.floatDepth) { const d = new THREE.DepthTexture(w, h, THREE.FloatType); d.format = THREE.DepthStencilFormat; rt.depthTexture = d; }
+    if (this.floatDepth) { const d = new THREE.DepthTexture(w, h, THREE.FloatType); if (this.stencil) d.format = THREE.DepthStencilFormat; rt.depthTexture = d; }
   }
 
   /** Enlaza el búfer propio con el viewport y la tijera que la escena le puso al lienzo. */
@@ -126,7 +128,7 @@ export class MainTarget {
     st.bindFramebuffer(gl.DRAW_FRAMEBUFFER, dst.__webglFramebuffer);
     gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
     // lo dibujado ya está en la textura: las muestras y la profundidad no hacen falta hasta el próximo cuadro
-    gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0, gl.DEPTH_STENCIL_ATTACHMENT]);
+    gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0, this.stencil ? gl.DEPTH_STENCIL_ATTACHMENT : gl.DEPTH_ATTACHMENT]);
     this.active = false;
     this.real(null);   // (repone también el viewport y la tijera del lienzo)
     return this.out.texture;

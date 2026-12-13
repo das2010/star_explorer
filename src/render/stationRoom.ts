@@ -24,6 +24,7 @@ import { roundedBoxGeometry } from './staticGeometry.ts';
 import { COCKPIT_LAYER } from './cockpit/cockpit.ts';
 import { canvas, rng } from './exterior.ts';
 import { mergeStatic } from './merge.ts';
+import { lampColor, LAMP_K } from './artificialLight.ts';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { rackAtlas, atlasRect, RACK, ATLAS, paintSet, fabricSet, deckSet, paneSet, deskMatSet } from './roomTextures.ts';
 import type { Simulation } from '../sim/simulation.ts';
@@ -232,10 +233,10 @@ export function buildStationRoom(id: string): StationRoom {
     strap: std({ color: 0x2f3c57, roughness: 0.9 }),
     hatch: std({ color: 0xb9bdc1, roughness: 0.38, metalness: 0.7 }),
     glass: std({ color: 0x05080a, roughness: 0.06, metalness: 0.2 }),
-    lum: std({ color: 0xf4f2ec, emissive: 0xeef2ff, emissiveIntensity: 1.4, roughness: 0.5 }),
+    lum: std({ color: 0xf4f2ec, emissive: lampColor(LAMP_K.ceiling), emissiveIntensity: 1.4, roughness: 0.5 }),
     seal: std({ color: 0x141517, roughness: 0.85, metalness: 0 }),
-    task: std({ color: 0xf4efe6, emissive: 0xffdcb0, emissiveIntensity: 2.2, roughness: 0.5 }),
-    strip: std({ color: 0xdfe8f4, emissive: 0xb8d2ff, emissiveIntensity: 2.0, roughness: 0.5 }),
+    task: std({ color: 0xf4efe6, emissive: lampColor(LAMP_K.task), emissiveIntensity: 2.2, roughness: 0.5 }),
+    strip: std({ color: 0xdfe8f4, emissive: lampColor(LAMP_K.screen), emissiveIntensity: 2.0, roughness: 0.5 }),
     pane: std({ ...paneSet(), color: 0x000000, metalness: 0, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, envMapIntensity: 1.6 }),
     deck: std({ map: dk.map, normalMap: dk.normalMap, roughnessMap: dk.roughnessMap, roughness: 1, metalness: 0.2 }),
   };
@@ -388,9 +389,9 @@ export function buildStationRoom(id: string): StationRoom {
   // Dos temperaturas, como en una sala de control de verdad: los paneles del techo, blanco neutro algo frío (≈ 5000 K),
   // apenas lo justo para moverse; y la lámpara de trabajo sobre la consola, cálida (≈ 3200 K) y más fuerte, que arma la
   // «isla» de luz del puesto de mando. El resto de la sala cae a penumbra y las pantallas tiñen el escritorio.
-  const lights: { l: THREE.RectAreaLight; k: number; day: number }[] = [];
+  const lights: { l: THREE.RectAreaLight; k: number; day: THREE.Color }[] = [];
   const points: { l: THREE.PointLight; k: number; cool?: boolean }[] = [];
-  const areaLight = (pos: V, emit: V, wDir: V, w: number, h: number, k = 1, day = 0xe8eeff) => {
+  const areaLight = (pos: V, emit: V, wDir: V, w: number, h: number, k = 1, day = lampColor(LAMP_K.ceiling)) => {
     const l = new THREE.RectAreaLight(day, 0, w, h);
     const zz = emit.clone().negate(), xx = wDir.clone().normalize(), yy = zz.clone().cross(xx);
     l.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(xx, yy, zz)); l.position.copy(pos);
@@ -603,7 +604,7 @@ export function buildStationRoom(id: string): StationRoom {
     // filo azulado en el marco y en el puente de alarmas; separa la ventana de la isla cálida de la lámpara de trabajo
     {
       // (al medio del pozo, no pegada al techo: a 5 cm de la chapa quemaba el techo del pozo en un rectángulo blanco)
-      const depth = spec.hull - f0.R + 0.05, wl = new THREE.PointLight(0xa8c8ff, 0, 1.3, 2);
+      const depth = spec.hull - f0.R + 0.05, wl = new THREE.PointLight(lampColor(LAMP_K.screen), 0, 1.3, 2);
       wl.position.copy(at(f0, 0, UWIN0.z + 0.08, -depth * 0.35)); group.add(wl);
       points.push({ l: wl, k: 0.1, cool: true });
     }
@@ -682,7 +683,7 @@ export function buildStationRoom(id: string): StationRoom {
       bridgeDraw = bt.draw;
     }
     add(new THREE.PlaneGeometry(W - 0.06, 0.11).applyMatrix4(basis(r, inward, down, P(0.085, lh + bot - 0.0008, 0))), M.task, false);
-    areaLight(P(0.085, lh + bot - 0.003, 0), down.clone().addScaledVector(inward, 0.45).normalize(), r, W - 0.1, 0.1, 22, 0xffd6a6);
+    areaLight(P(0.085, lh + bot - 0.003, 0), down.clone().addScaledVector(inward, 0.45).normalize(), r, W - 0.1, 0.1, 22, lampColor(LAMP_K.task));
     // luces de servicio de los bastidores a los lados de la consola: una regleta de LED bajo la tapa de arriba de cada
     // bastidor de potencia, que baña su frente desde arriba (sin ellas, los interruptores quedaban en negro)
     if (!sci) {
@@ -690,17 +691,17 @@ export function buildStationRoom(id: string): StationRoom {
         const xs = side * (width / 2 + 0.43), hs = 2.0;
         add(roundedBoxGeometry(0.6, 0.03, 0.05, 2, 0.008).applyMatrix4(basis(r, u, inward, P(0.045, hs + 0.015, xs))), M.trim, false);
         add(new THREE.PlaneGeometry(0.56, 0.018).applyMatrix4(basis(r, inward, down, P(0.05, hs - 0.0005, xs))), M.task, false);
-        const fl = new THREE.PointLight(0xffe2c0, 0, 2.8, 2); fl.position.copy(P(0.12, hs - 0.06, xs)); group.add(fl);
+        const fl = new THREE.PointLight(lampColor(LAMP_K.task), 0, 2.8, 2); fl.position.copy(P(0.12, hs - 0.06, xs)); group.add(fl);
         points.push({ l: fl, k: 1.25 });
         // tira de luz de servicio al pie del bastidor (fría, rasante): separa la base del piso y levanta la mitad de abajo
         add(roundedBoxGeometry(0.6, 0.025, 0.04, 2, 0.006).applyMatrix4(basis(r, u, inward, P(0.04, 0.03, xs))), M.trim, false);
         add(new THREE.PlaneGeometry(0.56, 0.012).applyMatrix4(basis(r, u, inward, P(0.0605, 0.03, xs))), M.strip, false);
-        const lo = new THREE.PointLight(0xa8c8ff, 0, 1.8, 2); lo.position.copy(P(0.16, 0.1, xs)); group.add(lo);
+        const lo = new THREE.PointLight(lampColor(LAMP_K.screen), 0, 1.8, 2); lo.position.copy(P(0.16, 0.1, xs)); group.add(lo);
         points.push({ l: lo, k: 0.5, cool: true });
       }
       // relleno: la luz de las luminarias del techo que quedan detrás del observador, rebotada; sin ella el frente de
       // la consola (que mira al piloto y no recibe ninguna luz directa) era una masa negra sin forma
-      const fillL = new THREE.PointLight(0xffe2c0, 0, 5, 2); fillL.position.copy(P(2.3, 1.95, 0.25)); group.add(fillL);
+      const fillL = new THREE.PointLight(lampColor(LAMP_K.task), 0, 5, 2); fillL.position.copy(P(2.3, 1.95, 0.25)); group.add(fillL);
       points.push({ l: fillL, k: 2.2 });
     }
     // cables: dos de la consola al canal del piso (derecha) y uno de datos bajo el escritorio (izquierda)

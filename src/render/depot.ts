@@ -20,6 +20,7 @@ import type { StationModel } from './station.ts';
 import { canvas, rng, betaClothTextures, hullTextures, decalTexture, strut } from './exterior.ts';
 import { radiatorPBR, foilPBR, solarCells, solarBackTex, microDetail, dishTexture } from './exteriorFx.ts';
 import { mergeStatic } from './merge.ts';
+import { lampColor, LAMP_K, spotLamp, markerLights, type Marker, type MarkerKind } from './artificialLight.ts';
 
 export const DEPOT_PORT_Z = 45;
 
@@ -31,62 +32,9 @@ const DEG = Math.PI / 180;
 const MZ1_AO = 34.2;   // punta de proa del cargador (MZ0 + TL)
 
 // ───────────────────────────── luces de posición (un solo punto por luz, una sola llamada de dibujo) ─────────────────────────────
-/** 0 fija · 1 destello (80 ms cada 1,2 s) · 2 latido lento · 3 destello doble de baliza */
-export type MarkerKind = 0 | 1 | 2 | 3;
-export interface Marker { p: V; color: number; size: number; kind?: MarkerKind; phase?: number }
-/**
- * Luces de posición y de trabajo vistas de lejos: un punto aditivo por luz (núcleo nítido y halo), con el tamaño físico
- * de la lámpara y un mínimo de un par de píxeles (no desaparecen a cientos de metros, como pasa en la realidad con una
- * luz de verdad). Escribe la profundidad logarítmica del resto de la escena.
- */
-export function markerLights(list: Marker[]) {
-  const n = list.length, pos = new Float32Array(n * 3), col = new Float32Array(n * 3), sz = new Float32Array(n), ph = new Float32Array(n), kd = new Float32Array(n);
-  const c = new THREE.Color(), r = rng(4242);
-  list.forEach((m, i) => { pos.set([m.p.x, m.p.y, m.p.z], i * 3); c.setHex(m.color); col.set([c.r, c.g, c.b], i * 3); sz[i] = m.size; ph[i] = m.phase ?? r(); kd[i] = m.kind ?? 0; });
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('tint', new THREE.BufferAttribute(col, 3));
-  g.setAttribute('size', new THREE.BufferAttribute(sz, 1)); g.setAttribute('phase', new THREE.BufferAttribute(ph, 1)); g.setAttribute('kind', new THREE.BufferAttribute(kd, 1));
-  const mat = new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false,
-    uniforms: { uTime: { value: 0 }, uPx: { value: 800 }, uOn: { value: 1 } },
-    vertexShader: `#include <common>
-#include <logdepthbuf_pars_vertex>
-attribute vec3 tint; attribute float size; attribute float phase; attribute float kind;
-uniform float uTime; uniform float uPx; uniform float uOn;
-varying vec3 vC; varying float vA;
-void main(){
-  vec4 mv = modelViewMatrix * vec4(position, 1.0);
-  gl_Position = projectionMatrix * mv;
-  #include <logdepthbuf_vertex>
-  float t = uTime + phase * 7.0, b = 1.0;
-  if (kind > 0.5 && kind < 1.5) b = step(fract(t / 1.2), 0.07);
-  else if (kind > 1.5 && kind < 2.5) b = 0.35 + 0.65 * pow(0.5 + 0.5 * sin(t * 2.4), 2.0);
-  else if (kind > 2.5) { float f = fract(t / 2.0); b = step(f, 0.05) + step(0.14, f) * step(f, 0.19); }
-  vA = b * uOn; vC = tint;
-  float px = size * uPx / max(0.5, -mv.z);
-  // (mínimo de 12 px: el núcleo ocupa unos 3 y el resto es el halo; el núcleo pasa el umbral del resplandor)
-  gl_PointSize = vA > 0.001 ? clamp(px * 12.0, 14.0, 72.0) : 0.0;
-}`,
-    fragmentShader: `#include <common>
-#include <logdepthbuf_pars_fragment>
-varying vec3 vC; varying float vA;
-void main(){
-  #include <logdepthbuf_fragment>
-  vec2 p = gl_PointCoord - 0.5; float r2 = dot(p, p) * 4.0;
-  float a = (exp(-r2 * 25.0) * 6.0 + exp(-r2 * 5.0) * 0.55) * vA;
-  if (a < 0.003) discard;
-  gl_FragColor = vec4(vC * a, a);
-}`,
-  });
-  const points = new THREE.Points(g, mat);
-  points.frustumCulled = false; points.renderOrder = 6; points.castShadow = false; points.receiveShadow = false;
-  const vs = new THREE.Vector2();
-  points.onBeforeRender = (renderer, _s, cam) => {
-    const pc = cam as THREE.PerspectiveCamera;
-    if (pc.isPerspectiveCamera) mat.uniforms.uPx.value = renderer.getDrawingBufferSize(vs).y / (2 * Math.tan(pc.fov * DEG / 2));
-  };
-  return { points, mat, setTime(now: number) { mat.uniforms.uTime.value = now; } };
-}
+// Las luces de posición viven en el modelo compartido de iluminación artificial (fase determinista y un solo draw call).
+export { markerLights };
+export type { Marker, MarkerKind };
 
 /** Texturas caras de generar (un millón de píxeles en JS cada una): una sola vez por sesión, compartidas entre el
  *  depósito y la Albatros (que se construyen juntas al llegar al depósito). */
@@ -398,7 +346,7 @@ export function buildDepotModel(): StationModel {
     arm: beta(2, 8, 0xf4f2ec),
     rail: new THREE.MeshStandardMaterial({ color: 0xd9a92a, roughness: 0.5, metalness: 0.2 }),
     beacon: new THREE.MeshBasicMaterial({ color: new THREE.Color(0xff3b30).multiplyScalar(6), toneMapped: false }),
-    lamp: new THREE.MeshBasicMaterial({ color: new THREE.Color(0xfff4dc).multiplyScalar(5), toneMapped: false }),
+    lamp: new THREE.MeshBasicMaterial({ color: lampColor(LAMP_K.runway).clone().multiplyScalar(5), toneMapped: false }),
   };
   // juntas entre paneles de la manta solar (cada metro a lo largo, como las bisagras de plegado de las alas de la
   // estación) y el bus colector a lo largo del medio: líneas de kapton y plata que, de lejos, dan la estructura del ala
@@ -494,17 +442,17 @@ export function buildDepotModel(): StationModel {
     const a = (45 + k * 90) * DEG, p = pol(a, NR + 0.3, 43.7);
     const fx = box(p, 0.42, 0.42, 0.34, M.dark, 0.05); fx.quaternion.setFromUnitVectors(P(0, 0, 1), pol(a, 0.25, 1).normalize());
     const lens = new THREE.Mesh(new THREE.CircleGeometry(0.15, 16), M.lamp); lens.position.copy(p).add(P(0, 0, 0.18)); add(lens);
-    markers.push({ p: p.clone().add(P(0, 0, 0.25)), color: 0xfff1d8, size: 0.16, kind: 0 });
+    markers.push({ p: p.clone().add(P(0, 0, 0.25)), color: lampColor(LAMP_K.runway).getHex(), size: 0.16, kind: 0 });
     if (k === 1 || k === 3) {
       // (la nave acoplada queda a pocos metros: más fuerte la quema)
-      const sl = new THREE.SpotLight(0xfff1d6, 14, 70, 0.7, 0.9, 0.9);
-      sl.position.copy(p).add(P(0, 0, 0.3)); sl.target.position.copy(pol(a, 4.6, 58)); sl.visible = false;
+      const sl = spotLamp(LAMP_K.flood, null, 0, 70, 0.7, 0.9);
+      sl.position.copy(p).add(P(0, 0, 0.3)); sl.target.position.copy(pol(a, 4.6, 58));
       group.add(sl, sl.target); portFloods.push(sl);
     }
   }
   // luces de posición del nodo: verde a +X, roja a −X, baliza roja arriba, aproximación blanca alrededor del anillo
   markers.push({ p: P(NR + 0.2, 0, 42.2), color: 0x2aff5a, size: 0.12 }, { p: P(-NR - 0.2, 0, 42.2), color: 0xff2a1a, size: 0.12 });
-  for (let k = 0; k < 3; k++) markers.push({ p: pol((k / 3) * Math.PI * 2 - Math.PI / 2, 1.5, 44.98), color: 0xe8f0ff, size: 0.08, kind: 2, phase: k / 3 });
+  for (let k = 0; k < 3; k++) markers.push({ p: pol((k / 3) * Math.PI * 2 - Math.PI / 2, 1.5, 44.98), color: lampColor(LAMP_K.screen).getHex(), size: 0.08, kind: 2, phase: k / 3 });
   const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.2, 12, 8), M.beacon); beacon.position.set(0, NR + 0.55, 39.0); group.add(beacon);
   add(strut(P(0, NR, 39.0), P(0, NR + 0.4, 39.0), 0.08, M.dark));
   markers.push({ p: P(0, NR + 0.6, 39.0), color: 0xff3020, size: 0.45, kind: 3 });
@@ -590,7 +538,7 @@ export function buildDepotModel(): StationModel {
       for (const z of [-4.05, 0.25]) add(strut(P(0, s * 3.1, z), P(0, s * 22.4, z), 0.06, M.alu, 8));
       add(strut(P(0, s * 3.1, -1.9), P(0, s * 22.4, -1.9), 0.09, M.gold, 10));
       for (let k = 1; k < 3; k++) add(strut(P(0, s * (3.6 + k * 6.2), -4.05), P(0, s * (3.6 + k * 6.2), 0.25), 0.04, M.dark, 6));
-      markers.push({ p: P(0, s * 22.6, -1.9), color: 0xffffff, size: 0.18, kind: 1, phase: s > 0 ? 0 : 0.5 });
+      markers.push({ p: P(0, s * 22.6, -1.9), color: lampColor(LAMP_K.runway).getHex(), size: 0.18, kind: 1, phase: s > 0 ? 0 : 0.5 });
     }
   }
 
@@ -649,7 +597,7 @@ export function buildDepotModel(): StationModel {
     add(strut(P(0, -2.2, bz - 1), P(0, -3.6, bz - 1), 0.1, M.alu));
     add(strut(P(0, -3.6, bz - 1), P(0, -4.6, bz - 1), 0.03, M.alu, 6));
     for (const s of [1, -1]) { const st = box(P(s * 1.2, 2.45, bz - 2.2), 0.4, 0.5, 0.4, M.dark, 0.04); void st; const sh = cylZ(bz - 2.2, bz - 1.6, 0.18, 0.24, M.black, 14, true, s * 1.2, 2.45); sh.rotation.x = Math.PI / 4; }
-    markers.push({ p: P(2.3, 2.3, bz - 3.2), color: 0xffffff, size: 0.2, kind: 1, phase: 0.25 }, { p: P(-2.3, -2.3, bz - 3.2), color: 0xffffff, size: 0.2, kind: 1, phase: 0.75 });
+    markers.push({ p: P(2.3, 2.3, bz - 3.2), color: lampColor(LAMP_K.runway).getHex(), size: 0.2, kind: 1, phase: 0.25 }, { p: P(-2.3, -2.3, bz - 3.2), color: lampColor(LAMP_K.runway).getHex(), size: 0.2, kind: 1, phase: 0.75 });
   }
   const wings: THREE.Group[] = [];
   {
@@ -726,7 +674,7 @@ export function buildDepotModel(): StationModel {
     const snare = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.46, 0.35, 24, 1, true), M.dark); snare.position.y = LW - 0.25; eff.add(snare);
     const cam = new THREE.Mesh(roundedBoxGeometry(0.3, 0.45, 0.3, 2, 0.04), M.dark); cam.position.set(0.58, LW * 0.55, 0); eff.add(cam);
     const lens = new THREE.Mesh(new THREE.CircleGeometry(0.1, 14), M.lamp); lens.rotation.x = -Math.PI / 2; lens.position.set(0.58, LW * 0.55 + 0.23, 0); eff.add(lens); }
-  const armSpot = new THREE.SpotLight(0xfff4e0, 16, 30, 0.42, 0.7, 1.0); armSpot.visible = false; group.add(armSpot, armSpot.target);
+  const armSpot = spotLamp(LAMP_K.task, null, 0, 30, 0.42, 0.7); group.add(armSpot, armSpot.target);
   const armLamp = new THREE.Sprite(new THREE.SpriteMaterial({ color: new THREE.Color(4, 3.8, 3.4), map: (() => { const { c, x } = canvas(64, 64), gr = x.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,250,235,1)'); gr.addColorStop(0.3, 'rgba(255,240,210,0.45)'); gr.addColorStop(1, 'rgba(255,240,210,0)'); x.fillStyle = gr; x.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })(), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
   armLamp.scale.setScalar(1.1); armG.add(armLamp);
   const tmp = { e: P(0, 0, 0), w: P(0, 0, 0), t: P(0, 0, 0), n: P(0, 0, 0), a: P(0, 0, 0), q: new THREE.Quaternion() };
@@ -788,8 +736,11 @@ export function buildDepotModel(): StationModel {
     update(_t: number, now: number, sunLocal: THREE.Vector3 | null) {
       const dt = lastNow < 0 ? 0 : Math.min(0.2, Math.max(0, now - lastNow)); lastNow = now;
       group.updateMatrixWorld(); aoF.inv.value.copy(group.matrixWorld).invert();
-      beacon.visible = (now % 1.5) < 0.18;
-      lights.setTime(now);
+      beacon.visible = (_t % 1.5) < 0.18;
+      lights.setTime(_t);
+      // el número de luces reales se mantiene fijo: cerca se encienden por intensidad, no cambiando `visible`
+      for (const s of portFloods) s.intensity = near ? 180 : 0;
+      armSpot.intensity = near && docked ? 80 : 0;
       // alas solares: el cardán beta las gira alrededor de X hasta enfrentar al Sol (con suavidad, unos grados por segundo)
       if (sunLocal) {
         const want = Math.atan2(-sunLocal.y, sunLocal.z);
@@ -817,8 +768,8 @@ export function buildDepotModel(): StationModel {
         }
       });
     },
-    // los focos sólo existen cerca (cada luz se evalúa en cada píxel de cada material)
-    setNear(n: boolean) { if (n !== near) { near = n; for (const s of portFloods) s.visible = near; armSpot.visible = near; } },
+    // los focos siguen en la escena pero con intensidad 0 lejos (cambiar `visible` recompilaría los materiales)
+    setNear(n: boolean) { near = n; },
     setDocked(d: boolean) { docked = d; if (!armInit) { armInit = true; armK = d ? 1 : 0; } },
     setViewer(cam: THREE.Vector3) {
       group.updateMatrixWorld();

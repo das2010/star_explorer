@@ -9,7 +9,8 @@ import { staticTextures } from './staticAssets.ts';
 import { roundedBoxGeometry } from './staticGeometry.ts';
 import { DecalGeometry } from 'three/addons/geometries/DecalGeometry.js';
 import { mergeStatic } from './merge.ts';
-import { microDetail, shieldTextures, carbonTextures, dishTexture, stencilAtlas, hullPaintPBR, foilPBR, radiatorPBR, nozzleOuterPBR, heatGlow, navFlareTexture, ringPBR, coilPBR, betaClothG, mliWrinklePBR, radiatorFaceG, nozzleHeatProfileG, shipLook, shipLookUniforms, SOOT_N } from './exteriorFx.ts';
+import { lampFlicker, LAMP_K, pointLamp, markerLights, type Marker } from './artificialLight.ts';
+import { microDetail, shieldTextures, carbonTextures, dishTexture, stencilAtlas, hullPaintPBR, foilPBR, radiatorPBR, nozzleOuterPBR, heatGlow, ringPBR, coilPBR, betaClothG, mliWrinklePBR, radiatorFaceG, nozzleHeatProfileG, shipLook, shipLookUniforms, SOOT_N } from './exteriorFx.ts';
 import { mergeGeometries as mergeGeoms } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Simulation } from '../sim/simulation.ts';
 import { SHIP } from '../ship/config.ts';
@@ -1648,9 +1649,12 @@ export function buildShipExterior(): ShipExterior {
   // cada luz: bombilla en su carcasa, destello con tamaño de pantalla casi constante (no se 'pega' al casco), con un
   // núcleo que satura (el posproceso le da resplandor) y una luz puntual débil que tiñe el casco cercano (rojo y verde
   // fijas, blancas al destellar)
-  const navLights: { m: THREE.Sprite; kind: 'steady' | 'strobe'; phase: number; p: V; size: number; pl: THREE.PointLight | null; I: number; par: THREE.Object3D; hdr: THREE.Color }[] = [];
+  // Un conjunto de puntos por pieza que se mueve (raíz y cada ala): antes cada luz era un sprite + una esfera.
+  const markerDefs = new Map<THREE.Object3D, Marker[]>();
+  const markerSets: ReturnType<typeof markerLights>[] = [];
+  // Las luces que tiñen el casco siguen siendo reales: se guardan aparte para manejarlas por intensidad.
+  const tintLights: { kind: 'steady' | 'strobe'; phase: number; p: V; I: number; par: THREE.Object3D }[] = [];
   let strobeLight: THREE.PointLight | null = null;
-  const glow = navFlareTexture();   // núcleo, halo y rayos de difracción
   const lightHulls = [crew, hab, cone, ...canopySkin];
   const housingMat = M.darkAlu;
   const light = (p0: V, color: number, kind: 'steady' | 'strobe', size = 0.9, phase = 0, I = 0, at?: { n: V; parent: THREE.Object3D }) => {
@@ -1665,19 +1669,16 @@ export function buildShipExterior(): ShipExterior {
         seat = h.point.clone().addScaledVector(n, 0.03); p = h.point.clone().addScaledVector(n, 0.13); }
     }
     const par = at?.parent ?? g;
-    // núcleo en HDR: el canal dominante satura en el centro y el resplandor del posproceso lo toma
-    const hdr = new THREE.Color(color).multiplyScalar(kind === 'strobe' ? 4.5 : 3.6);
-    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: glow, color: hdr.clone(), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
-    sp.position.copy(p); sp.scale.setScalar(size); par.add(sp);
-    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.06, 10, 8), new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(1.6), toneMapped: false })); bulb.position.copy(p); par.add(bulb);
+    // núcleo y halo: un punto del conjunto de esta pieza (el shader de puntos ya satura el centro y da el halo)
+    const list = markerDefs.get(par) ?? markerDefs.set(par, []).get(par)!;
+    list.push({ p: p.clone(), color, size, kind: kind === 'strobe' ? 1 : 0, phase });
     // carcasa: base corta (la luz no flota sobre el casco)
     const base = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 0.08, 12), housingMat); base.position.copy(seat);
     base.quaternion.setFromUnitVectors(V3(0, 1, 0), n); par.add(base);
     // las fijas tienen su luz; las dos estroboscópicas (nunca destellan juntas) comparten una que salta a la que destella
-    let pl: THREE.PointLight | null = null;
-    if (I > 0 && kind === 'steady') { pl = new THREE.PointLight(color, 0, 4.5, 2); pl.position.copy(p); par.add(pl); }
-    if (I > 0 && kind === 'strobe') { strobeLight ??= (() => { const s = new THREE.PointLight(color, 0, 4.5, 2); g.add(s); return s; })(); pl = strobeLight; }
-    navLights.push({ m: sp, kind, phase, p: p.clone(), size, pl, I, par, hdr });
+    if (I > 0 && kind === 'steady') { const pl = pointLamp(color === 0xfff2d0 ? LAMP_K.runway : null, color, I, 4.5); pl.position.copy(p); par.add(pl); }
+    if (I > 0 && kind === 'strobe') { strobeLight ??= (() => { const s = pointLamp(LAMP_K.runway, null, 0, 4.5); g.add(s); return s; })(); }
+    if (I > 0) tintLights.push({ kind, phase, p: p.clone(), I, par });
   };
   light(V3(11.0, 2.33, 0.2), 0xff2a1a, 'steady', 0.9, 0, 1.2); light(V3(11.0, -2.33, 0.2), 0x2aff5a, 'steady', 0.9, 0, 1.2);
   light(V3(12.35, 0, 2.3), 0xffffff, 'strobe', 1.4, 0, 6);   // entre la unión del casco y el RCS de arriba
@@ -1694,6 +1695,8 @@ export function buildShipExterior(): ShipExterior {
     const a = k * Math.PI / 2 + Math.PI / 4, d = V3(0, Math.cos(a), Math.sin(a));
     light(V3(3.6, 0, 0).addScaledVector(d, 6.08), 0xffa630, 'steady', 0.75, 0, 0, { n: d, parent: g });
   }
+
+  for (const [par, list] of markerDefs) { const set = markerLights(list, { minPx: 6, gain: 0.4 }); par.add(set.points); markerSets.push(set); }
 
   // ── anclaje al casco: cada pieza montada busca con un rayo el punto real de la superficie, entra un poco en ella y
   // lleva placa de apoyo (nada queda flotando ni apoyado de canto sobre una superficie curva) ──
@@ -1766,7 +1769,7 @@ export function buildShipExterior(): ShipExterior {
   // el reflector es una lámina fina de doble cara: recibir sombra le daba acné moteado (franjas finas)
   dish.receiveShadow = false; radarDish.receiveShadow = false;
   // rendimiento: todo lo que no se mueve se fusiona por material (radiadores, antena, pluma y luces quedan aparte)
-  mergeStatic(g, new Set<THREE.Object3D>([hga, ...plumeLayers.map(p => p.m), ...wings.map(w => w.root), ...(haloMesh ? [haloMesh] : [])]));
+  mergeStatic(g, new Set<THREE.Object3D>([hga, ...plumeLayers.map(p => p.m), ...wings.map(w => w.root), ...markerSets.map(s => s.points), ...(haloMesh ? [haloMesh] : [])]));
   for (const p of plumeLayers) p.m.castShadow = p.m.receiveShadow = false;
 
   // estado de la tobera (calor residual tras un encendido)
@@ -1800,7 +1803,7 @@ export function buildShipExterior(): ShipExterior {
       const ax = V3(1, 0, 0).addScaledVector(q.dir, -q.dir.x).normalize();
       lookU.sootP.value[n].set(q.p.x, q.p.y, q.p.z, 1.4); lookU.sootN.value[n].copy(q.dir); lookU.sootA.value[n].copy(ax); n++;
     } }
-  const camWorld = new THREE.Vector3(), tmpV = new THREE.Vector3(), tmpP = new THREE.Vector3();
+  const camWorld = new THREE.Vector3(), tmpP = new THREE.Vector3();
   let camPos = new THREE.Vector3();
   return {
     group: g,
@@ -1873,7 +1876,7 @@ export function buildShipExterior(): ShipExterior {
       g.updateWorldMatrix(true, false); const cL = g.worldToLocal(camWorld.copy(camPos));
       const offAxis = Math.hypot(cL.y, cL.z) / Math.max(0.1, Math.hypot(cL.x + 18.6, cL.y, cL.z));
       const axialK = cL.x < -18.6 ? 0.15 + 0.85 * Math.min(1, offAxis / 0.6) : 1;
-      (exitGlow.material as THREE.SpriteMaterial).opacity = tv * 0.28 * axialK * (0.92 + 0.08 * Math.random());
+      (exitGlow.material as THREE.SpriteMaterial).opacity = tv * 0.28 * axialK * lampFlicker(sim.t, 'exitGlow', 13, 0.08);
       // luz de la campana incandescente (sigue al calor, también al enfriarse) y del chorro (sólo con empuje)
       plumeLight.intensity = 45 * nozzleHeat * nozzleHeat; plumeLight.visible = nozzleHeat > 0.05;   // apagada no cuesta
       jetLight.intensity = 16 * tv * (0.95 + 0.05 * Math.sin(now * 41)); jetLight.visible = tv > 0;
@@ -1893,27 +1896,19 @@ export function buildShipExterior(): ShipExterior {
         if (dl.z < -0.2) dl.z = -0.2;                         // el cardán no apunta a través del casco
         hga.quaternion.slerp(new THREE.Quaternion().setFromUnitVectors(V3(0, 0, 1), dl.normalize()), Math.min(1, dt * 0.8));
       }
-      // luces: fijas o destellos (1 Hz, 80 ms)
-      // luces: fijas o destellos (80 ms cada 1,2 s); el destello mide lo mismo en pantalla a cualquier distancia y
-      // se adelanta hacia la cámara para no cortarse contra el casco. La antena cambió de pose arriba: una sola
-      // actualización completa del subárbol antes de leer matrices de ella y de la nave.
+      // El aspecto (núcleo, halo, estrobos) lo dibuja el shader de puntos con el reloj de misión. Las luces reales
+      // que tiñen el casco siguen aquí; la estroboscópica es una sola para toda la nave y salta a la que destella.
       g.updateMatrixWorld();
-      const camL = g.worldToLocal(camWorld.copy(camPos));
       if (strobeLight) strobeLight.intensity = 0;
-      for (const l of navLights) {
-        // estroboscópicas: doble destello de 50 ms cada 1,5 s, como las anticolisión reales
-        const ts = (now + l.phase) % 1.5;
-        const on = l.kind === 'steady' ? 1 : ((ts < 0.05 || (ts > 0.16 && ts < 0.21)) ? 1 : 0);
-        l.m.material.opacity = on;
-        const wp = l.par === g ? l.p : g.worldToLocal(l.par.localToWorld(tmpP.copy(l.p)));
-        const toCam = tmpV.copy(camL).sub(wp); const dc = toCam.length(); toCam.multiplyScalar(1 / Math.max(1e-6, dc));
-        if (l.par === g) l.m.position.copy(l.p).addScaledVector(toCam, Math.min(0.05, dc * 0.5));   // apenas adelantado: no se corta contra el casco
-        // halo de tamaño casi constante en pantalla (≈ 3,5 % de la distancia, unos 40 px): de lejos la luz se sigue
-        // viendo como un punto saturado con su resplandor y sus rayos; de cerca no tapa el casco
-        l.m.scale.setScalar(Math.max(l.size * 0.3, Math.min(l.size * 7, dc * 0.026 * (l.kind === 'strobe' ? 1.4 : 1))));
-        if (l.pl && l.kind === 'steady') l.pl.intensity = l.I;
-        else if (l.pl && on) { l.pl.intensity = l.I; l.pl.position.copy(wp); }
+      let strobePlaced = false;
+      for (const l of tintLights) {
+        if (l.kind === 'steady') continue;
+        const ts = (sim.t + l.phase) % 1.5;
+        if (!(ts < 0.05 || (ts > 0.16 && ts < 0.21)) || strobePlaced || !strobeLight) continue;
+        strobeLight.intensity = l.I; strobeLight.position.copy(l.par === g ? l.p : l.par.localToWorld(tmpP.copy(l.p)));
+        strobePlaced = true;
       }
+      for (const set of markerSets) set.setTime(sim.t);
       // ventanas: resplandor interior según la iluminación de cabina
       M.glass.emissive.setHex(sim.ship.docked ? 0x0b1824 : 0x081420);
     },

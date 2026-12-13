@@ -21,7 +21,8 @@ import { ConvexGeometry } from 'three/addons/geometries/ConvexGeometry.js';
 import { roundedBoxGeometry } from './staticGeometry.ts';
 import { makeRcsJets, updateRcsJets } from './rcsJet.ts';
 import { mergeStatic } from './merge.ts';
-import { markerLights, applyExteriorFill, setExteriorFill, memoTex, tankSkin, tankQuilt, aoFrame, type Marker } from './depot.ts';
+import { LAMP_K, lampColor, spotLamp, pointLamp, markerLights, type Marker } from './artificialLight.ts';
+import { applyExteriorFill, setExteriorFill, memoTex, tankSkin, tankQuilt, aoFrame } from './depot.ts';
 import { microDetail, shieldTextures, carbonTextures, dishTexture, radiatorPBR, foilPBR, nozzleOuterPBR, nozzleHeatProfile, heatGlow, ringPBR } from './exteriorFx.ts';
 import {
   canvas, rng, hullTextures, mliTextures, betaClothTextures, decalTexture, strut, loft, nozzleInnerTextures, decalStrip,
@@ -874,29 +875,74 @@ export function buildAlbatrosExterior(): ShipExterior {
       { const eb = new THREE.Mesh(exhBellGeo, vesselMat); eb.position.copy(e2).add(V3(-0.16, 0, 0)); eb.rotation.z = -Math.PI / 2; add(eb); }
     }
   }
-  // plumas (casi invisibles: hidrógeno caliente), resplandor de cada boca y una luz que baña la popa
+  // Plumas de hidrógeno caliente: se integra la emisión por el volumen con el mismo modelo que la Golondrina
+  // (exterior.ts), escalado al tamaño de estas toberas. Ese modelo está escrito en metros de la Golondrina (boca de
+  // 1,47 m): acá cada punto se lleva a esas unidades dividiendo por PLUME_K y se integra en metros reales, así el
+  // núcleo se apaga en unos 3 m, la capa de mezcla en poco más de 1 m y la envolvente se abre ≈ 15° y se diluye.
+  // (Antes la distancia a la boca se dividía por el largo del volumen, 24 m: el núcleo tardaba ≈ 100 m en apagarse y
+  // los nudos quedaban a 50 m uno de otro. Cada pluma era un haz blanco recto de ancho constante, como un láser.)
+  const PLUME_L = 24, PLUME_R0 = EXIT_R, PLUME_R1 = 8, PLUME_STEPS = 16, PLUME_K = EXIT_R / 1.47;
   const plumeMat = new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
-    uniforms: { uT: { value: 0 }, uTime: { value: 0 } },
-    vertexShader: `varying vec2 vUv; varying float vFacing; void main(){ vUv = uv; vec4 mv = modelViewMatrix*vec4(position,1.0); vec3 n = normalize(normalMatrix*normal); vFacing = abs(dot(n, normalize(-mv.xyz))); gl_Position = projectionMatrix*mv; }`,
-    // (el espesor óptico crece hacia el eje del cono, vFacing; las bandas de choque se apagan aguas abajo y un ruido que
-    // corre con el flujo rompe la superficie lisa del cono: de lejos se lee como un volumen, no como un embudo)
-    fragmentShader: `uniform float uT; uniform float uTime; varying vec2 vUv; varying float vFacing;
-      float h21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
-      float vn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
-        return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y); }
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.BackSide,
+    uniforms: {
+      uT: { value: 0 }, uTime: { value: 0 }, uCam: { value: new THREE.Vector3() },
+      uSteps: { value: PLUME_STEPS },
+    },
+    vertexShader: `#include <common>
+      #include <logdepthbuf_pars_vertex>
+      varying vec3 vPos;
+      void main(){ vPos = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        #include <logdepthbuf_vertex>
+      }`,
+    fragmentShader: `#include <common>
+      #include <logdepthbuf_pars_fragment>
+      uniform float uT, uTime; uniform vec3 uCam; uniform int uSteps; varying vec3 vPos;
+      float ph3(vec3 p){ p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+      float pn3(vec3 x){ vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(mix(ph3(i), ph3(i + vec3(1, 0, 0)), f.x), mix(ph3(i + vec3(0, 1, 0)), ph3(i + vec3(1, 1, 0)), f.x), f.y),
+                   mix(mix(ph3(i + vec3(0, 0, 1)), ph3(i + vec3(0, 0, 1) + vec3(1, 0, 0)), f.x), mix(ph3(i + vec3(0, 0, 1) + vec3(0, 1, 0)), ph3(i + vec3(0, 0, 1) + vec3(1, 1, 0)), f.x), f.y), f.z); }
       void main(){
-        float along = vUv.y;
-        float fade = exp(-along * 2.2) * smoothstep(0.0, 0.03, along);
-        float diamonds = 0.55 + 1.6 * pow(abs(sin(along * 22.0)), 8.0) * exp(-along * 3.0);
-        float ang = vUv.x * 6.2831853;   // (por el seno y el coseno: sin costura donde se cierra el cono)
-        vec2 q = vec2(cos(ang) * 2.6 + along * 7.0 - uTime * 9.0, sin(ang) * 2.6 + along * 2.0);
-        float turb = 0.62 + 0.55 * (vn(q) * 0.65 + vn(q * 2.3 + 7.1) * 0.35);
-        float flick = 0.93 + 0.07 * sin(uTime * 47.0 + along * 31.0);
-        vec3 col = mix(vec3(0.9, 0.95, 1.0), vec3(0.42, 0.45, 1.0), smoothstep(0.0, 0.7, along));
-        float th = pow(vFacing, 1.4);
-        float a = uT * fade * diamonds * flick * mix(1.0, turb, smoothstep(0.02, 0.25, along)) * 0.8 * th;
-        gl_FragColor = vec4(col * a, a);
+        #include <logdepthbuf_fragment>
+        // marco local: eje +Y desde la boca (y = 0) hacia popa; la cámara en ese marco
+        vec3 ro = uCam, rd = normalize(vPos - uCam);
+        float tFar = length(vPos - uCam), tNear = 0.0;
+        if (ro.y < 0.0) tNear = rd.y > 1e-4 ? -ro.y / rd.y : tFar;
+        if (ro.y > ${PLUME_L.toFixed(1)}) tNear = max(tNear, rd.y < -1e-4 ? (${PLUME_L.toFixed(1)} - ro.y) / rd.y : tFar);
+        { vec2 o2 = ro.xz, d2 = rd.xz; float a = dot(d2, d2), b = dot(o2, d2), c = dot(o2, o2) - ${(PLUME_R1 * PLUME_R1).toFixed(1)};
+          if (c > 0.0 && a > 1e-6) { float disc = b * b - a * c; if (disc > 0.0) tNear = max(tNear, (-b - sqrt(disc)) / a); } }
+        if (tNear >= tFar) discard;
+        float dt = (tFar - tNear) / float(uSteps);
+        float jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        vec3 acc = vec3(0.0);
+        for (int i = 0; i < uSteps; i++) {
+          vec3 pw = ro + rd * (tNear + (float(i) + jit) * dt);
+          if (pw.y < 0.0 || pw.y > ${PLUME_L.toFixed(1)}) continue;
+          // en metros de la Golondrina (ver arriba)
+          vec3 p = pw / ${PLUME_K.toFixed(4)};
+          float s = p.y, sl = s, r = length(p.xz);
+          // núcleo con nudos de expansión: entre nudos se afina, en cada nudo se ensancha y brilla
+          float knot = pow(0.5 + 0.5 * cos(sl * 2.99 + 0.4), 6.0) * exp(-sl * 0.32);
+          float rc = 0.55 * (1.0 + 0.12 * sl) * (0.82 + 0.4 * knot);
+          float core = exp(-r * r / (rc * rc) * 2.4) * exp(-sl / 4.2) * (0.7 + 1.1 * knot) * smoothstep(0.0, 0.15, s);
+          vec3 cc = mix(vec3(1.0, 0.9, 0.8), vec3(0.72, 0.82, 1.0), smoothstep(0.3, 2.5, sl));
+          cc = mix(cc, vec3(0.42, 0.5, 1.0), smoothstep(3.0, 8.0, sl));
+          // capa de mezcla en el labio: anillo hueco que se apaga en un par de metros
+          float lip = exp(-pow((r - 1.25 - 0.18 * s) / 0.22, 2.0)) * exp(-s / 1.6);
+          // envolvente turbulenta que se abre y corre aguas abajo
+          float we = 1.05 + 0.27 * s;
+          float env = exp(-r * r / (we * we) * 1.7) * exp(-sl / 8.5) * smoothstep(0.0, 0.6, s);
+          if (env > 0.004) {
+            float tu = pn3(vec3(p.x * 0.55, p.z * 0.55, s * 0.32 - uTime * 7.0)) * 0.65 + pn3(vec3(p.x * 1.6 + 3.1, p.z * 1.6, s * 0.9 - uTime * 16.0)) * 0.35;
+            env *= 0.35 + 1.3 * tu * tu;
+          }
+          vec3 ce = mix(vec3(0.34, 0.44, 1.0), vec3(0.62, 0.33, 0.95), smoothstep(0.2, 1.0, r / we) * 0.7 + smoothstep(4.0, 16.0, s) * 0.3);
+          acc += (cc * core * 6.5 + vec3(0.75, 0.82, 1.0) * lip * 0.9 + ce * env * 0.11) * dt;
+        }
+        // la emisión por metro de la Golondrina (el camino ya está en metros reales: una tobera más chica se ve más
+        // tenue); las envolventes de los ocho motores se superponen, así que van algo más bajas
+        acc *= uT * 0.8;
+        acc /= 1.0 + 0.06 * max(acc.r, max(acc.g, acc.b));   // techo suave: mirando por el eje no explota
+        gl_FragColor = vec4(acc, 1.0);
       }`,
   });
   const glowTex = (() => {
@@ -905,9 +951,9 @@ export function buildAlbatrosExterior(): ShipExterior {
     x.fillStyle = gr; x.fillRect(0, 0, 128, 128); return new THREE.CanvasTexture(c);
   })();
   const exitMat = new THREE.SpriteMaterial({ map: glowTex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0 });
-  const plumes: THREE.Mesh[] = [], exits: THREE.Sprite[] = [];
-  const plumeGeo = new THREE.CylinderGeometry(2.9, 1.0, 24, 28, 1, true);
-  const coreGeo = new THREE.CylinderGeometry(0.75, 0.95, 7.2, 24, 1, true), plumeCoreMat = plumeMat.clone(), plumeCores: THREE.Mesh[] = [];
+  const plumes: THREE.Mesh[] = [], plumeMats: THREE.ShaderMaterial[] = [], exits: THREE.Sprite[] = [];
+  // y = 0 en la boca, +Y hacia popa (rotation.z = π/2 lleva +Y a −X)
+  const plumeGeo = new THREE.CylinderGeometry(PLUME_R1, PLUME_R0, PLUME_L, 28, 1, true).translate(0, PLUME_L / 2, 0);
   // resplandor de la garganta en modo eléctrico: la cara del núcleo a ≈ 1.150 K, vista por la boca desde atrás, es lo
   // más brillante de la popa (un punto HDR que pasa por el resplandor de la cámara). Dentro de la campana, donde su
   // radio ya lo contiene: de costado lo tapa la propia campana
@@ -915,12 +961,14 @@ export function buildAlbatrosExterior(): ShipExterior {
   const idleMat = new THREE.SpriteMaterial({ map: idleTex, color: new THREE.Color(2.4, 1.5, 1.0), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false, opacity: 0 });
   for (const c of engines) { const s = new THREE.Sprite(idleMat); s.position.set(THROAT_X - 1.25, c.y, c.z); s.scale.setScalar(1.05); g.add(s); }
   for (const c of engines) {
-    const p = new THREE.Mesh(plumeGeo, plumeMat); p.rotation.z = Math.PI / 2; p.position.set(THROAT_X - BELL_L - 12, c.y, c.z); p.visible = false; g.add(p); plumes.push(p);
-    // núcleo: el chorro denso de los primeros metros, más angosto y brillante, con las bandas de choque apretadas
-    const pc = new THREE.Mesh(coreGeo, plumeCoreMat); pc.rotation.z = Math.PI / 2; pc.position.set(THROAT_X - BELL_L - 3.6, c.y, c.z); pc.visible = false; g.add(pc); plumeCores.push(pc);
-    const e = new THREE.Sprite(exitMat); e.position.set(THROAT_X - BELL_L - 0.3, c.y, c.z); e.scale.set(4, 4, 1); g.add(e); exits.push(e);
+    // material propio por motor: la cámara en el marco local depende de la posición de cada boca
+    const pm = plumeMat.clone(); pm.uniforms.uCam = { value: new THREE.Vector3() };
+    const p = new THREE.Mesh(plumeGeo, pm); p.rotation.z = Math.PI / 2; p.position.set(THROAT_X - BELL_L, c.y, c.z); p.visible = false; p.frustumCulled = false; p.renderOrder = 5; g.add(p);
+    plumes.push(p); plumeMats.push(pm);
+    // (resplandor de la boca del tamaño de la de la Golondrina, 2 m para 1,47 m de boca: con 4 m tapaba media popa)
+    const e = new THREE.Sprite(exitMat); e.position.set(THROAT_X - BELL_L - 0.3, c.y, c.z); e.scale.setScalar(2 * PLUME_K); g.add(e); exits.push(e);
   }
-  const plumeLight = new THREE.PointLight(0xa8c0ff, 0, 70, 1.6); plumeLight.position.set(THROAT_X - BELL_L - 2, 0, 0); plumeLight.visible = false; g.add(plumeLight);
+  const plumeLight = pointLamp(null, 0xa8c0ff, 0, 70); plumeLight.position.set(THROAT_X - BELL_L - 2, 0, 0); plumeLight.visible = false; g.add(plumeLight);
 
   // ══════════════ 5 · RCS: cuatro cuádruples en el módulo de servicio y cuatro en el anillo exterior de popa ══════════════
   const rcsNozzles: { p: V; d: V }[] = [];
@@ -1048,32 +1096,26 @@ export function buildAlbatrosExterior(): ShipExterior {
     const box = new THREE.Mesh(roundedBoxGeometry(0.34, 0.36, 0.36, 2, 0.04), M.darkAlu); box.position.copy(p).add(V3(0.12, 0, 0)); add(box);
     { const lens = new THREE.Mesh(new THREE.CircleGeometry(0.13, 16), floodLens); lens.rotation.y = -Math.PI / 2; lens.position.copy(p).add(V3(-0.065, 0, 0)); add(lens); }
     add(strut(V3(FRAMES[0], 0, 0).addScaledVector(d, OUT_R), p, 0.05, M.darkAlu));
-    const sl = new THREE.SpotLight(0xfff1d6, 0, 70, 0.5, 0.95, 0.8); sl.position.copy(p); sl.target.position.copy(V3(-8, 0, 0).addScaledVector(d, RING_R + 1.5)); g.add(sl, sl.target); floods.push(sl);
+    const sl = spotLamp(LAMP_K.flood, null, 0, 70, 0.5, 0.95); sl.position.copy(p); sl.target.position.copy(V3(-8, 0, 0).addScaledVector(d, RING_R + 1.5)); g.add(sl, sl.target); floods.push(sl);
     const gw = new THREE.Sprite(new THREE.SpriteMaterial({ map: floodGlowTex, color: new THREE.Color(5, 4.6, 4), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, opacity: 0 })); gw.position.copy(p).add(V3(-0.08, 0, 0)); gw.scale.setScalar(1.3); g.add(gw); floodGlows.push(gw);
   }
 
-  // luces de navegación: roja a babor, verde a estribor, estroboscópicas blancas en los extremos
-  const navLights: { m: THREE.Sprite; kind: 'steady' | 'strobe'; phase: number; p: V; size: number }[] = [];
-  const glow = (() => { const { c, x } = canvas(64, 64), gr = x.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.25, 'rgba(255,255,255,0.6)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = gr; x.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })();
+  // luces de navegación: roja a babor, verde a estribor, estroboscópicas blancas en los extremos. Ahora son puntos
+  // del mismo conjunto que el gálibo (un draw call), se agrupan con él y su destello va con el MT de la simulación.
+  const mk: Marker[] = [], markerSets: ReturnType<typeof markerLights>[] = [];
   const light = (p: V, n: V, color: number, kind: 'steady' | 'strobe', size: number, phase = 0) => {
     const base = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 0.1, 12), M.darkAlu); base.position.copy(p).addScaledVector(n, -0.08); base.quaternion.setFromUnitVectors(V3(0, 1, 0), n); add(base);
-    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 6), new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(6), toneMapped: false })); bulb.position.copy(p); g.add(bulb);
-    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: glow, color: new THREE.Color(color).multiplyScalar(3.5), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
-    sp.position.copy(p); sp.scale.setScalar(size); g.add(sp);
-    navLights.push({ m: sp, kind, phase, p: p.clone(), size });
+    mk.push({ p: p.clone(), color, size, kind: kind === 'strobe' ? 1 : 0, phase });
   };
   light(V3(24.0, 3.55, 0), V3(0, 1, 0), 0xff2a1a, 'steady', 1.8); light(V3(24.0, -3.55, 0), V3(0, -1, 0), 0x2aff5a, 'steady', 1.8);
-  // luces de punta de ala en los radiadores del primario (babor roja, estribor verde, como en un avión): van en el
-  // último panel de cada ala y siguen su despliegue; desplegadas marcan los 95 m de envergadura de la popa
+  // las puntas de los radiadores siguen su despliegue: van en el panel y forman su propio conjunto de puntos
   for (const w of wings) {
     const tip = w.segs[3], col = w.s > 0 ? 0xff2a1a : 0x2aff5a, lp = V3(-5.0, w.s * 11.25, 0);
-    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 6), new THREE.MeshBasicMaterial({ color: new THREE.Color(col).multiplyScalar(6), toneMapped: false })); bulb.position.copy(lp); tip.add(bulb);
-    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: glow, color: new THREE.Color(col).multiplyScalar(3.5), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
-    sp.position.copy(lp); sp.scale.setScalar(1.8); tip.add(sp);
-    navLights.push({ m: sp, kind: 'steady', phase: 0, p: lp.clone(), size: 1.8 });
+    const wingMarks = markerLights([{ p: lp, color: col, size: 0.16 }], { minPx: 6, gain: 0.4 });
+    tip.add(wingMarks.points); markerSets.push(wingMarks);
   }
-  light(V3(FRAMES[0], 0, OUT_R + 0.3), V3(0, 0, 1), 0xffffff, 'strobe', 2.0, 0); light(V3(FRAMES[2], 0, -OUT_R - 0.3), V3(0, 0, -1), 0xffffff, 'strobe', 2.0, 0.6);
-  light(V3(36.05, 0.5, 0.5), V3(1, 0, 0), 0xfff2d0, 'steady', 0.8); light(V3(36.05, -0.5, 0.5), V3(1, 0, 0), 0xfff2d0, 'steady', 0.8);
+  light(V3(FRAMES[0], 0, OUT_R + 0.3), V3(0, 0, 1), lampColor(LAMP_K.runway).getHex(), 'strobe', 2.0, 0); light(V3(FRAMES[2], 0, -OUT_R - 0.3), V3(0, 0, -1), lampColor(LAMP_K.runway).getHex(), 'strobe', 2.0, 0.6);
+  light(V3(36.05, 0.5, 0.5), V3(1, 0, 0), lampColor(LAMP_K.runway).getHex(), 'steady', 0.8); light(V3(36.05, -0.5, 0.5), V3(1, 0, 0), lampColor(LAMP_K.runway).getHex(), 'steady', 0.8);
 
   // ── luces de posición de la estructura: ámbar en las puntas de los rayos de la cuna y en los cuadros de la celosía,
   // rojas de zona de radiación en el borde del escudo (latido), violeta tenue sobre el anillo de pliegue y destellos
@@ -1081,7 +1123,6 @@ export function buildAlbatrosExterior(): ShipExterior {
   // miden un par de píxeles, como una lámpara real vista de lejos. Marcan la escala de la nave en la sombra.
   // (pocas y agrupadas por función, con tamaño según su jerarquía: con una por rayo y por viga eran ochenta puntos
   // iguales que de lejos se leían como confeti; ahora marcan sólo los extremos de la estructura)
-  const mk: Marker[] = [];
   // gálibo de la cuna: ámbar a proa y rojo a popa, sólo en las cuatro puntas cardinales de cada cuadro extremo
   for (const x of [FRAMES[0], FRAMES[2]]) for (let k = 0; k < 12; k += 3) mk.push({ p: V3(x + (x > 0 ? 0.24 : -0.24), 0, 0).addScaledVector(radial(spokeAng(k)), OUT_R + 0.12), color: x > 0 ? 0xffb04a : 0xff2a14, size: 0.07 });
   // celosía de popa: un par en el primer cuadro y otro en el último
@@ -1089,17 +1130,17 @@ export function buildAlbatrosExterior(): ShipExterior {
   // escudo: cuatro rojas de zona de radiación que laten despacio
   for (let k = 0; k < 4; k++) mk.push({ p: V3(SHIELD_X + 0.12, 0, 0).addScaledVector(radial((k / 4) * Math.PI * 2 + Math.PI / 4), SHIELD_R + 0.04), color: 0xff3020, size: 0.09, kind: 2, phase: 0 });
   // destellos blancos en las puntas de las alas fijas (lo más lejos del eje: dan la envergadura en la sombra)
-  for (const s of [1, -1]) mk.push({ p: V3(23.1, 0, s * 43.75), color: 0xffffff, size: 0.22, kind: 1, phase: s > 0 ? 0.2 : 0.75 });
-  for (const s of [1, -1]) mk.push({ p: V3(31.3, s * 2.5, 2.2), color: 0xfff2d0, size: 0.05, kind: 2, phase: s > 0 ? 0 : 0.5 });
-  const markers = markerLights(mk); g.add(markers.points);
+  for (const s of [1, -1]) mk.push({ p: V3(23.1, 0, s * 43.75), color: lampColor(LAMP_K.runway).getHex(), size: 0.22, kind: 1, phase: s > 0 ? 0.2 : 0.75 });
+  for (const s of [1, -1]) mk.push({ p: V3(31.3, s * 2.5, 2.2), color: lampColor(LAMP_K.runway).getHex(), size: 0.05, kind: 2, phase: s > 0 ? 0 : 0.5 });
+  const markers = markerLights(mk, { minPx: 6, gain: 0.4 }); g.add(markers.points); markerSets.push(markers);
 
   // ── sombras y fusión de lo estático (los tanques, las alas, la antena y las plumas quedan aparte) ──
   g.traverse(o => { const m = o as THREE.Mesh; if (m.isMesh && !(m.material instanceof THREE.ShaderMaterial)) { m.castShadow = true; m.receiveShadow = true; } });
   dish.receiveShadow = false;
-  for (const p of [...plumes, ...plumeCores]) p.castShadow = false;
+  for (const p of plumes) p.castShadow = p.receiveShadow = false;
   void noseHull; void coreTank;
   mergeStatic(fineG, new Set());
-  const keep = new Set<THREE.Object3D>([fineG, hga, opt, markers.points, ...dropTanks, ...wings.map(w => w.root), ...plumes, ...plumeCores]);
+  const keep = new Set<THREE.Object3D>([fineG, hga, opt, markers.points, ...dropTanks, ...wings.map(w => w.root), ...plumes]);
   mergeStatic(g, keep);
   // oclusión del haz de tanques: a lo largo de la cuna, entre el tanque central y la línea de los largueros exteriores
   // (con la sombra de contacto de los tres cuadros de la cuna sobre los tanques)
@@ -1189,16 +1230,25 @@ export function buildAlbatrosExterior(): ShipExterior {
       nozzleHeat += ((thr > 0.001 ? Math.max(IDLE_HEAT, 0.35 + 0.65 * thr) : IDLE_HEAT) - nozzleHeat) * Math.min(1, dt * (thr > 0.001 ? 0.25 : 0.02));
       // (por fuera, la campana sólo se calienta con el chorro: en modo eléctrico el calor del núcleo no llega)
       nozzleHeatU.value = Math.max(0, (nozzleHeat - IDLE_HEAT) / (1 - IDLE_HEAT)); nozzleInHeatU.value = nozzleHeat;
-      { const on = thr > 0.001 ? 0.4 + 0.6 * thr : 0, cool = Math.max(0, nozzleHeat - IDLE_HEAT), idle = (1 - on) * Math.min(1, nozzleHeat / IDLE_HEAT);
+      // con el motor encendido la cara del núcleo es blanca/azul: el brillo naranja de reposo casi desaparece
+      { const on = thr > 0.001 ? 0.9 + 0.1 * thr : 0, cool = Math.max(0, nozzleHeat - IDLE_HEAT), idle = (1 - on) * Math.min(1, nozzleHeat / IDLE_HEAT);
         M.coreFace.emissive.setRGB(3.2 * on + 0.9 * cool + 2.6 * idle, 2.6 * on + 0.18 * cool * cool + 0.62 * idle, 1.8 * on + 0.02 * cool + 0.1 * idle);
         throatIdleU.value = idle; idleMat.opacity = idle * 0.85; }
       const tv = thr > 0.001 ? 0.35 + 0.65 * thr : 0;
-      plumeMat.uniforms.uT.value = tv; plumeMat.uniforms.uTime.value = now;
-      plumeCoreMat.uniforms.uT.value = tv * 1.6; plumeCoreMat.uniforms.uTime.value = now;
-      for (const p of plumeCores) p.visible = tv > 0;
-      for (const p of plumes) { p.visible = tv > 0; p.scale.set(1, 0.75 + 0.45 * thr, 1); p.position.x = THROAT_X - BELL_L - 12 * (0.75 + 0.45 * thr); }
-      exitMat.opacity = tv * (0.85 + 0.15 * Math.random());
-      plumeLight.intensity = tv * 140; plumeLight.visible = tv > 0;
+      // longitud del cono con el empuje, y cámara en el marco de cada boca (el volumen se integra en coordenadas locales)
+      const plumeK = 0.75 + 0.45 * thr;
+      g.updateMatrixWorld();
+      camWorld.copy(camPos);
+      for (let i = 0; i < plumes.length; i++) {
+        const p = plumes[i], pm = plumeMats[i];
+        p.visible = tv > 0;
+        p.scale.set(1, plumeK, 1);
+        pm.uniforms.uT.value = tv; pm.uniforms.uTime.value = now;
+        pm.uniforms.uCam.value.copy(p.worldToLocal(tmpV.copy(camWorld)));
+      }
+      // el resplandor de la boca ya no depende del azar global: una oscilación ligada al tiempo es reproducible
+      exitMat.opacity = tv * (0.88 + 0.12 * Math.sin(now * 13));
+      plumeLight.intensity = tv * 350; plumeLight.visible = tv > 0;
       // antena de alta ganancia: apunta a casa
       let homeW: THREE.Vector3 | null = null;
       const hm = sim.home;
@@ -1210,24 +1260,19 @@ export function buildAlbatrosExterior(): ShipExterior {
         hga.quaternion.slerp(new THREE.Quaternion().setFromUnitVectors(V3(0, 0, 1), dl.normalize()), Math.min(1, dt * 0.8));
         opt.quaternion.copy(hga.quaternion);
       }
-      // luces (destellos de 80 ms cada 1,2 s, del mismo tamaño en pantalla a cualquier distancia)
+      // los destellos de las luces siguen el reloj de misión; el tamaño en pantalla lo calcula el shader de puntos
       g.updateMatrixWorld(); aoF.inv.value.copy(g.matrixWorld).invert(); const camL = g.worldToLocal(camWorld.copy(camPos));
-      for (const l of navLights) {
-        const on = l.kind === 'steady' ? 1 : (((now + l.phase) % 1.2) < 0.08 ? 1 : 0);
-        l.m.material.opacity = on;
-        const dc = g.worldToLocal(l.m.getWorldPosition(tmpV)).sub(camL).length();
-        l.m.scale.setScalar(Math.max(l.size * 0.25, Math.min(l.size * 2.5, dc * 0.012 * (l.kind === 'strobe' ? 1.6 : 1))));
-      }
+      for (const set of markerSets) set.setTime(sim.t);
       M.glass.emissive.setHex(s.docked ? 0x0b1824 : 0x081420);
       // detalle fino: de lejos no se dibuja
       const far = camL.length() > 120;
       fineG.visible = !far; for (const o of fine) o.visible = !far;
       // reflectores: acoplada (cambio de tanques) o a la sombra; los ojos de buey brillan más de noche
       const dark = sim.illumination < 0.2, on = !!s.docked || dark;
-      for (const f of floods) f.intensity = on ? 30 : 0;
+      // intensidad en candela con caída al cuadrado: los focos iluminan la cuna a 5–15 m, no a 70 m
+      for (const f of floods) f.intensity = on ? 420 : 0;
       for (const gw of floodGlows) gw.material.opacity = on ? 1 : 0;
       if (on) floodLens.color.setRGB(7, 6.6, 5.8); else floodLens.color.setHex(0x2a2a2a);
-      markers.setTime(now);
       portMat.emissiveIntensity = dark ? 4.5 : 3.2;
     },
   };

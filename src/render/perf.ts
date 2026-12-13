@@ -53,8 +53,16 @@ export const PERF = {
    * EXT_clip_control; se decide al arrancar). Con la logarítmica cada sombreador escribía la profundidad y la GPU no
    * podía descartar lo tapado antes de sombrearlo; la invertida de 32 bits tiene la misma precisión de cerca y de lejos
    * (≈ 6 µm a 100 m, ≈ 6 cm a 1000 km) sin escribirla. Con ella la cabina no necesita su propio interruptor.
+   * Medido (Iris Xe, calidad Alta, 1600 × 900, GPU del cuadro entero): cabina acoplada en Umbral 60–62 → 49–52 ms;
+   * cámara externa en Umbral 25 → 21–22 ms; precarga con ≈ 30 programas menos. Sobre la Tierra, sin diferencia clara.
    */
   floatDepth: true,
+  /** Con floatDepth: polygonOffset sin efecto, como con la profundidad logarítmica (ver scene.ts). Se decide al arrancar. */
+  floatDepthNoOffset: true,
+  /** Esténcil en el búfer propio (sólo para medir lo que cuesta: sin él el interior visto desde la cámara externa no se
+   *  recorta a los vidrios). Con la profundidad flotante el búfer de profundidad pasa de 4 a 8 bytes por muestra; una
+   *  primera medición sugiere unos 5 ms menos sin esténcil, sin confirmar (pendiente: pedirlo sólo en esa vista). */
+  mainStencil: true,
 };
 // en desarrollo, cada interruptor se puede fijar desde la dirección (…/?hdrTarget=0&ssao=0) para medir desde el arranque
 if (import.meta.env?.DEV && typeof location !== 'undefined') {

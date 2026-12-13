@@ -14,6 +14,7 @@ import { canvas, rng, tex, hullTextures, mliTextures, decalTexture, betaClothTex
 import { microDetail, mliColor, radiatorTextures2, solarCells, solarBackTex, dishTexture, stencilAtlas } from './exteriorFx.ts';
 import { indexed } from './merge.ts';
 import { PERF } from './perf.ts';
+import { lampColor, LAMP_K, spotLamp } from './artificialLight.ts';
 import { SELENE_WINDOWS_Z } from './roomSpecs.ts';
 
 /** Plano de acople (m sobre el eje del puerto, desde el centro de la estación). */
@@ -1009,7 +1010,7 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
   type Add = (g: THREE.BufferGeometry, m: THREE.Material) => void;
   const hatchMat = new THREE.MeshStandardMaterial({ color: 0xcfd2d5, roughness: 0.5, metalness: 0.35 });
   const vestMat = new THREE.MeshStandardMaterial({ color: 0xd9dbdd, roughness: 0.75, metalness: 0.1, emissive: 0x2c2a26, side: THREE.BackSide });
-  const ledMat = new THREE.MeshBasicMaterial({ color: 0xfff1dc, toneMapped: false });
+  const ledMat = new THREE.MeshBasicMaterial({ color: lampColor(LAMP_K.ceiling), toneMapped: false });
   // dentro del vestíbulo las tiras de luz iluminan la hoja y el marco: se imita con un brillo propio (sin luces reales)
   const hatchIn = hatchMat.clone(); hatchIn.emissive.setHex(0x48453f);
   const frameIn = frameMat.clone(); frameIn.emissive.setHex(0x2e2c29);
@@ -2260,7 +2261,11 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
   type LampKind = 'steady' | 'strobe' | 'pulse' | 'chase';
   const lampDefs = new Map<THREE.Object3D, { p: V; color: THREE.Color; kind: LampKind; size: number; phase: number }[]>();
   const lamp = (p: V, color: number, kind: LampKind, size: number, parent: THREE.Object3D = group, phase = 0) => {
-    (lampDefs.get(parent) ?? lampDefs.set(parent, []).get(parent)!).push({ p: p.clone(), color: new THREE.Color(color), kind, size, phase });
+    // blancos y azulados por temperatura; rojo/verde/ámbar son leds de señalización y conservan su hex
+    const c = color === 0xffffff || color === 0xfff0d8 || color === 0xfff2d0 || color === 0xfff1dc
+      ? lampColor(LAMP_K.runway)
+      : color === 0xbfe0ff ? lampColor(LAMP_K.screen) : new THREE.Color(color);
+    (lampDefs.get(parent) ?? lampDefs.set(parent, []).get(parent)!).push({ p: p.clone(), color: c, kind, size, phase });
   };
   // luces de alineación del puerto: verdes fijas a los lados, blancas pulsantes arriba y abajo
   // (cada luz va en un zócalo atornillado a la superficie del adaptador: antes flotaban 12–20 cm afuera)
@@ -2283,7 +2288,7 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
   const spillGeos: THREE.BufferGeometry[] = [], spillMat = poolMaterial(0xffffff, 1.3, true);
   let near = false, floods = true, plumeK = 0;
   for (const sgn of [1, -1]) {
-    const spot = new THREE.SpotLight(0xfff0dd, 60, 40, 0.5, 0.6, 1.6); spot.visible = false; spots.push(spot);
+    const spot = spotLamp(LAMP_K.flood, null, 0, 40, 0.5, 0.6); spots.push(spot);
     spot.position.set(sgn * 2.4, 2.0, 55.6); spot.target.position.set(0, 0, PORT_Z + 2); group.add(spot, spot.target);
     // foco orientado al puerto y a su blanco, en horquilla sobre un brazo hasta el casco del nodo (a ~1 m del casco
     // para iluminar el puerto en ángulo)
@@ -2425,7 +2430,9 @@ void main() {
   return {
     group,
     update(t: number, now: number, sun: THREE.Vector3 | null, home?: THREE.Vector3 | null, ops?: StationOpsView) {
-      if (ops && ops.floods !== floods) { floods = ops.floods; for (const s of spots) s.visible = near && floods; if (beamMesh) beamMesh.visible = floods; if (spillMesh) spillMesh.visible = floods; }
+      if (ops && ops.floods !== floods) { floods = ops.floods; if (beamMesh) beamMesh.visible = floods; if (spillMesh) spillMesh.visible = floods; }
+      // el número de luces reales no cambia nunca (evita recompilar todos los materiales al acercarse)
+      for (const s of spots) s.intensity = near && floods ? 180 : 0;
       // antena de alta ganancia: azimut alrededor del mástil (X) y elevación del plato, con seguimiento suave
       if (hga && hgaDish && ops && !ops.hga) { hga.rotation.x *= 0.95; hgaDish.rotation.y += (-1.2 - hgaDish.rotation.y) * 0.05; }   // plegada
       else if (hga && hgaDish && home) {
@@ -2458,13 +2465,13 @@ void main() {
       if (Math.abs(betaA - wingBeta) > 1e-6) { setWings(betaA); wingBeta = betaA; }
       for (const im of wingInst) im.visible = PERF.wingInstancing;
       // propulsión eléctrica: arcos de mantenimiento de órbita (≈ 25 % del tiempo, en ciclos de 90 min) con rampa suave
-      if (plumeMat) { const k = ops ? ops.thrK : THREE.MathUtils.smoothstep(Math.sin((t / 5400) * Math.PI * 2), 0.45, 0.7); plumeK += (k - plumeK) * 0.04; plumeMat.uniforms.uK.value = plumeK * (0.92 + 0.08 * Math.sin(now * 13)); thrGlow.opacity = plumeMat.uniforms.uK.value * 0.9;
+      if (plumeMat) { const k = ops ? ops.thrK : THREE.MathUtils.smoothstep(Math.sin((t / 5400) * Math.PI * 2), 0.45, 0.7); plumeK += (k - plumeK) * 0.04; plumeMat.uniforms.uK.value = plumeK * (0.92 + 0.08 * Math.sin(t * 13)); thrGlow.opacity = plumeMat.uniforms.uK.value * 0.9;
         // con los motores encendidos el reactor entrega más potencia y el lado caliente de los radiadores brilla más
         if (radHot) radHot.emissiveIntensity = 0.4 + 0.25 * plumeMat.uniforms.uK.value; }
       for (const f of lampFields) {
         const a = f.on.array as Float32Array; let changed = false;
         f.list.forEach((l, i) => {
-          const on = l.kind === 'chase' ? (Math.floor(now * 10) % 8 === l.phase ? 1 : 0.12) : l.kind === 'steady' ? 1 : l.kind === 'pulse' ? 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(now * 3 + l.phase * 10)) : (((now + l.phase) % 1.5) < 0.09 ? 1 : 0);
+          const on = l.kind === 'chase' ? (Math.floor(t * 10) % 8 === l.phase ? 1 : 0.12) : l.kind === 'steady' ? 1 : l.kind === 'pulse' ? 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * 3 + l.phase * 10)) : (((t + l.phase) % 1.5) < 0.09 ? 1 : 0);
           if (a[i] !== on) { a[i] = on; changed = true; }
         });
         if (changed) f.on.needsUpdate = true;
@@ -2473,7 +2480,7 @@ void main() {
     setDocked(docked: boolean, now: number) {
       if (docked !== hatchDocked) { hatchDocked = docked; hatchSince = now; }
     },
-    setNear(n: boolean) { if (near !== n) { near = n; for (const s of spots) s.visible = near && floods; } },
+    setNear(n: boolean) { near = n; },
     setViewer(cam: THREE.Vector3, pxPerRad: number) {
       // una pieza fina mide a lo sumo 2·FINE_R: se ve si a la distancia de su malla (a la superficie de su esfera) daría ≥ 1,5 px
       const reach = (2 * FINE_R * pxPerRad) / 1.5;

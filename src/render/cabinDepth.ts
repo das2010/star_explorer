@@ -19,6 +19,9 @@ import * as THREE from 'three';
  * un sombreador propio sin los trozos de three.js) deja de perder siempre la prueba de profundidad: su reflejo ahora
  * se ve. Y polygonOffset, que con gl_FragDepth no hacía nada, vuelve a separar las calcomanías de su soporte.
  *
+ * (Con la profundidad de coma flotante invertida, PERF.floatDepth, nada escribe gl_FragDepth y esto no se usa: queda
+ * para cuando esa profundidad no está disponible y el renderizador vuelve a la logarítmica.)
+ *
  * La excepción es la cámara externa de cerca: ahí el interior se dibuja a través de los vidrios CONTRA la profundidad
  * del exterior (el casco lo tapa), que es logarítmica; las dos convenciones no se pueden comparar, así que en esa vista
  * los materiales vuelven a la logarítmica. Cambiar de vista cambia la definición y el programa: los de la cabina y

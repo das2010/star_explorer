@@ -11,6 +11,7 @@ import type { Reflector } from 'three/addons/objects/Reflector.js';
 import { mergeStatic } from '../merge.ts';
 import { addCabinDetails } from './details.ts';
 import { addCabinLife } from './cabinLife.ts';
+import { lampColor, LAMP_K } from '../artificialLight.ts';
 import type { CabinLife } from './cabinLife.ts';
 
 type V = THREE.Vector3;
@@ -1007,18 +1008,18 @@ export function buildCockpit(): CockpitModel {
   // y dos luces de evento (alarma, campo de pliegue) que sólo existen mientras están encendidas.
   const flood: THREE.PointLight[] = [];
   for (const s of [1, -1]) {
-    const l = new THREE.PointLight(0xdfe7f2, 0.05, 1.5, 2);
+    const l = new THREE.PointLight(lampColor(LAMP_K.flood), 0.05, 1.5, 2);
     l.position.set(0.34, s * 0.42, -0.3); g.add(l); flood.push(l);
   }
-  const dome = new THREE.PointLight(0xd8e4ff, 0.03, 3.4, 2); dome.position.set(-0.4, 0, 0.55); g.add(dome); flood.push(dome);
+  const dome = new THREE.PointLight(lampColor(LAMP_K.screen), 0.03, 3.4, 2); dome.position.set(-0.4, 0, 0.55); g.add(dome); flood.push(dome);
   const warn = new THREE.PointLight(0xff2a1a, 0, 0.75, 2); warn.position.set(0.58, -0.3, -0.27); warn.visible = false; g.add(warn);
   const warp = new THREE.PointLight(0xa58aff, 0, 3, 2); warp.position.set(-0.3, 0, 0.2); warp.visible = false; g.add(warp);
   const screenGlow: THREE.PointLight[] = [];
-  { const l = new THREE.PointLight(0xa9bccd, 0, 0.95, 2); l.position.set(0.5, 0, -0.36); g.add(l); screenGlow.push(l); }
+  { const l = new THREE.PointLight(lampColor(LAMP_K.screen), 0, 0.95, 2); l.position.set(0.5, 0, -0.36); g.add(l); screenGlow.push(l); }
   // luz de tablero: proyector de panel oculto sobre el tablero, cálido (≈ 3800 K), que baña la fascia, los marcos de las
   // pantallas y el panel inferior de arriba hacia abajo (como el "flood" de los paneles de los aviones). Caída suave; su
   // cono no alcanza la visera (le llega rasante y de espaldas).
-  const panel = new THREE.SpotLight(0xffd7b0, 0, 0.95, 0.95, 1, 1);
+  const panel = new THREE.SpotLight(lampColor(LAMP_K.panel), 0, 0.95, 0.95, 1, 2);
   panel.position.set(0.5, 0, -0.27); panel.target.position.set(0.6, 0, -0.44);
   g.add(panel, panel.target);
   // pantallas como emisores de área (su luz cae con el ángulo sólido, como la de un monitor real): tiñen el panel
@@ -1032,13 +1033,14 @@ export function buildCockpit(): CockpitModel {
     const nIn = new THREE.Vector3().crossVectors(V3(0, 1, 0), Yw).normalize();
     if (nIn.dot(base.clone().add(top).multiplyScalar(-0.5)) < 0) nIn.negate();
     // luz puntual lejana detrás del vidrio, en el eje del parabrisas: ilumina lo que mira hacia él
-    const l = new THREE.PointLight(0xffffff, 0, 0, 0);
+    // el parabrisas no es una fuente infinita: caída al cuadrado y alcance acotado a la cabina
+    const l = new THREE.PointLight(0xffffff, 0, 6, 2);
     l.position.copy(base).add(top).multiplyScalar(0.5).addScaledVector(nIn, -1.2);
     g.add(l);
     return l;
   })();
   // luz de lectura en el nervio del techo, por delante de los ojos: cono cálido sobre la visera y el tablero
-  const map = new THREE.SpotLight(0xffe2c4, 0, 1.9, 0.78, 0.85, 2);
+  const map = new THREE.SpotLight(lampColor(LAMP_K.task), 0, 1.9, 0.78, 0.85, 2);
   map.position.set(0.42, 0, 0.455); map.target.position.set(0.74, 0, -0.38);
   g.add(map, map.target);
   {

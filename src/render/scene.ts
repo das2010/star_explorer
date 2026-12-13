@@ -6,6 +6,7 @@ import { RCS_SUN } from './rcsJet.ts';
 import { blackEnvironment, compileCapture, compileSelection, shaderSelection } from './shaderWarmup.ts';
 import { CabinDepth } from './cabinDepth.ts';
 import { MainTarget } from './mainTarget.ts';
+import { patchReversedShadowBias } from './reversedDepth.ts';
 import { ROOMS } from './roomSpecs.ts';
 import type { RoomSpec } from './roomSpecs.ts';
 import type { StationRoom } from './stationRoom.ts';
@@ -280,7 +281,7 @@ export class CockpitScene {
     // contexto con la logarítmica (el lienzo no tiene profundidad de coma flotante: la invertida ahí no alcanza).
     const make = (floatDepth: boolean) => {
       const r = new THREE.WebGLRenderer({ canvas, antialias: this.msaa && !PERF.hdrTarget, logarithmicDepthBuffer: !floatDepth, reversedDepthBuffer: floatDepth, preserveDrawingBuffer: import.meta.env.DEV, stencil: true });
-      const t = PERF.hdrTarget ? new MainTarget(r, { samples: this.msaa ? 4 : 0, float: PERF.hdrFloat, floatDepth }) : null;
+      const t = PERF.hdrTarget ? new MainTarget(r, { samples: this.msaa ? 4 : 0, float: PERF.hdrFloat, floatDepth, stencil: PERF.mainStencil }) : null;
       return { r, t };
     };
     let made = make(PERF.floatDepth && PERF.hdrTarget);
@@ -291,6 +292,11 @@ export class CockpitScene {
     }
     this.renderer = made.r; this.mainTarget = made.t;
     this.floatDepth = this.renderer.capabilities.reversedDepthBuffer;
+    if (this.floatDepth) patchReversedShadowBias();
+    // polygonOffset: con la profundidad logarítmica no hacía nada (el sombreador pisaba la profundidad del triángulo) y
+    // todas las calcomanías, costuras y sombras de contacto del juego se ajustaron así, separadas por geometría. Con la
+    // profundidad invertida volvería a actuar y cambiaría cuál gana en cada superposición: se lo deja sin efecto.
+    if (this.floatDepth && PERF.floatDepthNoOffset) { const gl = this.renderer.getContext(); gl.polygonOffset = () => { /* sin efecto: ver arriba */ }; }
     this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
     // exposición fija y mapeo tonal: el exterior y la cabina comparten luz; las pantallas no se mapean (legibles siempre)
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -317,6 +323,9 @@ export class CockpitScene {
     };
     // el sol ilumina el exterior y proyecta las sombras de los marcos sobre la cabina
     this.sunLight.castShadow = true;
+    // (profundidad invertida: three.js marca la cámara de la sombra al dibujar el mapa pero no le rehace la proyección, y
+    // acá sólo se rehace cuando cambia el encuadre: se la marca de entrada para que toda proyección suya ya salga invertida)
+    if (this.floatDepth) { (this.sunLight.shadow.camera as unknown as { _reversedDepth: boolean })._reversedDepth = true; this.sunLight.shadow.camera.updateProjectionMatrix(); }
     this.sunLight.shadow.mapSize.set(2048, 2048);
     const sc = this.sunLight.shadow.camera as THREE.OrthographicCamera;
     sc.left = -1.6; sc.right = 1.6; sc.top = 1.6; sc.bottom = -1.6; sc.near = 0.1; sc.far = 8;

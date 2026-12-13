@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import type { Simulation } from '../../sim/simulation.ts';
 import { buildCockpit } from './model.ts';
+import { lampFlicker } from '../artificialLight.ts';
 import type { CockpitModel, Screen } from './model.ts';
 import { PilotView } from './view.ts';
 import { HudLayer } from './hud3d.ts';
@@ -289,7 +290,7 @@ export class Cockpit {
       if (!this.screenVisible(scr.mesh)) continue;   // fuera de cuadro: se redibuja apenas vuelva a verse
       scr.lastDraw = now;
       // brillo: la pantalla se ve igual contra una estrella o en la oscuridad (emisiva, sin mapeo tonal)
-      const flick = scr.power < 0.98 && scr.power > 0.05 ? 0.85 + Math.random() * 0.15 : 1;
+      const flick = scr.power < 0.98 && scr.power > 0.05 ? lampFlicker(sim.t, `screen:${scr.id}`, 9, 0.15) : 1;
       scr.mat.color.setScalar(Math.min(1, scr.power) * flick * this.screenBright);
       // paneles que casi nunca cambian: si su contenido es el mismo, ni se redibujan ni se suben a la GPU
       const key = this.contentKey(scr, sim, now);
@@ -394,7 +395,6 @@ export class Cockpit {
     // luz de tablero (proyector cálido sobre la fascia y las pantallas): sigue al brillo elegido; de noche, roja y tenue
     L.panel.intensity += ((powered ? (this.night ? 0.08 : 0.45) * (0.55 + 0.45 * this.screenBright) : 0) - L.panel.intensity) * Math.min(1, dt * 3);
     L.panel.color.lerp(this.night ? NIGHT_RED : PANEL_DAY, Math.min(1, dt * 4));
-    L.panel.visible = L.panel.intensity > 0.003;
     // entorno reflejado por los metales: gira con la nave; su brillo sigue a la luz de la cabina y al sol que entra
     {
       const env = M.mats.env;
@@ -449,7 +449,6 @@ export class Cockpit {
       const frac = Math.min(1, omega / 1.4) * front;
       const lum = 0.2126 * wb.col.r + 0.7152 * wb.col.g + 0.0722 * wb.col.b;
       const want = fx ? WIN_K * lum * frac : 0;
-      L.window.visible = fx;
       L.window.intensity += (want - L.window.intensity) * Math.min(1, dt * 2);
       if (lum > 1e-4) L.window.color.copy(wb.col).multiplyScalar(1 / Math.max(wb.col.r, wb.col.g, wb.col.b));
     }
