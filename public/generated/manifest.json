@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "revision": "b07c552415ae33fb5517f9d14a537e7fcde040a4f04e841e0b4bec22af7c9131",
+  "revision": "260df9615f3c6dffac2189d2d6233a117903ef13447bd6347171adf33b3d6fde",
   "textures": {
     "hullPaintPBR": {
       "single": false,
@@ -1222,6 +1222,38 @@
             "sha256": "f0b4b0208c288f571cbcd834c964b410829aefad25d9f1cdb5e331020dff55ea"
           }
         },
+        "frameN": {
+          "width": 1024,
+          "height": 1024,
+          "colorSpace": "",
+          "wrapS": 1000,
+          "wrapT": 1000,
+          "magFilter": 1006,
+          "minFilter": 1008,
+          "anisotropy": 8,
+          "flipY": true,
+          "repeat": [
+            2,
+            2
+          ],
+          "offset": [
+            0,
+            0
+          ],
+          "center": [
+            0,
+            0
+          ],
+          "rotation": 0,
+          "generateMipmaps": true,
+          "premultiplyAlpha": false,
+          "unpackAlignment": 4,
+          "file": {
+            "path": "generated/46db2652beedea47caf4cdef19426b473786320dd4d45e06c6c479417966916d.png",
+            "bytes": 751598,
+            "sha256": "46db2652beedea47caf4cdef19426b473786320dd4d45e06c6c479417966916d"
+          }
+        },
         "brushN": {
           "width": 1024,
           "height": 1024,
@@ -1446,6 +1478,38 @@
             "sha256": "55577eecc7ea87420e726dcd97b38839d55a08eae26327d9275d1ac59ef8a4ba"
           }
         },
+        "frameMap": {
+          "width": 1024,
+          "height": 1024,
+          "colorSpace": "srgb",
+          "wrapS": 1000,
+          "wrapT": 1000,
+          "magFilter": 1006,
+          "minFilter": 1008,
+          "anisotropy": 8,
+          "flipY": true,
+          "repeat": [
+            2,
+            2
+          ],
+          "offset": [
+            0,
+            0
+          ],
+          "center": [
+            0,
+            0
+          ],
+          "rotation": 0,
+          "generateMipmaps": true,
+          "premultiplyAlpha": false,
+          "unpackAlignment": 4,
+          "file": {
+            "path": "generated/9177054379218dcc426890a16c2607572afd9ce7e0c5b25790bc916790079acb.png",
+            "bytes": 469688,
+            "sha256": "9177054379218dcc426890a16c2607572afd9ce7e0c5b25790bc916790079acb"
+          }
+        },
         "darkMap": {
           "width": 1024,
           "height": 1024,
@@ -1636,6 +1700,38 @@
             "path": "generated/46e572f8b9d3ddc0d25304232370010608aa60281aac805cd072f08db345318c.png",
             "bytes": 600095,
             "sha256": "46e572f8b9d3ddc0d25304232370010608aa60281aac805cd072f08db345318c"
+          }
+        },
+        "frameR": {
+          "width": 1024,
+          "height": 1024,
+          "colorSpace": "",
+          "wrapS": 1000,
+          "wrapT": 1000,
+          "magFilter": 1006,
+          "minFilter": 1008,
+          "anisotropy": 8,
+          "flipY": true,
+          "repeat": [
+            2,
+            2
+          ],
+          "offset": [
+            0,
+            0
+          ],
+          "center": [
+            0,
+            0
+          ],
+          "rotation": 0,
+          "generateMipmaps": true,
+          "premultiplyAlpha": false,
+          "unpackAlignment": 4,
+          "file": {
+            "path": "generated/7f155e78d40f575ed8f001000fd86a537a1568182f20fc0f92eb56298a2f7762.png",
+            "bytes": 416720,
+            "sha256": "7f155e78d40f575ed8f001000fd86a537a1568182f20fc0f92eb56298a2f7762"
           }
         },
         "metal2R": {
