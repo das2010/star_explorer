@@ -208,8 +208,6 @@ export class CockpitScene {
   private flareQ = new THREE.Vector3();
   /** Objetos de la cabina que no se dibujan al verla desde afuera (espejos, manchas del vidrio, HUD, polvo). */
   private interiorHide: THREE.Object3D[] | null = null;
-  private interiorMats: THREE.Material[] | null = null;
-  private glassMask: THREE.MeshBasicMaterial | null = null;
   /** Prepasada de profundidad de la cabina (sólo piezas opacas) y la lista de lo que no debe tapar en ella. */
   private prepassMat = new THREE.MeshBasicMaterial({ colorWrite: false });
   /** Cabina y salas sin profundidad logarítmica (ver cabinDepth.ts); la vista externa vuelve a la logarítmica. */
@@ -1487,9 +1485,11 @@ export class CockpitScene {
       if (!box) { this.camera.layers.set(0); return; }
       const k = this.vpScale;   // con resolución dinámica por viewport, la imagen ocupa el rectángulo reducido
       r.setScissor(box.x * k, box.y * k, box.w * k, box.h * k); r.setScissorTest(true);
-      // de cerca, el interior de la cabina se ve a través de los vidrios (misma geometría que ve el piloto): se dibuja
-      // con la profundidad del exterior (el casco lo tapa) y sin espejos, reflejos ni simbología; el vidrio va al final
-      if (this.extS.dist < 45) {
+      // El interior de la cabina se ve a través de los vidrios con la misma geometría que ve el piloto. Antes se
+      // dibujaba contra la profundidad del exterior y el casco cerrado ganaba el test: por eso se veía la chapa del
+      // fuselaje dentro de la capota. Se dibuja sin espejos, reflejos ni simbología; el vidrio va al final.
+      const showInterior = this.extS.dist < 120;   // con la tijera del vidrio, el costo lejos es casi nulo
+      if (showInterior) {
         if (!this.interiorHide) {
           const fx = this.cockpit.model.glassFx, hideMats = new Set<THREE.Material>([fx.dust, fx.smudge, ...fx.screenGhosts]);
           const list: THREE.Object3D[] = [this.cockpit.hud.group, this.cockpit.dust.points, ...fx.mirrors, fx.mirrorFront];
@@ -1502,14 +1502,11 @@ export class CockpitScene {
           });
           this.interiorHide = list;
         }
-        // máscara: sólo donde hay vidrio visible (esténcil = 1); fuera de ella el interior no se dibuja aunque sobresalga del casco
-        this.glassMask ??= new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp });
-        this.camera.layers.set(GLASS_LAYER);
-        this.scene.overrideMaterial = this.glassMask;
-        r.render(this.scene, this.camera);
-        this.scene.overrideMaterial = null;
-        if (!this.interiorMats) { const set = new Set<THREE.Material>(); this.cockpit.model.group.traverse(o => { const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined; if (m) for (const mm of Array.isArray(m) ? m : [m]) set.add(mm); }); this.interiorMats = [...set]; }
-        for (const m of this.interiorMats) { m.stencilWrite = true; m.stencilFunc = THREE.EqualStencilFunc; m.stencilRef = 1; m.stencilZPass = THREE.KeepStencilOp; m.stencilFail = THREE.KeepStencilOp; m.stencilZFail = THREE.KeepStencilOp; m.stencilWriteMask = 0; }
+        // La tijera está activa: se limpia la profundidad sólo dentro del rectángulo de los vidrios. El color del
+        // casco queda intacto donde no hay cabina, y la geometría del interior (asientos, tablero, marcos) se dibuja
+        // encima con su propia profundidad. No hace falta esténcil: el propio interior define su silueta y la tijera
+        // impide que asome fuera de la capota.
+        r.clearDepth();
         const was = this.interiorHide.map(o => o.visible);
         this.interiorHide.forEach(o => { o.visible = false; });
         this.cockpit.rig.visible = true;
@@ -1517,7 +1514,6 @@ export class CockpitScene {
         r.render(this.scene, this.camera);
         this.cockpit.rig.visible = false;
         this.interiorHide.forEach((o, i) => { o.visible = was[i]; });
-        for (const m of this.interiorMats) { m.stencilWrite = false; m.stencilFunc = THREE.AlwaysStencilFunc; m.stencilWriteMask = 0xff; }
       }
       this.camera.layers.set(GLASS_LAYER);
       r.render(this.scene, this.camera);

@@ -452,6 +452,10 @@ export function buildShipExterior(): ShipExterior {
     coreFace: (() => { const t = coreFaceTextures(); return new THREE.MeshStandardMaterial({ map: t.map, emissiveMap: t.emissive, emissive: 0x000000, roughness: 0.85, metalness: 0.15, side: THREE.DoubleSide }); })(),
     stripe: (() => { const { c, x } = canvas(256, 32); for (let i = -2; i < 20; i++) { x.fillStyle = i % 2 ? '#1a1a1a' : '#e8b41c'; x.beginPath(); x.moveTo(i * 16, 32); x.lineTo(i * 16 + 16, 32); x.lineTo(i * 16 + 32, 0); x.lineTo(i * 16 + 16, 0); x.fill(); } return new THREE.MeshStandardMaterial({ map: tex(c, 6, 1), roughness: 0.6 }); })(),
   };
+  // La capota no es un vidrio oscuro: desde fuera tiene que verse el interior real a través de ella. El vidrio de los
+  // instrumentos sigue siendo oscuro; el de la cabina es una lámina casi clara con reflejo y un tinte azul muy leve.
+  const canopyMat = M.glass.clone();
+  canopyMat.color.setHex(0xa8c6df); canopyMat.opacity = 0.16;
 
   // ── microrrelieve (sólo de cerca): piel de naranja en la pintura, cepillado en el aluminio y, en la lámina MLI,
   // facetas arrugadas que destellan cuando el sol o la cámara se mueven ──
@@ -568,7 +572,7 @@ export function buildShipExterior(): ShipExterior {
     // vidrio hundido
     { const gg = new THREE.ShapeGeometry(new THREE.Shape(ap), 1); const pa = gg.attributes.position as THREE.BufferAttribute;
       for (let i = 0; i < pa.count; i++) { const q = to3(new THREE.Vector2(pa.getX(i), pa.getY(i)), 0.004); pa.setXYZ(i, q.x, q.y, q.z); }
-      gg.computeVertexNormals(); const gm = new THREE.Mesh(gg, M.glass); gm.renderOrder = 2; gm.layers.set(GLASS_LAYER); add(gm); }
+      gg.computeVertexNormals(); const gm = new THREE.Mesh(gg, canopyMat); gm.renderOrder = 2; gm.layers.set(GLASS_LAYER); add(gm); }
   }
   // montantes: cilindros de radio D en las aristas entre caras de distinta normal, y esferas en los vértices
   for (const [a, b] of [[W.topR, W.topL], [W.baseL, W.topL], [W.baseR, W.topR], [W.topL, W.roofL], [W.topR, W.roofR], [W.sillL, W.topL], [W.sillR, W.topR]] as [V, V][]) {
@@ -1778,7 +1782,7 @@ export function buildShipExterior(): ShipExterior {
 
   // reflejo del entorno por material: los metales pulidos y el vidrio reflejan mucho; la pintura y la tela, poco
   const ENV_K = new Map<THREE.Material, number>([
-    [M.alu, 1.0], [M.darkAlu, 0.9], [reactorMat, 0.9], [M.shield, 1.0], [M.mliTank, 1.15], [coneMat, 1.15], [M.radOSR, 1.0], [radFrameMat, 0.9], [M.mliGold, 1.1], [M.nozzle, 0.6], [M.nozzleIn, 0.7], [M.throatCu, 1.0], [M.coreFace, 0.15], [rcsBellMat, 1.0], [rcsTileMat, 0.3], [M.glass, 1.6],
+    [M.alu, 1.0], [M.darkAlu, 0.9], [reactorMat, 0.9], [M.shield, 1.0], [M.mliTank, 1.15], [coneMat, 1.15], [M.radOSR, 1.0], [radFrameMat, 0.9], [M.mliGold, 1.1], [M.nozzle, 0.6], [M.nozzleIn, 0.7], [M.throatCu, 1.0], [M.coreFace, 0.15], [rcsBellMat, 1.0], [rcsTileMat, 0.3], [M.glass, 1.6], [canopyMat, 1.3],
     [M.hull, 0.35], [M.beta, 0.12], [M.rad, 0.45], [M.graphite, 0.35], [M.black, 0.25], [M.stripe, 0.3],
   ]);
   // relleno difuso y contraluz de Fresnel en todos los materiales de la nave; variación a gran escala (en espacio del
@@ -1911,7 +1915,7 @@ export function buildShipExterior(): ShipExterior {
       }
       for (const set of markerSets) set.setTime(sim.t);
       // ventanas: resplandor interior según la iluminación de cabina
-      M.glass.emissive.setHex(sim.ship.docked ? 0x0b1824 : 0x081420);
+      canopyMat.emissive.setHex(sim.ship.docked ? 0x0b1824 : 0x081420);
     },
   };
 }
