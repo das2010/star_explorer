@@ -1105,13 +1105,13 @@ export function buildAlbatrosExterior(): ShipExterior {
   const mk: Marker[] = [], markerSets: ReturnType<typeof markerLights>[] = [];
   const light = (p: V, n: V, color: number, kind: 'steady' | 'strobe', size: number, phase = 0) => {
     const base = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 0.1, 12), M.darkAlu); base.position.copy(p).addScaledVector(n, -0.08); base.quaternion.setFromUnitVectors(V3(0, 1, 0), n); add(base);
-    mk.push({ p: p.clone(), color, size, kind: kind === 'strobe' ? 1 : 0, phase });
+    mk.push({ p: p.clone(), color, size, kind: kind === 'strobe' ? 1 : 0, phase, n: n.clone() });
   };
   light(V3(24.0, 3.55, 0), V3(0, 1, 0), 0xff2a1a, 'steady', 1.8); light(V3(24.0, -3.55, 0), V3(0, -1, 0), 0x2aff5a, 'steady', 1.8);
   // las puntas de los radiadores siguen su despliegue: van en el panel y forman su propio conjunto de puntos
   for (const w of wings) {
     const tip = w.segs[3], col = w.s > 0 ? 0xff2a1a : 0x2aff5a, lp = V3(-5.0, w.s * 11.25, 0);
-    const wingMarks = markerLights([{ p: lp, color: col, size: 0.16 }], { minPx: 6, gain: 0.4 });
+    const wingMarks = markerLights([{ p: lp, color: col, size: 0.16, n: V3(0, 0, 1) }], { minPx: 6, gain: 0.4 });
     tip.add(wingMarks.points); markerSets.push(wingMarks);
   }
   light(V3(FRAMES[0], 0, OUT_R + 0.3), V3(0, 0, 1), lampColor(LAMP_K.runway).getHex(), 'strobe', 2.0, 0); light(V3(FRAMES[2], 0, -OUT_R - 0.3), V3(0, 0, -1), lampColor(LAMP_K.runway).getHex(), 'strobe', 2.0, 0.6);

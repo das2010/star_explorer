@@ -389,6 +389,7 @@ export function buildStationRoom(id: string): StationRoom {
   // Dos temperaturas, como en una sala de control de verdad: los paneles del techo, blanco neutro algo frío (≈ 5000 K),
   // apenas lo justo para moverse; y la lámpara de trabajo sobre la consola, cálida (≈ 3200 K) y más fuerte, que arma la
   // «isla» de luz del puesto de mando. El resto de la sala cae a penumbra y las pantallas tiñen el escritorio.
+  const NIGHT_RED = new THREE.Color(0xff2a1a);
   const lights: { l: THREE.RectAreaLight; k: number; day: THREE.Color }[] = [];
   const points: { l: THREE.PointLight; k: number; cool?: boolean }[] = [];
   const areaLight = (pos: V, emit: V, wDir: V, w: number, h: number, k = 1, day = lampColor(LAMP_K.ceiling)) => {
@@ -1018,13 +1019,15 @@ float cwNoise(vec2 p) { vec2 i = floor(p), q = fract(p); q = q * q * (3.0 - 2.0 
       const want = o.lights === 2 ? 1 : o.lights === 1 ? 0.32 : 0.14;
       if (o.lights !== lightMode) {
         lightMode = o.lights; M.lum.emissive.set(o.lights ? 0xeef2ff : 0xff3020); M.task.emissive.set(o.lights ? 0xffdcb0 : 0xff3020); M.strip.emissive.set(o.lights ? 0xb8d2ff : 0xff3020);
-        for (const L of lights) L.l.color.set(o.lights ? L.day : 0xff2a1a);
-        for (const L of points) L.l.color.set(o.lights ? (L.cool ? 0xa8c8ff : 0xffe2c0) : 0xff2a1a);
+        for (const L of lights) L.l.color.copy(o.lights ? L.day : NIGHT_RED);
+        for (const L of points) L.l.color.copy(o.lights ? lampColor(L.cool ? LAMP_K.screen : LAMP_K.task) : NIGHT_RED);
       }
       const prev = lightK; lightK += (want - lightK) * Math.min(1, dt * 5);
       for (const L of lights) L.l.intensity = L.k * lightK;
       for (const L of points) L.l.intensity = L.k * Math.sqrt(lightK);
       M.lum.emissiveIntensity = 1.6 * lightK; M.task.emissiveIntensity = 2.6 * lightK; M.strip.emissiveIntensity = 2.0 * Math.sqrt(lightK);
+      // las pantallas siguen al mismo dimmer que el techo (antes brillaban igual con la sala a oscuras)
+      ui.setLightK(lightK);
       aoU.value.copy(group.matrixWorld).invert();
       if (Math.abs(prev - want) > 0.01 && Math.abs(lightK - want) <= 0.01) room.envDirty = true;
       if (now - envT > 20) room.envDirty = true;
@@ -1214,6 +1217,8 @@ function actionsOf(p: Page, sci: boolean): Act[] {
 interface ConsoleUI {
   animate(o: StationOps, now: number, dt: number, hovered: string | null): void;
   draw(sim: Simulation, id: string, o: StationOps, reported: boolean, lampTest: boolean): void;
+  /** Acopla la luz del MFD y su halo al dimmer de la sala. */
+  setLightK(k: number): void;
   pageOf(ctlId: string): Page;
   /** Vidrio de las pantallas (sus uniformes: «arriba» y las luminarias que refleja, en el marco de la sala). */
   glass: THREE.ShaderMaterial | null;
@@ -1228,6 +1233,7 @@ function buildConsole(
   aoU: { value: THREE.Matrix4 },
 ): ConsoleUI {
   const { origin, r, u, inward, width } = cons;
+  let mfdLight: THREE.RectAreaLight | null = null, mfdHalo: THREE.MeshBasicMaterial | null = null;
   /** Punto de la consola: d hacia adentro desde la pared, h sobre el piso, x a lo ancho (hacia la derecha). */
   const P = (d: number, h: number, x: number) => origin.clone().addScaledVector(inward, d).addScaledVector(u, h).addScaledVector(r, x);
   // cuerpo: perfil extruido a lo ancho (abierto abajo para los pies, frente, escritorio, plano inclinado de pantallas)
@@ -1329,7 +1335,8 @@ uniform float uScrT;`)
   // hacia el escritorio (verde azulado, el tono medio de las páginas). Baña el teclado, la carpeta y el canto de los
   // marcos como el CRT de una consola de verdad; los vidrios quedan detrás de su plano y no la reflejan.
   {
-    const sl = new THREE.RectAreaLight(0x6ee8c0, 9, MFD_X[2] - MFD_X[0] + 0.3, 0.24);
+    const sl = new THREE.RectAreaLight(0x6ee8c0, 0, MFD_X[2] - MFD_X[0] + 0.3, 0.24);
+    mfdLight = sl;
     // (inclinada 35° hacia abajo respecto del vidrio: la luz de una pantalla real se abre también hacia el escritorio)
     const zz = slopeZ.clone().applyAxisAngle(r, 0.6).negate();
     sl.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(r.clone(), zz.clone().cross(r), zz));   // emite hacia −z local
@@ -1337,6 +1344,7 @@ uniform float uScrT;`)
     // resplandor del vidrio: halo aditivo alrededor de cada pantalla (la luz que se escapa por el borde y tiñe el marco;
     // el centro queda libre para no lavar la imagen)
     const halo = new THREE.MeshBasicMaterial({ map: screenHaloTexture(), color: 0x6cc8a8, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+    mfdHalo = halo;
     for (const x of MFD_X) add(new THREE.PlaneGeometry(0.40, 0.34).applyMatrix4(basis(r, slopeY, slopeZ, onSlope(x, 0, 0.0365))), halo, false);
     // vidrio frontal de cada pantalla: una lámina abombada 4 mm (como la cara de un tubo) que sólo refleja. El reflejo
     // es un entorno de la sala hecho a mano en el sombreador (techo claro con las dos luminarias del puesto, paredes en
@@ -1511,6 +1519,10 @@ uniform float uScrT;`)
   return {
     pageOf: cid => pages[+cid[3]],
     glass: glassMat,
+    setLightK(k) {
+      if (mfdLight) mfdLight.intensity = 9 * k;
+      if (mfdHalo) mfdHalo.color.setHex(0x6cc8a8).multiplyScalar(Math.max(0.05, k));
+    },
     animate(o, now, dt, hovered) {
       for (const [id, t0] of keyPush) { const c = ctls.get(id)!, rest = keyRest.get(id)!, k = now - t0 < 0.12 ? 1 : 0; c.mesh.position.copy(rest).addScaledVector(slopeZ, -0.004 * k); if (!k) keyPush.delete(id); }
       const tgt: Record<string, number> = { luces: [-0.8, 0, 0.8][o.lights], focos: o.floods ? 0.45 : -0.45, feedLH2: o.feedLH2 ? 0.45 : -0.45, feedN2H4: o.feedN2H4 ? 0.45 : -0.45 };

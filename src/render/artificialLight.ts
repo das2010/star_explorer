@@ -56,14 +56,14 @@ export function spotLamp(kelvin: number | null, hex: number | null, intensity: n
 
 /** 0 fija · 1 destello (80 ms cada 1,2 s) · 2 latido lento · 3 destello doble de baliza. */
 export type MarkerKind = 0 | 1 | 2 | 3;
-export interface Marker { p: THREE.Vector3; color: number; size: number; kind?: MarkerKind; phase?: number }
+export interface Marker { p: THREE.Vector3; color: number; size: number; kind?: MarkerKind; phase?: number; /** Normal de la superficie donde se monta: sirve para atenuar la luz cuando queda detrás del casco. */ n?: THREE.Vector3 }
 
 /**
  * Luces de posición vistas de lejos: un punto aditivo por luz (núcleo y halo), una sola llamada de dibujo por conjunto.
  * El reloj se pasa desde la simulación (`setTime(sim.t)`), así que saltos y partidas guardadas reproducen el destello.
  */
 export function markerLights(list: Marker[], opts: { minPx?: number; gain?: number } = {}) {
-  const n = list.length, pos = new Float32Array(n * 3), col = new Float32Array(n * 3), sz = new Float32Array(n), ph = new Float32Array(n), kd = new Float32Array(n);
+  const n = list.length, pos = new Float32Array(n * 3), col = new Float32Array(n * 3), norm = new Float32Array(n * 3), sz = new Float32Array(n), ph = new Float32Array(n), kd = new Float32Array(n);
   const c = new THREE.Color();
   list.forEach((m, i) => {
     pos.set([m.p.x, m.p.y, m.p.z], i * 3);
@@ -71,18 +71,20 @@ export function markerLights(list: Marker[], opts: { minPx?: number; gain?: numb
     sz[i] = m.size;
     ph[i] = m.phase ?? ((hashSeed(`marker:${i}:${m.color}`) % 100000) / 100000);
     kd[i] = m.kind ?? 0;
+    norm.set(m.n ? [m.n.x, m.n.y, m.n.z] : [0, 0, 0], i * 3);
   });
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('tint', new THREE.BufferAttribute(col, 3));
   g.setAttribute('size', new THREE.BufferAttribute(sz, 1)); g.setAttribute('phase', new THREE.BufferAttribute(ph, 1)); g.setAttribute('kind', new THREE.BufferAttribute(kd, 1));
+  g.setAttribute('aNormal', new THREE.BufferAttribute(norm, 3));
   const mat = new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false,
-    uniforms: { uTime: { value: 0 }, uPx: { value: 800 }, uOn: { value: 1 }, uMin: { value: opts.minPx ?? 14 }, uGain: { value: opts.gain ?? 1 } },
+    uniforms: { uTime: { value: 0 }, uPx: { value: 800 }, uOn: { value: 1 }, uMin: { value: opts.minPx ?? 14 }, uGain: { value: opts.gain ?? 1 }, uCamLocal: { value: new THREE.Vector3() } },
     vertexShader: `#include <common>
 #include <logdepthbuf_pars_vertex>
-attribute vec3 tint; attribute float size; attribute float phase; attribute float kind;
-uniform float uTime; uniform float uPx; uniform float uOn; uniform float uMin; uniform float uGain;
-varying vec3 vC; varying float vA;
+attribute vec3 tint; attribute float size; attribute float phase; attribute float kind; attribute vec3 aNormal;
+uniform float uTime; uniform float uPx; uniform float uOn; uniform float uMin; uniform float uGain; uniform vec3 uCamLocal;
+varying vec3 vC; varying float vA; varying float vOcc;
 void main(){
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   gl_Position = projectionMatrix * mv;
@@ -91,16 +93,20 @@ void main(){
   if (kind > 0.5 && kind < 1.5) b = step(fract(t / 1.2), 0.07);
   else if (kind > 1.5 && kind < 2.5) b = 0.35 + 0.65 * pow(0.5 + 0.5 * sin(t * 2.4), 2.0);
   else if (kind > 2.5) { float f = fract(t / 2.0); b = step(f, 0.05) + step(0.14, f) * step(f, 0.19); }
-  vA = b * uOn; vC = tint;
+  // oclusión analítica de la cúpula: si la lámpara mira hacia el lado opuesto de la cámara, el casco la tapa
+  float f = dot(normalize(uCamLocal - position), aNormal);
+  vOcc = dot(aNormal, aNormal) < 0.5 ? 1.0 : smoothstep(-0.25, 0.15, f);
+  vA = b * uOn * vOcc; vC = tint;
   float px = size * uPx / max(0.5, -mv.z);
   gl_PointSize = vA > 0.001 ? clamp(px * 12.0, uMin, uMin * 5.0) : 0.0;
 }`,
     fragmentShader: `#include <common>
 #include <logdepthbuf_pars_fragment>
 uniform float uGain;
-varying vec3 vC; varying float vA;
+varying vec3 vC; varying float vA; varying float vOcc;
 void main(){
   #include <logdepthbuf_fragment>
+  if (vOcc < 0.003) discard;
   vec2 p = gl_PointCoord - 0.5; float r2 = dot(p, p) * 4.0;
   float a = (exp(-r2 * 25.0) * 6.0 + exp(-r2 * 5.0) * 0.55) * vA * uGain;
   if (a < 0.003) discard;
@@ -109,10 +115,12 @@ void main(){
   });
   const points = new THREE.Points(g, mat);
   points.frustumCulled = false; points.renderOrder = 6; points.castShadow = false; points.receiveShadow = false;
-  const vs = new THREE.Vector2();
+  const vs = new THREE.Vector2(), camLocal = new THREE.Vector3();
   points.onBeforeRender = (renderer, _s, cam) => {
     const pc = cam as THREE.PerspectiveCamera;
     if (pc.isPerspectiveCamera) mat.uniforms.uPx.value = renderer.getDrawingBufferSize(vs).y / (2 * Math.tan(pc.fov * Math.PI / 360));
+    // cámara en el marco del conjunto (nave, ala, estación): la oclusión se calcula en coordenadas locales
+    mat.uniforms.uCamLocal.value.copy(points.worldToLocal(camLocal.setFromMatrixPosition(cam.matrixWorld)));
   };
   return { points, mat, setTime(t: number) { mat.uniforms.uTime.value = t; } };
 }

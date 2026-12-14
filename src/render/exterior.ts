@@ -1653,7 +1653,7 @@ export function buildShipExterior(): ShipExterior {
   const markerDefs = new Map<THREE.Object3D, Marker[]>();
   const markerSets: ReturnType<typeof markerLights>[] = [];
   // Las luces que tiñen el casco siguen siendo reales: se guardan aparte para manejarlas por intensidad.
-  const tintLights: { kind: 'steady' | 'strobe'; phase: number; p: V; I: number; par: THREE.Object3D }[] = [];
+  const tintLights: { kind: 'steady' | 'strobe'; phase: number; p: V; n: V; I: number; par: THREE.Object3D; pl: THREE.PointLight | null }[] = [];
   let strobeLight: THREE.PointLight | null = null;
   const lightHulls = [crew, hab, cone, ...canopySkin];
   const housingMat = M.darkAlu;
@@ -1671,14 +1671,15 @@ export function buildShipExterior(): ShipExterior {
     const par = at?.parent ?? g;
     // núcleo y halo: un punto del conjunto de esta pieza (el shader de puntos ya satura el centro y da el halo)
     const list = markerDefs.get(par) ?? markerDefs.set(par, []).get(par)!;
-    list.push({ p: p.clone(), color, size, kind: kind === 'strobe' ? 1 : 0, phase });
+    list.push({ p: p.clone(), color, size, kind: kind === 'strobe' ? 1 : 0, phase, n: n.clone() });
     // carcasa: base corta (la luz no flota sobre el casco)
     const base = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 0.08, 12), housingMat); base.position.copy(seat);
     base.quaternion.setFromUnitVectors(V3(0, 1, 0), n); par.add(base);
     // las fijas tienen su luz; las dos estroboscópicas (nunca destellan juntas) comparten una que salta a la que destella
-    if (I > 0 && kind === 'steady') { const pl = pointLamp(color === 0xfff2d0 ? LAMP_K.runway : null, color, I, 4.5); pl.position.copy(p); par.add(pl); }
-    if (I > 0 && kind === 'strobe') { strobeLight ??= (() => { const s = pointLamp(LAMP_K.runway, null, 0, 4.5); g.add(s); return s; })(); }
-    if (I > 0) tintLights.push({ kind, phase, p: p.clone(), I, par });
+    let pl: THREE.PointLight | null = null;
+    if (I > 0 && kind === 'steady') { pl = pointLamp(color === 0xfff2d0 ? LAMP_K.runway : null, color, I, 4.5); pl.position.copy(p); par.add(pl); }
+    if (I > 0 && kind === 'strobe') { strobeLight ??= (() => { const s = pointLamp(LAMP_K.runway, null, 0, 4.5); g.add(s); return s; })(); pl = strobeLight; }
+    if (I > 0) tintLights.push({ kind, phase, p: p.clone(), n: n.clone(), I, par, pl });
   };
   light(V3(11.0, 2.33, 0.2), 0xff2a1a, 'steady', 0.9, 0, 1.2); light(V3(11.0, -2.33, 0.2), 0x2aff5a, 'steady', 0.9, 0, 1.2);
   light(V3(12.35, 0, 2.3), 0xffffff, 'strobe', 1.4, 0, 6);   // entre la unión del casco y el RCS de arriba
