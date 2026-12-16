@@ -157,7 +157,19 @@ const FILL_U = {
   uColdRim: { value: new THREE.Color(0.14, 0.21, 0.36) },
 };
 const FILL_BASE = { fill: FILL_U.uFillCol.value.clone(), rim: FILL_U.uRimCol.value.clone(), cold: FILL_U.uColdRim.value.clone() };
-export function setExteriorFill(k: number) { FILL_U.uFillCol.value.copy(FILL_BASE.fill).multiplyScalar(k); FILL_U.uRimCol.value.copy(FILL_BASE.rim).multiplyScalar(k); FILL_U.uColdRim.value.copy(FILL_BASE.cold).multiplyScalar(k); }
+let fillK = 1, fillIllum = 1;
+const fillStar = new THREE.Color(1, 1, 1);
+function applyExteriorFillUniforms() {
+  const k = fillK * (0.3 + 0.7 * fillIllum);
+  FILL_U.uFillCol.value.copy(FILL_BASE.fill).multiply(fillStar).multiplyScalar(k);
+  FILL_U.uRimCol.value.copy(FILL_BASE.rim).multiply(fillStar).multiplyScalar(k);
+  FILL_U.uColdRim.value.copy(FILL_BASE.cold).multiplyScalar(fillK);
+}
+export function setExteriorFill(k: number) { fillK = k; applyExteriorFillUniforms(); }
+/** La estrella del sistema tiñe también el relleno y el contraluz; en eclipse el lado en sombra se apaga. */
+export function setExteriorStarlight(star: THREE.Color, illumination: number) {
+  fillStar.copy(star); fillIllum = THREE.MathUtils.clamp(illumination, 0, 1); applyExteriorFillUniforms();
+}
 /** Marco de la oclusión de un modelo: inversa de su matriz de mundo (se actualiza cada cuadro), eje del haz, tramo a lo
  *  largo del eje (a0, a1) y radios (interior, exterior) entre los que la oclusión crece hacia adentro. */
 /*  grime: fuerza de la mugre a gran escala (manchas de varios metros, vetas a lo largo del eje y variación de

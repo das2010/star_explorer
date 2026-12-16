@@ -1057,6 +1057,8 @@ export interface ShipLookU {
   fill: { value: THREE.Color }; rim: { value: THREE.Color }; sky: { value: number }; planet: { value: number };
   /** cuádruples del RCS sobre el casco: posición (w = intensidad), normal y eje tangente (marco de la nave) */
   sootP: { value: THREE.Vector4[] }; sootN: { value: THREE.Vector3[] }; sootA: { value: THREE.Vector3[] };
+  /** Daño de los radiadores por lado (babor, estribor): 0 intacto, 1 fuera de servicio. */
+  radDmg: { value: THREE.Vector2 };
 }
 export const SOOT_N = 8;
 export function shipLookUniforms(): ShipLookU {
@@ -1065,15 +1067,17 @@ export function shipLookUniforms(): ShipLookU {
     sootP: { value: Array.from({ length: SOOT_N }, () => new THREE.Vector4(0, 0, 1e4, 0)) },
     sootN: { value: Array.from({ length: SOOT_N }, () => new THREE.Vector3(0, 0, 1)) },
     sootA: { value: Array.from({ length: SOOT_N }, () => new THREE.Vector3(1, 0, 0)) },
+    radDmg: { value: new THREE.Vector2() },
   };
 }
-export function shipLook(mat: THREE.MeshStandardMaterial, U: ShipLookU, macro = 0, macroFreq = 0.35, weather = 0, heat = 0, ao = false) {
+export function shipLook(mat: THREE.MeshStandardMaterial, U: ShipLookU, macro = 0, macroFreq = 0.35, weather = 0, heat = 0, ao = false, radiator = false) {
   const prev = mat.onBeforeCompile;
-  const needPos = macro > 0 || weather > 0 || heat > 0 || ao;
+  const needPos = macro > 0 || weather > 0 || heat > 0 || ao || radiator;
   mat.onBeforeCompile = (sh, rr) => {
     prev?.call(mat, sh, rr);
     sh.uniforms.uShipFill = U.fill; sh.uniforms.uShipRim = U.rim; sh.uniforms.uShipSky = U.sky; sh.uniforms.uShipPlanet = U.planet;
     if (weather > 0) { sh.uniforms.uSootP = U.sootP; sh.uniforms.uSootN = U.sootN; sh.uniforms.uSootA = U.sootA; }
+    if (radiator) sh.uniforms.uRadDmg = U.radDmg;
     if (needPos) sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vLookPos;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvLookPos = transformed;');
     const noise = needPos ? `varying vec3 vLookPos;
 float lkH(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
@@ -1081,6 +1085,7 @@ float lkN(vec3 x) { vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f)
   return mix(mix(mix(lkH(i), lkH(i + vec3(1, 0, 0)), f.x), mix(lkH(i + vec3(0, 1, 0)), lkH(i + vec3(1, 1, 0)), f.x), f.y),
              mix(mix(lkH(i + vec3(0, 0, 1)), lkH(i + vec3(1, 0, 1)), f.x), mix(lkH(i + vec3(0, 1, 1)), lkH(i + vec3(1, 1, 1)), f.x), f.y), f.z); }` : '';
     const soot = weather > 0 ? `uniform vec4 uSootP[${SOOT_N}]; uniform vec3 uSootN[${SOOT_N}]; uniform vec3 uSootA[${SOOT_N}];` : '';
+    const radDmg = radiator ? 'uniform vec2 uRadDmg;' : '';
     const vary = macro > 0 ? `float lkM = lkN(vLookPos * ${macroFreq.toFixed(3)}) * 0.65 + lkN(vLookPos * ${(macroFreq * 2.9).toFixed(3)}) * 0.35;
 roughnessFactor = clamp(roughnessFactor * (1.0 + (lkM - 0.5) * ${(1.4 * macro).toFixed(3)}), 0.04, 1.0);
 diffuseColor.rgb *= 1.0 + (lkM - 0.5) * ${(0.35 * macro).toFixed(3)};` : '';
@@ -1113,6 +1118,14 @@ diffuseColor.rgb *= 1.0 + (lkM - 0.5) * ${(0.35 * macro).toFixed(3)};` : '';
   diffuseColor.rgb *= mix(vec3(1.0), temper, clamp(ht * 1.3, 0.0, 0.8)) * (1.0 - 0.35 * smoothstep(0.65, 1.1, ht));
   roughnessFactor = clamp(roughnessFactor + ht * 0.18, 0.04, 1.0);
 }` : '';
+    // daño real de los radiadores (impactos de polvo, lazo con fuga): manchas irregulares y pérdida de blancura
+    const radK = radiator ? `{
+  float dmg = vLookPos.y > 0.0 ? uRadDmg.x : uRadDmg.y;
+  float pock = lkN(vLookPos * 26.0);
+  float k = clamp(dmg * (0.55 + 0.45 * pock), 0.0, 0.25);
+  diffuseColor.rgb *= 1.0 - k * vec3(1.0, 0.86, 0.72);
+  roughnessFactor = clamp(roughnessFactor + dmg * 0.22, 0.04, 1.0);
+}` : '';
     // AO de contacto (anillos a lo largo del eje): juntas entre módulos, flejes del tanque, unión tanque-cono y domo
     const aoK = ao ? `{
   const vec4 AOR[11] = vec4[11](vec4(4.6, 0.0, 0.22, 0.45), vec4(9.0, 0.0, 0.2, 0.4), vec4(11.9, 0.0, 0.2, 0.4), vec4(3.0, 0.0, 0.3, 0.5),
@@ -1127,11 +1140,13 @@ diffuseColor.rgb *= 1.0 + (lkM - 0.5) * ${(0.35 * macro).toFixed(3)};` : '';
       .replace('#include <common>', `#include <common>
 uniform vec3 uShipFill; uniform vec3 uShipRim; uniform float uShipSky; uniform float uShipPlanet;
 ${noise}
-${soot}`)
+${soot}
+${radDmg}`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
 ${vary}
 ${wear}
-${heatK}`)
+${heatK}
+${radK}`)
       .replace('#include <lights_fragment_begin>', `#include <lights_fragment_begin>
 #if defined( RE_IndirectDiffuse )
 {

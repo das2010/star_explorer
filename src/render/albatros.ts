@@ -21,7 +21,8 @@ import { ConvexGeometry } from 'three/addons/geometries/ConvexGeometry.js';
 import { roundedBoxGeometry } from './staticGeometry.ts';
 import { makeRcsJets, updateRcsJets } from './rcsJet.ts';
 import { mergeStatic } from './merge.ts';
-import { LAMP_K, lampColor, spotLamp, pointLamp, markerLights, type Marker } from './artificialLight.ts';
+import { LAMP_K, lampColor, spotLamp, pointLamp, markerLights, lampFlicker, type Marker } from './artificialLight.ts';
+import { tankBoilRate } from '../ship/ship.ts';
 import { applyExteriorFill, setExteriorFill, memoTex, tankSkin, tankQuilt, aoFrame } from './depot.ts';
 import { microDetail, shieldTextures, carbonTextures, dishTexture, radiatorPBR, foilPBR, nozzleOuterPBR, nozzleHeatProfile, heatGlow, ringPBR } from './exteriorFx.ts';
 import {
@@ -170,13 +171,14 @@ export function buildAlbatrosExterior(): ShipExterior {
   // de los paneles de la raíz se ven rojo opaco, cada vez más tenues hacia la punta (el calor del modo eléctrico).
   // De lejos, cuando un caño ocupa menos de un píxel, el dibujo se promedia (fwidth: sin moiré)
   const radHeatU = { value: 0 };
+  const radDmgU = { value: new THREE.Vector2() };
   const radGlow = (m: THREE.MeshStandardMaterial, k: number, flip: boolean) => {
     const prev = m.onBeforeCompile, pk = m.customProgramCacheKey.bind(m), seg = { value: k }, fl = { value: flip ? 1 : 0 };
     m.onBeforeCompile = (sh, r) => {
       prev.call(m, sh, r);
-      sh.uniforms.uRadHeat = radHeatU; sh.uniforms.uRadSeg = seg; sh.uniforms.uRadFlip = fl;
+      sh.uniforms.uRadHeat = radHeatU; sh.uniforms.uRadSeg = seg; sh.uniforms.uRadFlip = fl; sh.uniforms.uRadDmg = radDmgU;
       sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', '#include <common>\nuniform float uRadHeat; uniform float uRadSeg; uniform float uRadFlip;')
+        .replace('#include <common>', '#include <common>\nuniform float uRadHeat; uniform float uRadSeg; uniform float uRadFlip; uniform vec2 uRadDmg;')
         .replace('#include <lights_fragment_begin>', `#ifdef USE_NORMALMAP
   {
     vec2 ruv = vNormalMapUv;
@@ -199,6 +201,10 @@ export function buildAlbatrosExterior(): ShipExterior {
     #if NUM_DIR_LIGHTS > 0
     shade = 1.0 - smoothstep(-0.05, 0.25, dot(normal, directionalLights[0].direction)) * 0.9;
     #endif
+    // la simulación registra el panel perforado y el refrigerante perdido: se pierde blancura y aparece una mancha
+    float dmg = mix(uRadDmg.x, uRadDmg.y, uRadFlip);
+    float pock = fract(sin(dot(floor(vNormalMapUv * vec2(37.0, 53.0)), vec2(12.9898, 78.233))) * 43758.5453);
+    diffuseColor.rgb *= 1.0 - clamp(dmg * (0.55 + 0.45 * pock), 0.0, 0.25) * vec3(1.0, 0.86, 0.72);
     totalEmissiveRadiance += uRadHeat * I * mask * shade * vec3(1.0, 0.26, 0.05) * 1.25;
   }
 #endif
@@ -464,6 +470,11 @@ export function buildAlbatrosExterior(): ShipExterior {
   // gas residual que se ventea por el acople de popa durante la purga de la liberación
   const puffMat = new THREE.SpriteMaterial({ map: (() => { const { c, x } = canvas(64, 64), gr = x.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(240,246,255,0.9)'); gr.addColorStop(0.5, 'rgba(220,232,245,0.35)'); gr.addColorStop(1, 'rgba(220,232,245,0)'); x.fillStyle = gr; x.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })(), transparent: true, depthWrite: false, opacity: 0 });
   const puffs: THREE.Sprite[] = [];
+  // venteo continuo de la válvula de alivio de cada tanque: se ve sólo cuando el LH₂ hierve de verdad
+  const ventMat = new THREE.SpriteMaterial({ map: (() => { const { c, x } = canvas(64, 64), gr = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+    gr.addColorStop(0, 'rgba(225,240,255,0.85)'); gr.addColorStop(0.45, 'rgba(190,220,255,0.25)'); gr.addColorStop(1, 'rgba(190,220,255,0)');
+    x.fillStyle = gr; x.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })(), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false, opacity: 0 });
+  const vents: THREE.Sprite[] = [];
   {
     const len = TANK_X0 - TANK_X1, body = new THREE.CapsuleGeometry(TANK_R, len - 2 * TANK_R, 8, 40);
     // banda ceñida (2,60 m): los rayos de los cuadros pasan a 2,62 m del eje del tanque, y al soltarlo se aleja de ellos
@@ -557,6 +568,7 @@ export function buildAlbatrosExterior(): ShipExterior {
         const rv = d.clone().multiplyScalar(Math.cos(-0.7)).addScaledVector(side, Math.sin(-0.7));
         const vb = new THREE.Mesh(valveBoxGeo, M.darkAlu); vb.position.set(half - 2.2, 0, 0).addScaledVector(rv, TANK_R + 0.2); vb.quaternion.setFromUnitVectors(V3(0, 1, 0), rv); t.add(vb);
         const tee = new THREE.Mesh(teeGeo, M.alu); tee.position.set(half - 2.2, 0, 0).addScaledVector(rv, TANK_R + 0.52); tee.rotation.z = Math.PI / 2; t.add(tee);
+        const vent = new THREE.Sprite(ventMat); vent.position.copy(tee.position).addScaledVector(rv, 0.09); vent.scale.setScalar(0.4); vent.visible = false; t.add(vent); vents.push(vent);
       }
       // rótulo hacia afuera
       const lbl = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 1.75), new THREE.MeshStandardMaterial({ map: ids[k], transparent: true, roughness: 0.8, polygonOffset: true, polygonOffsetFactor: -2 }));
@@ -1214,6 +1226,11 @@ export function buildAlbatrosExterior(): ShipExterior {
         puffs[i].visible = purging && present.has(i) && rel!.slots.includes(i);
       });
       puffMat.opacity = purging ? 0.55 + 0.35 * Math.sin(now * 13) : 0;
+      { const cryoOk = s.cryo && s.components.cryo.status === 'ok';
+        const rate = tankBoilRate(s, s.tel.irradiance, s.tel.illuminated, cryoOk, s.tel.tankExposure);
+        const k = THREE.MathUtils.clamp(rate / 0.02, 0, 1);
+        for (const v of vents) v.visible = k > 0.01 && v.parent!.visible;
+        ventMat.opacity = k * (0.09 + 0.05 * lampFlicker(sim.t, 'vent:albatros', 3, 0.4)); }
       // radiadores: despliegue en ~15 s, en acordeón (cada segmento se abre sobre el anterior)
       // radiadores: primero gira la raíz (hasta quedar horizontal) y después el acordeón se abre con todas las uniones al
       // mismo ángulo (lazos de cable); plegar es lo mismo al revés. ≈ 1 min
@@ -1221,6 +1238,12 @@ export function buildAlbatrosExterior(): ShipExterior {
       const dRoot = THREE.MathUtils.smoothstep(radDeploy, 0, 0.35), dFold = THREE.MathUtils.smoothstep(radDeploy, 0.35, 1);
       // plegados, sólo irradian las caras de afuera del paquete (y el lazo baja la potencia): el rojo apenas se insinúa
       radHeatU.value = 0.12 + 0.88 * dFold;
+      { const dmg = (ids: string[], coolant: number) => {
+          let d = 0;
+          for (const id of ids) { const c = s.components[id]; if (!c) continue; d = Math.max(d, 1 - c.health); if (c.status !== 'ok') d = Math.max(d, 0.3); if (c.leak) d = Math.max(d, 0.45); }
+          return THREE.MathUtils.clamp(d + (1 - coolant) * 0.25, 0, 1);
+        };
+        radDmgU.value.set(dmg(['rad_p1', 'rad_p2'], s.coolant.port), dmg(['rad_s1', 'rad_s2'], s.coolant.stbd)); }
       for (const w of wings) w.segs.forEach((seg, k) => {
         // la charnela de arriba gira el panel hacia +z local, la de abajo hacia −z: así se cierran cara contra cara
         seg.rotation.x = k === 0 ? w.s * (1 - dRoot) * Math.PI / 2 : w.sig[k] * w.s * (1 - dFold) * Math.PI;

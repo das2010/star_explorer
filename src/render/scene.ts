@@ -27,7 +27,7 @@ import { ShipEffects, PostFX } from './effects.ts';
 import { buildShipExterior, GLASS_LAYER } from './exterior.ts';
 import { buildAlbatrosExterior } from './albatros.ts';
 import { buildStationModel } from './station.ts';
-import { buildDepotModel } from './depot.ts';
+import { buildDepotModel, setExteriorStarlight } from './depot.ts';
 import { buildPlanet, shineColor } from './planets.ts';
 import { buildStar } from './stars.ts';
 import { WarpTunnel } from './warpTunnel.ts';
@@ -208,6 +208,8 @@ export class CockpitScene {
   private flareQ = new THREE.Vector3();
   /** Objetos de la cabina que no se dibujan al verla desde afuera (espejos, manchas del vidrio, HUD, polvo). */
   private interiorHide: THREE.Object3D[] | null = null;
+  /** Máscara de profundidad: los vidrios escriben el plano lejano, así el interior pasa el test sólo bajo su geometría. */
+  private glassDepthMask: THREE.ShaderMaterial | null = null;
   /** Prepasada de profundidad de la cabina (sólo piezas opacas) y la lista de lo que no debe tapar en ella. */
   private prepassMat = new THREE.MeshBasicMaterial({ colorWrite: false });
   /** Cabina y salas sin profundidad logarítmica (ver cabinDepth.ts); la vista externa vuelve a la logarítmica. */
@@ -1235,8 +1237,12 @@ export class CockpitScene {
    *  estrella y el cielo reales. Barato (cubo de 128 px) y espaciado: el cielo cambia despacio. Con PERF.lazyShadowEnv
    *  se rehace sólo cuando cambia lo que refleja: la nave se movió más de 0,3 % de la distancia al cuerpo más cercano
    *  (o 20 m), el sol giró más de 0,5° o pasó a otro sistema; si no, cada 30 s (cada pasada son 6 caras de toda la escena). */
+  private starLightColor = new THREE.Color();
   private updateEnv(sim: Simulation) {
     const now = performance.now() / 1000;
+    // la estrella tiñe el relleno de todas las naves y depósitos; en eclipse se apaga como la luz directa
+    const sys = sim.u.systems.get(sim.ship.systemId), rgb = blackbodyRGB(sys?.star.teff ?? 5778);
+    setExteriorStarlight(this.starLightColor.setRGB(rgb[0], rgb[1], rgb[2], THREE.SRGBColorSpace), sim.ship.systemId === 'transito' ? 0.4 : sim.illumination);
     if (PERF.lazyShadowEnv && this.envRT) {
       const s = sim.ship, moved = this.envPos ? len(sub(s.r, this.envPos)) : Infinity;
       const sunTurn = this.sunWorld && this.envSun ? this.sunWorld.angleTo(this.envSun) : 0;
@@ -1502,11 +1508,18 @@ export class CockpitScene {
           });
           this.interiorHide = list;
         }
-        // La tijera está activa: se limpia la profundidad sólo dentro del rectángulo de los vidrios. El color del
-        // casco queda intacto donde no hay cabina, y la geometría del interior (asientos, tablero, marcos) se dibuja
-        // encima con su propia profundidad. No hace falta esténcil: el propio interior define su silueta y la tijera
-        // impide que asome fuera de la capota.
-        r.clearDepth();
+        // Máscara por geometría: cada vidrio escribe el plano lejano en profundidad (sin color). El interior se dibuja
+        // después con su test de profundidad normal, así que sólo pasa donde hay cristal; fuera de él queda la
+        // profundidad del casco del pase de la nave y la cabina no puede asomar. Sin esténcil ni rectángulo tosco.
+        this.glassDepthMask ??= new THREE.ShaderMaterial({
+          colorWrite: false, depthWrite: true, depthTest: false,
+          vertexShader: 'void main(){ gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+          fragmentShader: `void main(){ gl_FragDepth = ${this.floatDepth ? '0.0' : '1.0'}; }`,
+        });
+        this.camera.layers.set(GLASS_LAYER);
+        this.scene.overrideMaterial = this.glassDepthMask;
+        r.render(this.scene, this.camera);
+        this.scene.overrideMaterial = null;
         const was = this.interiorHide.map(o => o.visible);
         this.interiorHide.forEach(o => { o.visible = false; });
         this.cockpit.rig.visible = true;

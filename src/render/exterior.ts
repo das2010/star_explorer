@@ -10,10 +10,12 @@ import { roundedBoxGeometry } from './staticGeometry.ts';
 import { DecalGeometry } from 'three/addons/geometries/DecalGeometry.js';
 import { mergeStatic } from './merge.ts';
 import { lampFlicker, LAMP_K, pointLamp, markerLights, type Marker } from './artificialLight.ts';
+import { tankBoilRate } from '../ship/ship.ts';
 import { microDetail, shieldTextures, carbonTextures, dishTexture, stencilAtlas, hullPaintPBR, foilPBR, radiatorPBR, nozzleOuterPBR, heatGlow, ringPBR, coilPBR, betaClothG, mliWrinklePBR, radiatorFaceG, nozzleHeatProfileG, shipLook, shipLookUniforms, SOOT_N } from './exteriorFx.ts';
 import { mergeGeometries as mergeGeoms } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Simulation } from '../sim/simulation.ts';
 import { SHIP } from '../ship/config.ts';
+import { blackbodyRGB } from '../universe/stellar.ts';
 
 type V = THREE.Vector3;
 const V3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
@@ -865,6 +867,12 @@ export function buildShipExterior(): ShipExterior {
   tankLine(Math.atan2(-2.95, 0.6), 0.09, M.alu, intoSkirt);
   tankLine(Math.atan2(-2.95, -0.6), 0.07, M.mliGold, intoSkirt);
   tankLine(Math.PI / 2, 0.05, M.alu, [[-8.45, 3.08], [-8.7, 2.78]]);
+  // venteo de la línea que sube al domo: cuando el LH₂ hierve sale un chorro frío y simétrico por esta boca (no RCS)
+  const ventTex = (() => { const { c, x } = canvas(64, 64), gr = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+    gr.addColorStop(0, 'rgba(225,240,255,0.85)'); gr.addColorStop(0.45, 'rgba(190,220,255,0.25)'); gr.addColorStop(1, 'rgba(190,220,255,0)');
+    x.fillStyle = gr; x.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })();
+  const ventMat = new THREE.SpriteMaterial({ map: ventTex, color: 0xcfe6ff, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false, opacity: 0 });
+  const vent = new THREE.Sprite(ventMat); vent.position.set(-8.7, 0, 2.86); vent.scale.setScalar(0.42); vent.visible = false; g.add(vent);
   // costuras longitudinales de las mantas MLI, bandeja de cables y rótulo del tanque
   for (let i = 0; i < 8; i++) {
     const a = (i / 8) * Math.PI * 2 + 0.2;
@@ -1787,7 +1795,7 @@ export function buildShipExterior(): ShipExterior {
   ]);
   // relleno difuso y contraluz de Fresnel en todos los materiales de la nave; variación a gran escala (en espacio del
   // objeto) en la pintura, la lámina del tanque y los espejos de los radiadores, que rompe la repetición de las teselas
-  const lookU = shipLookUniforms();
+  const lookU = shipLookUniforms(), starCol = new THREE.Color();
   const WEATHER = new Map<THREE.Material, number>([[M.hull, 1.5], [M.beta, 0.9], [ringMat, 0.8], [M.radOSR, 0.5]]);
   const AO = new Set<THREE.Material>([M.hull, M.beta, M.mliTank, coneMat, skinMat]);
   const HEAT = new Map<THREE.Material, number>([[M.alu, 1], [M.darkAlu, 1], [M.graphite, 0.8], [M.shield, 0.6]]);
@@ -1798,7 +1806,7 @@ export function buildShipExterior(): ShipExterior {
       if (!mm || !(o as THREE.Mesh).isMesh) return;
       for (const m of Array.isArray(mm) ? mm : [mm]) {
         if (seen.has(m) || !(m as THREE.MeshStandardMaterial).isMeshStandardMaterial) continue;
-        seen.add(m); const mc = MACRO.get(m); shipLook(m as THREE.MeshStandardMaterial, lookU, mc?.[0] ?? 0, mc?.[1] ?? 0.35, WEATHER.get(m) ?? 0, HEAT.get(m) ?? 0, AO.has(m));
+        seen.add(m); const mc = MACRO.get(m); shipLook(m as THREE.MeshStandardMaterial, lookU, mc?.[0] ?? 0, mc?.[1] ?? 0.35, WEATHER.get(m) ?? 0, HEAT.get(m) ?? 0, AO.has(m), m === M.radOSR);
       }
     });
     // hollín: los cuádruples apoyados en el casco (los de la celosía no tienen pintura debajo)
@@ -1834,9 +1842,28 @@ export function buildShipExterior(): ShipExterior {
       // luz de relleno (estrellas, Vía Láctea y rebote) y contraluz: en el túnel de pliegue los pone el túnel
       // en el vacío el lado en sombra queda hondo: el relleno genérico de cielo baja a la mitad y la luz devuelta por el
       // planeta sube un poco (la sombra se tiñe con su color); acoplada (sala, pasarela) la nave queda con la luz del lugar
-      { const k = sim.warp.phase === 'transit' ? 0.4 : 1, open = !s.docked && sim.warp.phase !== 'transit';
-        lookU.fill.value.setRGB(0.007 * k, 0.008 * k, 0.012 * k); lookU.rim.value.setRGB(0.34 * k, 0.4 * k, 0.56 * k);
-        lookU.sky.value = open ? 0.22 : 1; lookU.planet.value = open ? 1.6 : 1; }
+      { const transit = sim.warp.phase === 'transit', open = !s.docked && !transit;
+        const k = transit ? 0.4 : 1, illum = transit ? 0.4 : THREE.MathUtils.clamp(sim.illumination, 0, 1);
+        const sys = sim.u.systems.get(s.systemId), rgb = blackbodyRGB(sys?.star.teff ?? 5778);
+        starCol.setRGB(rgb[0], rgb[1], rgb[2], THREE.SRGBColorSpace);
+        // el mismo colour de estrella que ilumina la escena tiñe el relleno; en eclipse el lado en sombra se apaga
+        lookU.fill.value.copy(starCol).multiplyScalar(0.008 * k * (0.3 + 0.7 * illum));
+        lookU.rim.value.copy(starCol).multiplyScalar(0.5 * k * (0.25 + 0.75 * illum));
+        lookU.sky.value = open ? 0.22 * (0.35 + 0.65 * illum) : 1; lookU.planet.value = open ? 1.6 : 1; }
+      // Daño real de los radiadores: un lazo perforado o aislado pierde blancura y se mancha con el refrigerante
+      // que queda; la simulación ya guarda qué segmento falló y cuánto refrigerante hay en cada ala.
+      { const dmg = (ids: string[], coolant: number) => {
+          let d = 0;
+          for (const id of ids) { const c = s.components[id]; if (!c) continue; d = Math.max(d, 1 - c.health); if (c.status !== 'ok') d = Math.max(d, 0.3); if (c.leak) d = Math.max(d, 0.45); }
+          return THREE.MathUtils.clamp(d + (1 - coolant) * 0.25, 0, 1);
+        };
+        lookU.radDmg.value.set(dmg(['rad_p1', 'rad_p2'], s.coolant.port), dmg(['rad_s1', 'rad_s2'], s.coolant.stbd)); }
+      // venteo: la ebullición real del LH₂ (crio apagado o averiado, o mucho sol) sale por la boca del domo
+      { const cryoOk = s.cryo && s.components.cryo.status === 'ok';
+        const rate = tankBoilRate(s, s.tel.irradiance, s.tel.illuminated, cryoOk, s.tel.tankExposure);
+        const k = THREE.MathUtils.clamp(rate / 0.02, 0, 1);
+        vent.visible = k > 0.01;
+        ventMat.opacity = k * (0.10 + 0.05 * lampFlicker(sim.t, 'vent:golondrina', 3, 0.4)); }
       // radiadores: despliegue en ~10 s siguiendo el estado real (acordeón: el segundo segmento se abre sobre el primero)
       // (la primera vez que se dibuja el exterior toma el estado tal cual: no se ve un despliegue que ya ocurrió)
       if (firstUpdate) { radDeploy = s.radDeployed ? 1 : 0; firstUpdate = false; }
