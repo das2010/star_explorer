@@ -1059,6 +1059,10 @@ export interface ShipLookU {
   sootP: { value: THREE.Vector4[] }; sootN: { value: THREE.Vector3[] }; sootA: { value: THREE.Vector3[] };
   /** Daño de los radiadores por lado (babor, estribor): 0 intacto, 1 fuera de servicio. */
   radDmg: { value: THREE.Vector2 };
+  /** Calor del circuito primario por lado: modula el brillo de los paneles. */
+  radHeat: { value: THREE.Vector2 };
+  /** Multiplicador del hollín del RCS: crece con la hidracina quemada (alquitrán/PSC acumulado). */
+  rcsGrime: { value: number };
 }
 export const SOOT_N = 8;
 export function shipLookUniforms(): ShipLookU {
@@ -1067,7 +1071,7 @@ export function shipLookUniforms(): ShipLookU {
     sootP: { value: Array.from({ length: SOOT_N }, () => new THREE.Vector4(0, 0, 1e4, 0)) },
     sootN: { value: Array.from({ length: SOOT_N }, () => new THREE.Vector3(0, 0, 1)) },
     sootA: { value: Array.from({ length: SOOT_N }, () => new THREE.Vector3(1, 0, 0)) },
-    radDmg: { value: new THREE.Vector2() },
+    radDmg: { value: new THREE.Vector2() }, radHeat: { value: new THREE.Vector2() }, rcsGrime: { value: 1 },
   };
 }
 export function shipLook(mat: THREE.MeshStandardMaterial, U: ShipLookU, macro = 0, macroFreq = 0.35, weather = 0, heat = 0, ao = false, radiator = false) {
@@ -1077,15 +1081,16 @@ export function shipLook(mat: THREE.MeshStandardMaterial, U: ShipLookU, macro = 
     prev?.call(mat, sh, rr);
     sh.uniforms.uShipFill = U.fill; sh.uniforms.uShipRim = U.rim; sh.uniforms.uShipSky = U.sky; sh.uniforms.uShipPlanet = U.planet;
     if (weather > 0) { sh.uniforms.uSootP = U.sootP; sh.uniforms.uSootN = U.sootN; sh.uniforms.uSootA = U.sootA; }
-    if (radiator) sh.uniforms.uRadDmg = U.radDmg;
+    if (radiator) { sh.uniforms.uRadDmg = U.radDmg; sh.uniforms.uRadHeat = U.radHeat; }
+    if (weather > 0) sh.uniforms.uRCSGrime = U.rcsGrime;
     if (needPos) sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vLookPos;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvLookPos = transformed;');
     const noise = needPos ? `varying vec3 vLookPos;
 float lkH(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
 float lkN(vec3 x) { vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
   return mix(mix(mix(lkH(i), lkH(i + vec3(1, 0, 0)), f.x), mix(lkH(i + vec3(0, 1, 0)), lkH(i + vec3(1, 1, 0)), f.x), f.y),
              mix(mix(lkH(i + vec3(0, 0, 1)), lkH(i + vec3(1, 0, 1)), f.x), mix(lkH(i + vec3(0, 1, 1)), lkH(i + vec3(1, 1, 1)), f.x), f.y), f.z); }` : '';
-    const soot = weather > 0 ? `uniform vec4 uSootP[${SOOT_N}]; uniform vec3 uSootN[${SOOT_N}]; uniform vec3 uSootA[${SOOT_N}];` : '';
-    const radDmg = radiator ? 'uniform vec2 uRadDmg;' : '';
+    const soot = weather > 0 ? `uniform vec4 uSootP[${SOOT_N}]; uniform vec3 uSootN[${SOOT_N}]; uniform vec3 uSootA[${SOOT_N}]; uniform float uRCSGrime;` : '';
+    const radDmg = radiator ? 'uniform vec2 uRadDmg; uniform vec2 uRadHeat;' : '';
     const vary = macro > 0 ? `float lkM = lkN(vLookPos * ${macroFreq.toFixed(3)}) * 0.65 + lkN(vLookPos * ${(macroFreq * 2.9).toFixed(3)}) * 0.35;
 roughnessFactor = clamp(roughnessFactor * (1.0 + (lkM - 0.5) * ${(1.4 * macro).toFixed(3)}), 0.04, 1.0);
 diffuseColor.rgb *= 1.0 + (lkM - 0.5) * ${(0.35 * macro).toFixed(3)};` : '';
@@ -1104,7 +1109,7 @@ diffuseColor.rgb *= 1.0 + (lkM - 0.5) * ${(0.35 * macro).toFixed(3)};` : '';
     float fray = 0.6 + 0.8 * lkN(wp * 9.0 + float(i) * 3.1);
     sootK += uSootP[i].w * exp(-r / (0.35 + 0.55 * lobe)) * (0.3 + 0.7 * lobe) * smoothstep(0.2, 0.3, r) * step(-0.8, h) * fray;
   }
-  sootK = clamp(sootK, 0.0, 0.85);
+  sootK = clamp(sootK * uRCSGrime, 0.0, 0.85);   // el alquitrán se acumula con la hidracina quemada, saturando
   float w = grime * ${(0.38 * weather).toFixed(3)};
   diffuseColor.rgb *= (1.0 - w * vec3(0.9, 1.0, 1.15)) * (1.0 - sootK * vec3(0.62, 0.7, 0.8));
   roughnessFactor = clamp(roughnessFactor + sootK * 0.25 + w * 0.3, 0.04, 1.0);
@@ -1166,9 +1171,15 @@ ${radK}`)
   reflectedLight.indirectDiffuse += material.diffuseContribution * uShipFill;
   reflectedLight.indirectSpecular += uShipRim * pow(1.0 - lkV, 4.0) * (material.specularColorBlended * 0.7 + material.diffuseContribution * 0.3);
 }
-${aoK}`);
+${aoK}
+${radiator ? `{
+  float rh = vLookPos.y > 0.0 ? uRadHeat.x : uRadHeat.y;
+  float root = exp(-abs(vLookPos.x + 12.2) * 1.1);
+  float tubes = 0.5 + 0.5 * lkN(vLookPos * vec2(7.0, 26.0));
+  totalEmissiveRadiance += rh * (0.25 + 0.75 * root) * tubes * vec3(0.95, 0.30, 0.08) * 0.22;
+}` : ''}`);
   };
   const pk = mat.customProgramCacheKey.bind(mat);
-  mat.customProgramCacheKey = () => pk() + '|look3' + macro + '|' + macroFreq + '|' + weather + '|' + heat + (ao ? '|ao' : '');
+  mat.customProgramCacheKey = () => pk() + '|look3' + macro + '|' + macroFreq + '|' + weather + '|' + heat + (ao ? '|ao' : '') + (radiator ? '|rad' : '');
   mat.needsUpdate = true;
 }

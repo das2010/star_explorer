@@ -24,9 +24,9 @@ import { mergeStatic } from './merge.ts';
 import { LAMP_K, lampColor, spotLamp, pointLamp, markerLights, lampFlicker, type Marker } from './artificialLight.ts';
 import { tankBoilRate } from '../ship/ship.ts';
 import { applyExteriorFill, setExteriorFill, memoTex, tankSkin, tankQuilt, aoFrame } from './depot.ts';
-import { microDetail, shieldTextures, carbonTextures, dishTexture, radiatorPBR, foilPBR, nozzleOuterPBR, nozzleHeatProfile, heatGlow, ringPBR } from './exteriorFx.ts';
+import { microDetail, shieldTextures, carbonTextures, dishTexture, radiatorPBR, foilPBR, nozzleOuterPBR, nozzleHeatProfile, heatGlow, ringPBR, hullPaintPBR } from './exteriorFx.ts';
 import {
-  canvas, rng, hullTextures, mliTextures, betaClothTextures, decalTexture, strut, loft, nozzleInnerTextures, decalStrip,
+  canvas, rng, mliTextures, betaClothTextures, decalTexture, strut, loft, nozzleInnerTextures, decalStrip,
   GLASS_LAYER, type ShipExterior, type Station,
 } from './exterior.ts';
 import type { Simulation } from '../sim/simulation.ts';
@@ -68,9 +68,10 @@ export function buildAlbatrosExterior(): ShipExterior {
   const add = <T extends THREE.Object3D>(o: T, parent: THREE.Object3D = g) => { parent.add(o); return o; };
 
   // ── materiales ──
-  const hullT = hullTextures();
+  // la misma pintura PBR de la Golondrina: normal, rugosidad y metalicidad en el ORM; la pintura saltada deja aluminio
+  const hullT = hullPaintPBR();
   const M = {
-    hull: new THREE.MeshStandardMaterial({ map: hullT.map, bumpMap: hullT.bump, bumpScale: 1.2, roughnessMap: hullT.rough, roughness: 1, metalness: 0.08 }),
+    hull: new THREE.MeshStandardMaterial({ map: hullT.map, normalMap: hullT.normal, normalScale: new THREE.Vector2(1, 1), roughnessMap: hullT.orm, metalnessMap: hullT.orm, roughness: 1, metalness: 1 }),
     beta: (() => { const t = betaClothTextures(); t.map.repeat.set(10, 3); t.bump.repeat.set(10, 3); return new THREE.MeshStandardMaterial({ map: t.map, bumpMap: t.bump, bumpScale: 1.5, roughness: 0.9, metalness: 0 }); })(),
     // tanque central: mantas multicapa de ≈ 1,25 × 2 m (aluminizado con tela exterior plateada), cosidas y cerradas con
     // velcro; cada manta salió de un rollo distinto (tono apenas distinto), arrugas finas y algún parche de reparación.
@@ -170,13 +171,13 @@ export function buildAlbatrosExterior(): ShipExterior {
   // del punto de Draper) y llegan a la punta a ≈ 600 K. Al sol, la pintura blanca tapa todo; a la sombra, los caños
   // de los paneles de la raíz se ven rojo opaco, cada vez más tenues hacia la punta (el calor del modo eléctrico).
   // De lejos, cuando un caño ocupa menos de un píxel, el dibujo se promedia (fwidth: sin moiré)
-  const radHeatU = { value: 0 };
+  const radHeatP = { value: 0 }, radHeatS = { value: 0 };
   const radDmgU = { value: new THREE.Vector2() };
-  const radGlow = (m: THREE.MeshStandardMaterial, k: number, flip: boolean) => {
+  const radGlow = (m: THREE.MeshStandardMaterial, k: number, flip: boolean, heat: { value: number }) => {
     const prev = m.onBeforeCompile, pk = m.customProgramCacheKey.bind(m), seg = { value: k }, fl = { value: flip ? 1 : 0 };
     m.onBeforeCompile = (sh, r) => {
       prev.call(m, sh, r);
-      sh.uniforms.uRadHeat = radHeatU; sh.uniforms.uRadSeg = seg; sh.uniforms.uRadFlip = fl; sh.uniforms.uRadDmg = radDmgU;
+      sh.uniforms.uRadHeat = heat; sh.uniforms.uRadSeg = seg; sh.uniforms.uRadFlip = fl; sh.uniforms.uRadDmg = radDmgU;
       sh.fragmentShader = sh.fragmentShader
         .replace('#include <common>', '#include <common>\nuniform float uRadHeat; uniform float uRadSeg; uniform float uRadFlip; uniform vec2 uRadDmg;')
         .replace('#include <lights_fragment_begin>', `#ifdef USE_NORMALMAP
@@ -475,6 +476,9 @@ export function buildAlbatrosExterior(): ShipExterior {
     gr.addColorStop(0, 'rgba(225,240,255,0.85)'); gr.addColorStop(0.45, 'rgba(190,220,255,0.25)'); gr.addColorStop(1, 'rgba(190,220,255,0)');
     x.fillStyle = gr; x.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })(), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false, opacity: 0 });
   const vents: THREE.Sprite[] = [];
+  // escarcha en los pasamuros fríos de la válvula de alivio (depósito criogénico, no condensación atmosférica)
+  const frostMat = new THREE.MeshStandardMaterial({ color: 0xdfe9f2, roughness: 0.95, metalness: 0, transparent: true, opacity: 0, depthWrite: false });
+  const frosts: THREE.Mesh[] = [];
   {
     const len = TANK_X0 - TANK_X1, body = new THREE.CapsuleGeometry(TANK_R, len - 2 * TANK_R, 8, 40);
     // banda ceñida (2,60 m): los rayos de los cuadros pasan a 2,62 m del eje del tanque, y al soltarlo se aleja de ellos
@@ -569,6 +573,7 @@ export function buildAlbatrosExterior(): ShipExterior {
         const vb = new THREE.Mesh(valveBoxGeo, M.darkAlu); vb.position.set(half - 2.2, 0, 0).addScaledVector(rv, TANK_R + 0.2); vb.quaternion.setFromUnitVectors(V3(0, 1, 0), rv); t.add(vb);
         const tee = new THREE.Mesh(teeGeo, M.alu); tee.position.set(half - 2.2, 0, 0).addScaledVector(rv, TANK_R + 0.52); tee.rotation.z = Math.PI / 2; t.add(tee);
         const vent = new THREE.Sprite(ventMat); vent.position.copy(tee.position).addScaledVector(rv, 0.09); vent.scale.setScalar(0.4); vent.visible = false; t.add(vent); vents.push(vent);
+        const frost = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 8), frostMat); frost.position.copy(vb.position).addScaledVector(rv, 0.12); t.add(frost); frosts.push(frost);
       }
       // rótulo hacia afuera
       const lbl = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 1.75), new THREE.MeshStandardMaterial({ map: ids[k], transparent: true, roughness: 0.8, polygonOffset: true, polygonOffsetFactor: -2 }));
@@ -718,7 +723,7 @@ export function buildAlbatrosExterior(): ShipExterior {
         // origen de cada panel en el eje de su charnela; el panel queda corrido medio espesor del lado opuesto
         const h = k === 0 ? 0 : zcPrev + sig[k] * PT / 2, zc = k === 0 ? 0 : -sig[k] * PT / 2;
         seg.position.set(0, k === 0 ? 0 : s * span, h); parent.add(seg);
-        const pm = new THREE.Mesh(panel, radGlow(radTone(), k, s < 0)); pm.position.set(0, s * span / 2, zc); seg.add(pm);
+        const pm = new THREE.Mesh(panel, radGlow(radTone(), k, s < 0, s > 0 ? radHeatP : radHeatS)); pm.position.set(0, s * span / 2, zc); seg.add(pm);
         for (const x of [-(chord / 2 - 0.06), chord / 2 - 0.06]) { const r = new THREE.Mesh(rail, M.alu); r.position.set(x, s * span / 2, zc); seg.add(r); }
         // colector del refrigerante en el extremo del panel
         seg.add(strut(V3(-chord / 2 + 0.15, s * (span - 0.12), zc), V3(chord / 2 - 0.15, s * (span - 0.12), zc), 0.035, M.darkAlu, 10));
@@ -984,12 +989,13 @@ export function buildAlbatrosExterior(): ShipExterior {
 
   // ══════════════ 5 · RCS: cuatro cuádruples en el módulo de servicio y cuatro en el anillo exterior de popa ══════════════
   const rcsNozzles: { p: V; d: V }[] = [];
+  let rcsSootMat: THREE.MeshStandardMaterial | undefined;
   {
     // propulsores de 9 kN de hidracina (Isp 220 s): tobera de ≈ 40 cm de boca, como los primarios del RCS del
     // transbordador (3,9 kN) agrandados
     const bodyGeo = roundedBoxGeometry(1.0, 0.8, 0.8, 2, 0.08), bellG = new THREE.CylinderGeometry(0.09, 0.2, 0.46, 18, 1, true);
     const bronze = new THREE.MeshStandardMaterial({ color: 0x8c6d45, roughness: 0.3, metalness: 0.92, side: THREE.DoubleSide });
-    const sootMat = (() => {
+    const sootMat = rcsSootMat = (() => {
       const { c, x } = canvas(512, 128);
       for (const sgn of [1, -1]) { const g0 = x.createLinearGradient(256, 0, 256 + sgn * 256, 0); g0.addColorStop(0, 'rgba(34,26,18,0)'); g0.addColorStop(0.16, 'rgba(34,26,18,0.85)'); g0.addColorStop(0.55, 'rgba(48,38,28,0.4)'); g0.addColorStop(1, 'rgba(60,50,40,0)'); x.fillStyle = g0;
         x.beginPath(); x.moveTo(256 + sgn * 40, 64); x.lineTo(256 + sgn * 256, 0); x.lineTo(256 + sgn * 256, 128); x.closePath(); x.fill(); }
@@ -1230,14 +1236,20 @@ export function buildAlbatrosExterior(): ShipExterior {
         const rate = tankBoilRate(s, s.tel.irradiance, s.tel.illuminated, cryoOk, s.tel.tankExposure);
         const k = THREE.MathUtils.clamp(rate / 0.02, 0, 1);
         for (const v of vents) v.visible = k > 0.01 && v.parent!.visible;
-        ventMat.opacity = k * (0.09 + 0.05 * lampFlicker(sim.t, 'vent:albatros', 3, 0.4)); }
+        ventMat.opacity = k * (0.09 + 0.05 * lampFlicker(sim.t, 'vent:albatros', 3, 0.4));
+        frostMat.opacity = (s.cryo && cryoOk ? 0.5 : 0.16) * (0.75 + 0.25 * k); }
+      // alquitrán/PSC del RCS: se acumula con la hidracina quemada (fracción determinista del estado)
+      if (rcsSootMat) rcsSootMat.opacity = 0.7 + 0.3 * THREE.MathUtils.clamp(1 - s.n2h4 / SHIP.hydrazineMax, 0, 1);
       // radiadores: despliegue en ~15 s, en acordeón (cada segmento se abre sobre el anterior)
       // radiadores: primero gira la raíz (hasta quedar horizontal) y después el acordeón se abre con todas las uniones al
       // mismo ángulo (lazos de cable); plegar es lo mismo al revés. ≈ 1 min
       radDeploy += ((s.radDeployed ? 1 : 0) - radDeploy) * Math.min(1, dt * 0.12);
       const dRoot = THREE.MathUtils.smoothstep(radDeploy, 0, 0.35), dFold = THREE.MathUtils.smoothstep(radDeploy, 0.35, 1);
       // plegados, sólo irradian las caras de afuera del paquete (y el lazo baja la potencia): el rojo apenas se insinúa
-      radHeatU.value = 0.12 + 0.88 * dFold;
+      // el brillo ya no sigue al despliegue sino al circuito primario real; el despliegue sólo decide qué caras irradian
+      const heat = THREE.MathUtils.clamp((s.tPrimary - 560) / 220, 0, 1) * THREE.MathUtils.clamp(s.tel.heatPrimaryOut / 1.5e6, 0.25, 1);
+      radHeatP.value = dFold * (0.2 + 0.8 * heat) * (0.4 + 0.6 * s.coolant.port);
+      radHeatS.value = dFold * (0.2 + 0.8 * heat) * (0.4 + 0.6 * s.coolant.stbd);
       { const dmg = (ids: string[], coolant: number) => {
           let d = 0;
           for (const id of ids) { const c = s.components[id]; if (!c) continue; d = Math.max(d, 1 - c.health); if (c.status !== 'ok') d = Math.max(d, 0.3); if (c.leak) d = Math.max(d, 0.45); }

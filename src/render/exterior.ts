@@ -873,6 +873,9 @@ export function buildShipExterior(): ShipExterior {
     x.fillStyle = gr; x.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })();
   const ventMat = new THREE.SpriteMaterial({ map: ventTex, color: 0xcfe6ff, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false, opacity: 0 });
   const vent = new THREE.Sprite(ventMat); vent.position.set(-8.7, 0, 2.86); vent.scale.setScalar(0.42); vent.visible = false; g.add(vent);
+  // escarcha en el pasamuros frío (depósito de la ventilación, no condensación atmosférica)
+  const frostMat = new THREE.MeshStandardMaterial({ color: 0xdfe9f2, roughness: 0.95, metalness: 0, transparent: true, opacity: 0, depthWrite: false });
+  const frost = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 8), frostMat); frost.position.set(-8.7, 0, 2.8); g.add(frost);
   // costuras longitudinales de las mantas MLI, bandeja de cables y rótulo del tanque
   for (let i = 0; i < 8; i++) {
     const a = (i / 8) * Math.PI * 2 + 0.2;
@@ -1857,13 +1860,21 @@ export function buildShipExterior(): ShipExterior {
           for (const id of ids) { const c = s.components[id]; if (!c) continue; d = Math.max(d, 1 - c.health); if (c.status !== 'ok') d = Math.max(d, 0.3); if (c.leak) d = Math.max(d, 0.45); }
           return THREE.MathUtils.clamp(d + (1 - coolant) * 0.25, 0, 1);
         };
-        lookU.radDmg.value.set(dmg(['rad_p1', 'rad_p2'], s.coolant.port), dmg(['rad_s1', 'rad_s2'], s.coolant.stbd)); }
+        lookU.radDmg.value.set(dmg(['rad_p1', 'rad_p2'], s.coolant.port), dmg(['rad_s1', 'rad_s2'], s.coolant.stbd));
+        // el circuito primario está en ≈ 640 K: el brillo es tenue y crece con la temperatura y el refrigerante que
+        // llega a cada ala; un lazo vacío se ve frío aunque el reactor esté caliente
+        const th = THREE.MathUtils.clamp((s.tPrimary - 560) / 200, 0, 1) * THREE.MathUtils.clamp(s.tel.heatPrimaryOut / 1.5e6, 0.25, 1);
+        lookU.radHeat.value.set(th * (0.35 + 0.65 * s.coolant.port), th * (0.35 + 0.65 * s.coolant.stbd)); }
       // venteo: la ebullición real del LH₂ (crio apagado o averiado, o mucho sol) sale por la boca del domo
       { const cryoOk = s.cryo && s.components.cryo.status === 'ok';
         const rate = tankBoilRate(s, s.tel.irradiance, s.tel.illuminated, cryoOk, s.tel.tankExposure);
         const k = THREE.MathUtils.clamp(rate / 0.02, 0, 1);
         vent.visible = k > 0.01;
-        ventMat.opacity = k * (0.10 + 0.05 * lampFlicker(sim.t, 'vent:golondrina', 3, 0.4)); }
+        ventMat.opacity = k * (0.10 + 0.05 * lampFlicker(sim.t, 'vent:golondrina', 3, 0.4));
+        // la escarcha se deposita en el pasamuros frío mientras el criocooler enfría y se aviva al ventear
+        frostMat.opacity = (s.cryo && cryoOk ? 0.5 : 0.16) * (0.75 + 0.25 * k); }
+      // alquitrán/PSC del RCS: crece con la hidracina consumida (fracción determinista y monotónica del estado)
+      lookU.rcsGrime.value = 1 + 0.8 * THREE.MathUtils.clamp(1 - s.n2h4 / SHIP.hydrazineMax, 0, 1);
       // radiadores: despliegue en ~10 s siguiendo el estado real (acordeón: el segundo segmento se abre sobre el primero)
       // (la primera vez que se dibuja el exterior toma el estado tal cual: no se ve un despliegue que ya ocurrió)
       if (firstUpdate) { radDeploy = s.radDeployed ? 1 : 0; firstUpdate = false; }
