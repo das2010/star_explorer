@@ -502,6 +502,8 @@ export class SkyBackground {
   /** Multiplicador de color (tinte del tránsito y adaptación del ojo); mismo uso que el `color` de un material básico. */
   readonly color = new THREE.Color(1, 1, 1);
   private rt: THREE.WebGLCubeRenderTarget | null = null;
+  /** Cubo horneado sin conexión (public/sky, ver loadBakedSky): en lugar de rt, hasta el próximo horneado. */
+  private baked: THREE.CubeTexture | null = null;
   private size = 0;
   private mat: THREE.ShaderMaterial;
   private densMap: { w: number; h: number; d: Uint8Array } | null = null;
@@ -528,7 +530,7 @@ export class SkyBackground {
   private static readonly BAND_PX = 64;
   private static readonly PER_FRAME = 4;
   /** Permite terminar el horneado durante la precarga, antes de capturar los reflejos. */
-  get ready() { return this.rt !== null && this.job === null; }
+  get ready() { return (this.rt !== null || this.baked !== null) && this.job === null; }
   /** El campo de estrellas sintético se arma con este mapa: antes de tenerlo, no hay campo. */
   get densityReady() { return this.densMap !== null; }
   /** Hornea el cubo si hace falta: 2048 px por cara (≈ 23 px/°, el detalle de la pantalla) desde la calidad Alta, 1024 en
@@ -540,7 +542,7 @@ export class SkyBackground {
     // el polvo de estrellas procedural cuesta 9 celdas por píxel del cielo: apagado en calidad baja
     this.mat.uniforms.uMicro.value = renderScale < 0.7 ? 0 : 1;
     const moved = Math.hypot(here.x - this.here.x, here.y - this.here.y, here.z - this.here.z);
-    if (!this.job && (size !== this.size || !this.rt || moved >= 2)) {
+    if (!this.job && (size !== this.size || (!this.rt && !this.baked) || moved >= 2)) {
       this.size = size;
       this.here.set(here.x, here.y, here.z);
       const rt = new THREE.WebGLCubeRenderTarget(size, { type: THREE.UnsignedByteType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter });
@@ -603,11 +605,38 @@ export class SkyBackground {
     if (j.step < total) return;
     j.rt.texture.generateMipmaps = true;
     j.mat.dispose(); j.box.geometry.dispose();
-    this.rt?.dispose();
+    this.rt?.dispose(); this.baked?.dispose(); this.baked = null;
     this.rt = j.rt;
     this.mat.uniforms.uCube.value = j.rt.texture;
     this.mesh.visible = true;
     this.job = null;
+  }
+
+  /**
+   * Usa un cielo horneado sin conexión (mismo sombreador, mismo observador y tamaño): no hace falta compilar el programa
+   * de horneado, que es lo más caro de la carga. Las caras se suben tal como las leyó readPixels (sin invertir filas),
+   * así el cubo queda idéntico al horneado en el juego.
+   */
+  useBaked(b: BakedSky, renderScale = 1): boolean {
+    const size = renderScale >= 0.95 ? 2048 : 1024;
+    if (this.job || b.size !== size) return false;
+    const tex = new THREE.CubeTexture(b.faces);
+    Object.assign(tex, { colorSpace: THREE.SRGBColorSpace, flipY: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter });
+    tex.needsUpdate = true;
+    this.rt?.dispose(); this.rt = null; this.baked?.dispose(); this.baked = tex;
+    this.size = size; this.here.set(b.here[0], b.here[1], b.here[2]);
+    this.densMap ??= b.dens;
+    this.mat.uniforms.uCube.value = tex;
+    this.mesh.visible = true;
+    return true;
+  }
+
+  /** Desarrollo (dev/bake-sky.mjs): el cubo recién horneado y el mapa de densidad, en el orden de filas de readPixels. */
+  exportBake(renderer: THREE.WebGLRenderer): { key: string; size: number; here: number[]; faces: Uint8Array[]; dens: { w: number; h: number; d: Uint8Array } } | null {
+    if (!this.rt || this.job || !this.densMap) return null;
+    const S = this.size, faces: Uint8Array[] = [];
+    for (let i = 0; i < 6; i++) { const d = new Uint8Array(S * S * 4); renderer.readRenderTargetPixels(this.rt, 0, 0, S, S, d, i); faces.push(d); }
+    return { key: SKY_BAKE_KEY, size: S, here: this.here.toArray(), faces, dens: this.densMap };
   }
 
   /** Densidad relativa de estrellas débiles (0…2,5, ya con la extinción) en una dirección galáctica unitaria. */
@@ -1218,4 +1247,40 @@ export class StarCorona {
     this.u.uColor.value.setRGB(...rgb);
     this.mesh.visible = illum > 0.01;
   }
+}
+
+/** Huella del horneado: si cambia el sombreador o la ganancia, las imágenes de public/sky dejan de valer. */
+export const SKY_BAKE_KEY = (() => {
+  let h = 0x811c9dc5;
+  for (const c of BAKE_VERT + BAKE_FRAG + SKY_GAIN) { h ^= c.charCodeAt(0); h = Math.imul(h, 0x01000193) >>> 0; }
+  return h.toString(16).padStart(8, '0');
+})();
+
+export interface BakedSky { size: number; here: number[]; faces: (HTMLImageElement | ImageBitmap)[]; dens: { w: number; h: number; d: Uint8Array } }
+
+/**
+ * Cielo horneado sin conexión para un sistema (public/sky/<sistema>/, generado con dev/bake-sky.mjs): seis caras de
+ * 2048 px y el mapa de densidad. null si no hay, si es de otra versión del sombreador o si algo falla (se hornea en
+ * el juego como siempre). En calidad Media y Baja las caras se reducen a 1024 px.
+ */
+export async function loadBakedSky(systemId: string, renderScale = 1): Promise<BakedSky | null> {
+  try {
+    const base = `${import.meta.env?.BASE_URL ?? '/'}sky/${systemId}/`;
+    const res = await fetch(base + 'meta.json');
+    if (!res.ok) return null;
+    const meta = await res.json() as { key: string; size: number; here: number[] };
+    if (meta.key !== SKY_BAKE_KEY) { if (import.meta.env?.DEV) console.warn(`cielo horneado de ${systemId} desactualizado: correr node dev/bake-sky.mjs`); return null; }
+    const size = renderScale >= 0.95 ? 2048 : 1024;
+    const bitmap = async (file: string, resize?: number) => {
+      const blob = await (await fetch(base + file)).blob();
+      return createImageBitmap(blob, { colorSpaceConversion: 'none', premultiplyAlpha: 'none', imageOrientation: 'none',
+        ...(resize ? { resizeWidth: resize, resizeHeight: resize, resizeQuality: 'high' as const } : {}) });
+    };
+    const faces = await Promise.all([0, 1, 2, 3, 4, 5].map(i => bitmap(`${i}.webp`, size !== meta.size ? size : undefined)));
+    const dm = await bitmap('dens.png');
+    const c = new OffscreenCanvas(dm.width, dm.height), x = c.getContext('2d', { willReadFrequently: true })!;
+    x.drawImage(dm, 0, 0); dm.close();
+    const d = new Uint8Array(x.getImageData(0, 0, c.width, c.height).data.buffer);
+    return { size, here: meta.here, faces, dens: { w: c.width, h: c.height, d } };
+  } catch { return null; }
 }

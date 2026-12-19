@@ -6,7 +6,7 @@ import { Simulation } from './sim/simulation.ts';
 import { orbitRadiusFor } from './sim/orbiter.ts';
 import { PERF } from './render/perf.ts';
 import { setUltraMaps } from './render/planets.ts';
-import { preloadGame } from './render/preload.ts';
+import { preloadGame, prepareViewNow } from './render/preload.ts';
 import { holdWhile, pageHidden } from './render/loadClock.ts';
 import { setStreamRenderer } from './render/texStream.ts';
 import { STATIONS } from './universe/stations.ts';
@@ -48,14 +48,23 @@ view.appendChild(fadeEl);
 const roomBtn = document.createElement('button');
 roomBtn.style.cssText = 'position:absolute;left:50%;transform:translateX(-50%);bottom:calc(36% + 6px);z-index:25;display:none;padding:6px 14px;border-radius:6px;border:1px solid #6b5a33;background:rgba(10,12,16,.72);color:#ffcf7a;font:600 13px system-ui,sans-serif;cursor:pointer';
 view.appendChild(roomBtn);
-const toggleRoom = () => {
+const toggleRoom = async () => {
   if (scene.transfer || !started) return;
   if (scene.stationView) scene.beginTransfer(scene.stationView, false);
-  else if (sim.ship.docked && STATIONS[sim.ship.docked]) scene.beginTransfer(sim.ship.docked, true);
-  else return;
+  else if (sim.ship.docked && STATIONS[sim.ship.docked]) {
+    // la primera vez, la sala (y el exterior, que se ve en el paso por la escotilla) se preparan antes de cruzar
+    const id = sim.ship.docked;
+    if (!(await ensureView(`sala:${id}`, 'PREPARANDO LA SALA DE MANDO')) || sim.ship.docked !== id || scene.transfer || scene.stationView) return;
+    scene.beginTransfer(id, true);
+  } else return;
   audio.hatch();
 };
-roomBtn.onclick = toggleRoom;
+roomBtn.onclick = () => void toggleRoom();
+/** Vista exterior (V): la primera vez se prepara antes de mostrarla. */
+async function toggleExterior() {
+  if (!scene.external && !(await ensureView('ext', 'PREPARANDO LA VISTA EXTERIOR'))) return;
+  scene.external = !scene.external;
+}
 const cockpit = new Cockpit();
 // el suavizado MSAA se fija al crear el contexto WebGL: se lee de las preferencias guardadas antes de crearlo
 const PREF_KEY = 'star-explorer-prefs';
@@ -211,8 +220,8 @@ window.addEventListener('keydown', e => {
     case 'Digit4': focusConsole('log'); return;
     case 'Backquote': case 'IntlBackslash': case 'KeyM': panels.runAction('technical'); return;
     case 'KeyC': if (document.pointerLockElement) document.exitPointerLock(); else { focusConsole(null); void glCanvas.requestPointerLock(); } return;
-    case 'KeyV': scene.external = !scene.external; return;
-    case 'KeyG': if (scene.stationView || scene.transfer || (sim.ship.docked && STATIONS[sim.ship.docked]?.crewed !== false)) { if (!e.repeat) toggleRoom(); return; } break;   // acoplada: sala de mando; libre: apuntar retrógrado
+    case 'KeyV': if (!e.repeat) void toggleExterior(); return;
+    case 'KeyG': if (scene.stationView || scene.transfer || (sim.ship.docked && STATIONS[sim.ship.docked]?.crewed !== false)) { if (!e.repeat) void toggleRoom(); return; } break;   // acoplada: sala de mando; libre: apuntar retrógrado
     case 'KeyP': if (!e.repeat) cockpit.visorTarget = cockpit.visorTarget > 0.5 ? 0 : 1; return;
     case 'KeyO': if (!e.repeat) settings.toggle(); return;
     case 'KeyF': scene.fovDeg = scene.fovDeg > 40 ? 8 : scene.baseFov; return;
@@ -545,18 +554,52 @@ document.body.appendChild(loadEl);
  */
 let preloadRun: Promise<void> | null = null, preparedKey = '';
 const prepKey = () => `${sim.homeId}|${sim.ship.model ?? 'golondrina'}|${sim.ship.systemId}|${sim.ship.docked ?? ''}`;
-const loadBar = loadEl.children[1].firstElementChild as HTMLElement, loadSub = loadEl.children[2] as HTMLElement;
+const loadTitle = loadEl.children[0] as HTMLElement, loadBar = loadEl.children[1].firstElementChild as HTMLElement, loadSub = loadEl.children[2] as HTMLElement;
+const showProgress = (st: { label: string; k: number }) => { loadBar.style.width = `${Math.round(st.k * 100)}%`; loadSub.textContent = st.label; };
 function preloadInBackground(): Promise<void> {
   preloadRun ??= holdWhile((async () => {
     for (let pass = 0; pass < 3 && preparedKey !== prepKey(); pass++) {
       const key = prepKey();
-      try { await preloadGame(scene, () => sim, st => { loadBar.style.width = `${Math.round(st.k * 100)}%`; loadSub.textContent = st.label; }); }
+      try { await preloadGame(scene, () => sim, showProgress); }
       catch (e) { console.warn('precarga', e); }
       preparedKey = key;
     }
     announceReady();
   })()).finally(() => { preloadRun = null; });
   return preloadRun;
+}
+/**
+ * Ya jugando, de fondo: los efectos de vuelo (chorros, partículas, túnel del pliegue) y los programas de la vista
+ * exterior, para que la primera vez que se piden (V, la sala) la espera sea corta o nula.
+ */
+let extWarm: Promise<void> | null = null, restRun: Promise<void> | null = null;
+/** Capturas de desarrollo (dev/shoot.mjs agrega ?shot): ni precarga ni preparación de fondo que compitan con el preset. */
+const SHOT = import.meta.env.DEV && new URLSearchParams(location.search).has('shot');
+/** Efectos de vuelo y exterior; después, la sala de la estación donde está acoplada. Devuelve la parte pedida. */
+function prepareRest(part: 'ext' | 'todo' = 'todo'): Promise<void> {
+  if (SHOT) return Promise.resolve();
+  extWarm ??= (async () => {
+    try { await scene.prepareFlightEffects(); await scene.warmExterior(() => sim); }
+    catch (e) { console.warn('preparación de fondo', e); }
+  })();
+  restRun ??= extWarm.then(async () => {
+    try { if (sim.ship.docked) await scene.warmRoom(() => sim, sim.ship.docked); }
+    catch (e) { console.warn('preparación de fondo', e); }
+  });
+  return part === 'ext' ? extWarm : restRun;
+}
+/** Vista que se prepara ahora (bajo el aviso): la partida queda en pausa y no se aceptan otros cambios de vista. */
+let viewPrep = false;
+/** La primera vez que se pide una vista todavía sin preparar: aviso a pantalla completa mientras se termina. */
+async function ensureView(view: string, title: string): Promise<boolean> {
+  if (!started || scene.prepared.has(view)) return true;
+  if (viewPrep) return false;
+  viewPrep = true;
+  loadTitle.textContent = title; showProgress({ label: '', k: 0 }); loadEl.style.display = 'flex';
+  try { await prepareRest(view === 'ext' ? 'ext' : 'todo'); await prepareViewNow(scene, () => sim, view, showProgress); }
+  catch (e) { console.warn('vista', e); }
+  finally { viewPrep = false; loadEl.style.display = 'none'; loadTitle.textContent = 'PREPARANDO LA NAVE'; }
+  return true;
 }
 /** Con la pestaña oculta, el título avisa que el juego está listo hasta que se vuelve a ella. */
 function announceReady() {
@@ -585,7 +628,7 @@ const begin = (assisted: boolean, preload = true) => {
   } else if (startAt !== sim.homeId || shipAt !== (sim.ship.model ?? 'golondrina')) { sim = new Simulation(catalog, 7703, startAt, shipAt); panels.sim = sim; }
   sim.settings.assisted = assisted; intro.style.display = 'none';
   audio.start();   // dentro del clic: el navegador sólo deja activar el audio con un gesto del usuario
-  const go = () => { started = true; cockpit.boot(performance.now() / 1000); panels.render(true); };
+  const go = () => { started = true; cockpit.boot(performance.now() / 1000); panels.render(true); void prepareRest(); };
   if (preload) void prepareThen(go); else go();
 };
 document.getElementById('start-a')!.onclick = () => begin(true);
@@ -605,7 +648,7 @@ function resumeFrom(json: string, what: string) {
   panels.sim = sim; intro.style.display = 'none';
   audio.start();
   void prepareThen(() => {
-    started = true; lastSaveMs = performance.now();
+    started = true; lastSaveMs = performance.now(); void prepareRest();
     cockpit.boot(performance.now() / 1000); panels.render(true);
     sim.say('info', `Expedición restaurada (${what}).`);
   });
@@ -621,7 +664,7 @@ function resumeFrom(json: string, what: string) {
   document.getElementById('resume-man')?.addEventListener('click', () => resumeFrom(man!.json, 'guardada a mano'));
 }
 // las capturas de desarrollo (dev/shoot.mjs agrega ?shot) arman la escena al instante: sin precarga de fondo que compita
-if (!(import.meta.env.DEV && new URLSearchParams(location.search).has('shot'))) void preloadInBackground();
+if (!SHOT) void preloadInBackground();
 /** Autoguardado cada 2 minutos de juego en su propia ranura (no pisa la guardada a mano). */
 function autosave(nowMs: number) {
   if (!started || nowMs - lastAutoMs < AUTOSAVE_EVERY || sim.warp.phase === 'forming') return;
@@ -650,7 +693,7 @@ function frame(nowMs: number) {
   // presentación o pantalla de carga: la vista 3D no se ve y la precarga es la única que dibuja
   if (!started && (intro.style.display !== 'none' || loadEl.style.display !== 'none')) return;
   const now = nowMs / 1000;
-  if (started && !settings.open) { readPilot(dt); sim.advance(dt); sim.tryDock(); autosave(nowMs); }
+  if (started && !settings.open && !viewPrep) { readPilot(dt); sim.advance(dt); sim.tryDock(); autosave(nowMs); }
   // efectos de presencia: aceleración propia en el marco de la nave
   const act = sim.lastAct;
   const mass = sim.ship.tel.mass || 72_000;

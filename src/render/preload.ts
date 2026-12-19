@@ -6,7 +6,9 @@ import type { Simulation } from '../sim/simulation.ts';
 
 /** Precarga de texturas y programas por vista, antes de permitir el primer cuadro de cada una.
  * Se conservan cuadros reales para preparar sombras, geometrías y posproceso. Los mapas máximos
- * de planetas siguen bajo demanda para no agotar la memoria de video. */
+ * de planetas siguen bajo demanda para no agotar la memoria de video.
+ * Antes de entrar sólo se prepara la cabina (la vista inicial): la vista exterior y las salas se preparan la primera
+ * vez que se piden (prepareViewNow, bajo un aviso), con sus programas ya compilados de fondo si dio el tiempo. */
 export interface PreloadStep { label: string; k: number }
 
 // frames(): cede al navegador para pintar el progreso; el render 3D queda bajo control del precargador. Con la pestaña
@@ -34,8 +36,15 @@ function sceneTextures(root: THREE.Object3D): Set<THREE.Texture> {
 /** Acceso a la parte privada de la escena que guarda las salas (sin tocar scene.ts); si cambió, se omite ese paso. */
 interface RoomInternals { rooms?: Map<string, StationRoom>; buildRoom?: ((id: string) => StationRoom) | null; roomLoad?: Promise<void> }
 
-export async function preloadGame(scene: CockpitScene, sim: () => Simulation, progress: (s: PreloadStep) => void): Promise<void> {
-  const R = scene.renderer, S = scene as unknown as RoomInternals;
+interface Runner {
+  step(label: string, k: number): Promise<void>;
+  warmFrames(n: number): Promise<void>;
+  uploadTextures(from: number, to: number): Promise<void>;
+}
+
+/** Guarda y restaura la vista, el arranque de la cabina y el control del render; mide cada paso. */
+async function run(scene: CockpitScene, sim: () => Simulation, progress: (s: PreloadStep) => void, body: (r: Runner) => Promise<void>): Promise<void> {
+  const R = scene.renderer;
   const t0 = performance.now(), wasExt = scene.external, wasRoom = scene.stationView;
   const wasPreloading = scene.preloading;
   const wasCockpitStarted = scene.cockpit.started;
@@ -43,75 +52,30 @@ export async function preloadGame(scene: CockpitScene, sim: () => Simulation, pr
   const recordPhase = () => {
     if (phase) performance.measure(`precarga: ${phase}`, { start: phaseAt, end: performance.now() });
   };
-  const step = async (label: string, k: number) => {
-    recordPhase(); phase = label; phaseAt = performance.now();
-    progress({ label, k }); await frames(2);
-  };
-  const warmFrames = async (n: number) => {
-    for (let i = 0; i < n; i++) { scene.preloadFrame(sim()); await frames(1); }
+  const runner: Runner = {
+    async step(label, k) {
+      recordPhase(); phase = label; phaseAt = performance.now();
+      progress({ label, k }); await frames(2);
+    },
+    async warmFrames(n) {
+      for (let i = 0; i < n; i++) { scene.preloadFrame(sim()); await frames(1); }
+    },
+    async uploadTextures(from, to) {
+      const deadline = performance.now() + 20_000;
+      let tex = sceneTextures(scene.scene);
+      while (performance.now() < deadline && [...tex].some(t => t.version === 0 && !t.image)) {
+        await frames(4); tex = sceneTextures(scene.scene);
+      }
+      let i = 0;
+      for (const t of tex) {
+        try { R.initTexture(t); } catch { /* imagen aún no disponible: se intentará al dibujar */ }
+        if (++i % 6 === 0) { progress({ label: 'Subiendo texturas a la GPU', k: from + (to - from) * i / tex.size }); await frames(1); }
+      }
+    },
   };
   scene.preloading = true;
   try {
-    // Preparar la cabina con alimentación: al encenderse aparece la luz del tablero y cambia el
-    // programa de sus materiales. go() reinicia la secuencia visual al quitar la pantalla de carga.
-    scene.cockpit.boot(performance.now() / 1000);
-    await step('Armando el sistema y la nave', 0.05);
-    scene.prepareFrame(sim());
-    scene.preloadSky(sim());   // el horneado del cielo empieza a compilarse ya, en paralelo con las salas y las texturas
-
-    await step('Construyendo las salas de mando', 0.15);
-    const m = await import('./stationRoom.ts');
-    if (S.rooms instanceof Map) {
-      S.buildRoom ??= m.buildStationRoom;
-      S.roomLoad ??= Promise.resolve();
-      for (const id of Object.keys(m.ROOMS)) {
-        if (S.rooms.has(id)) continue;
-        const room = m.buildStationRoom(id);
-        room.group.visible = false;
-        S.rooms.set(id, room); scene.scene.add(room.group);
-        await frames(1);
-      }
-    }
-
-    await step('Cargando texturas', 0.3);
-    const deadline = performance.now() + 20_000;
-    let tex = sceneTextures(scene.scene);
-    while (performance.now() < deadline && [...tex].some(t => t.version === 0 && !t.image)) {
-      await frames(4); tex = sceneTextures(scene.scene);
-    }
-    let i = 0;
-    for (const t of tex) {
-      try { R.initTexture(t); } catch { /* imagen aún no disponible: se intentará al dibujar */ }
-      if (++i % 6 === 0) { progress({ label: 'Subiendo texturas a la GPU', k: 0.3 + 0.3 * i / tex.size }); await frames(1); }
-    }
-
-    await step('Preparando el cielo', 0.6);
-    while (!scene.preloadSky(sim())) await frames(1);
-
-    await step('Preparando la vista exterior', 0.62);
-    scene.stationView = null; scene.external = true;
-    await scene.prepareView(sim());
-    await warmFrames(3);
-
-    const docked = sim().ship.docked;
-    if (docked && S.rooms?.has(docked)) {
-      await step('Preparando la sala de mando', 0.72);
-      scene.external = false; scene.stationView = docked;
-      await scene.prepareView(sim());
-      await warmFrames(4);
-    }
-
-    await step('Preparando la cabina', 0.82);
-    scene.external = false; scene.stationView = null;
-    await scene.prepareView(sim());
-    await step('Preparando efectos de vuelo', 0.9);
-    await scene.prepareEffects();
-    await warmFrames(2);
-    for (const t of sceneTextures(scene.scene)) {
-      try { R.initTexture(t); } catch { /* ídem: no bloquear el resto de la precarga */ }
-    }
-    await step('Listo', 1);
-    scene.eventWarmOn = true;   // desde ahora, las luces de evento se compilan de fondo en cada vista (ver scene.ts)
+    await body(runner);
   } finally {
     recordPhase();
     scene.external = wasExt; scene.stationView = wasRoom;
@@ -119,4 +83,77 @@ export async function preloadGame(scene: CockpitScene, sim: () => Simulation, pr
     scene.preloading = wasPreloading;
   }
   if (import.meta.env?.DEV) console.info(`precarga: ${Math.round(performance.now() - t0)} ms · ${(R.info.programs ?? []).length} programas · ${R.info.memory.textures} texturas`);
+}
+
+/** Lo necesario para entrar: el cielo y la cabina encendida. */
+export async function preloadGame(scene: CockpitScene, sim: () => Simulation, progress: (s: PreloadStep) => void): Promise<void> {
+  await run(scene, sim, progress, async ({ step, warmFrames, uploadTextures }) => {
+    // Preparar la cabina con alimentación: al encenderse aparece la luz del tablero y cambia el
+    // programa de sus materiales. go() reinicia la secuencia visual al quitar la pantalla de carga.
+    scene.cockpit.boot(performance.now() / 1000);
+    await step('Armando el sistema y la nave', 0.05);
+    // cielo horneado sin conexión (public/sky) si lo hay para este sistema; si no, se hornea acá (compilación paralela)
+    await scene.loadBakedSky(sim());
+    scene.prepareFrame(sim());
+    scene.preloadSky(sim());
+    // las estaciones se ven por el parabrisas: con su mapa de entorno puesto antes de compilar la cabina
+    scene.prepareEnvFormat();
+
+    await step('Cargando texturas', 0.2);
+    await uploadTextures(0.2, 0.5);
+
+    await step('Preparando el cielo', 0.5);
+    while (!scene.preloadSky(sim())) await frames(1);
+
+    await step('Preparando la cabina', 0.6);
+    scene.external = false; scene.stationView = null;
+    await scene.prepareView(sim());
+    await step('Preparando el tablero', 0.85);
+    await scene.prepareCabinEffects();
+    await warmFrames(2);
+    for (const t of sceneTextures(scene.scene)) {
+      try { scene.renderer.initTexture(t); } catch { /* ídem: no bloquear el resto de la precarga */ }
+    }
+    scene.prepared.add('cabina');
+    await step('Listo', 1);
+    scene.eventWarmOn = true;   // desde ahora, las luces de evento se compilan de fondo en cada vista (ver scene.ts)
+  });
+}
+
+/**
+ * Prepara una vista la primera vez que se pide: 'ext' (exterior) o 'sala:<estación>' (incluye el exterior, que se ve en
+ * el paso por la escotilla). El render del juego queda en pausa mientras tanto (bajo un aviso a pantalla completa).
+ */
+export async function prepareViewNow(scene: CockpitScene, sim: () => Simulation, view: string, progress: (s: PreloadStep) => void): Promise<void> {
+  const S = scene as unknown as RoomInternals;
+  const roomId = view.startsWith('sala:') ? view.slice(5) : null;
+  await run(scene, sim, progress, async ({ step, warmFrames, uploadTextures }) => {
+    if (!scene.prepared.has('ext')) {
+      await step('Preparando la vista exterior', 0.1);
+      scene.stationView = null; scene.external = true;
+      await scene.prepareView(sim());
+      await warmFrames(3);
+      scene.prepared.add('ext');
+    }
+    if (roomId && sim().ship.docked === roomId) {
+      await step('Construyendo la sala de mando', 0.5);
+      const m = await import('./stationRoom.ts');
+      if (S.rooms instanceof Map && !S.rooms.has(roomId) && m.ROOMS[roomId]) {
+        S.buildRoom ??= m.buildStationRoom;
+        S.roomLoad ??= Promise.resolve();
+        const room = m.buildStationRoom(roomId);
+        room.group.visible = false;
+        S.rooms.set(roomId, room); scene.scene.add(room.group);
+      }
+      await uploadTextures(0.55, 0.7);
+      if (S.rooms?.has(roomId)) {
+        await step('Preparando la sala de mando', 0.7);
+        scene.external = false; scene.stationView = roomId;
+        await scene.prepareView(sim());
+        await warmFrames(4);
+      }
+      scene.prepared.add(view);
+    }
+    await step('Listo', 1);
+  });
 }

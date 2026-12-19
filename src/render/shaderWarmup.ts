@@ -36,8 +36,22 @@ export function shaderSelection(roots: THREE.Object3D[], camera: THREE.Camera, i
 /** Las luces y el entorno vienen de la escena real, las mallas sólo de la selección explícita. */
 export async function compileSelection(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera,
   roots: THREE.Object3D[] = [scene], includeHidden = false): Promise<void> {
+  await programsReady(renderer, kickSelection(renderer, scene, camera, roots, includeHidden));
+}
+
+/** Arranca la compilación (en paralelo, sin esperarla): para tramos que cambian la vista y la restauran en la misma tarea. */
+export function kickSelection(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera,
+  roots: THREE.Object3D[] = [scene], includeHidden = false): Set<THREE.Material> {
   const selection = shaderSelection(roots, camera, includeHidden);
-  if (selection.children.length) await programsReady(renderer, renderer.compile(selection, camera, scene));
+  return selection.children.length ? renderer.compile(selection, camera, scene) : new Set();
+}
+
+/** Igual que compileCapture, sin esperar: los programas de la captura lineal del entorno. */
+export function kickCapture(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera): Set<THREE.Material> {
+  const target = renderer.getRenderTarget(), face = renderer.getActiveCubeFace(), mip = renderer.getActiveMipmapLevel();
+  const scratch = new THREE.WebGLRenderTarget(128, 128, { type: THREE.HalfFloatType });
+  try { renderer.setRenderTarget(scratch); return kickSelection(renderer, scene, camera); }
+  finally { renderer.setRenderTarget(target, face, mip); scratch.dispose(); }
 }
 
 /**

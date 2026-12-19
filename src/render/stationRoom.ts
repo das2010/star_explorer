@@ -18,7 +18,7 @@
 // de la sala (perilla de tres posiciones), focos del puerto y trasvases de propulsante con tapas de protección. Las
 // órdenes van a la operación de la estación (sim/stationOps.ts): se guardan con la partida y las ve el modelo exterior.
 import * as THREE from 'three';
-import { blackEnvironment, compileCapture } from './shaderWarmup.ts';
+import { blackEnvironment, compileCapture, kickCapture } from './shaderWarmup.ts';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { roundedBoxGeometry } from './staticGeometry.ts';
 import { COCKPIT_LAYER } from './cockpit/cockpit.ts';
@@ -62,6 +62,8 @@ export interface StationRoom {
   /** Hay que (re)capturar el mapa de entorno: la sala recién armada, cambió la luz o pasó un rato (el sol se mueve). */
   envDirty: boolean;
   prepareEnv(renderer: THREE.WebGLRenderer, scene: THREE.Scene, pmrem: THREE.PMREMGenerator): Promise<void>;
+  /** Igual que prepareEnv sin esperar la compilación (preparación de fondo, ver CockpitScene.warmRoom). */
+  kickEnv(renderer: THREE.WebGLRenderer, scene: THREE.Scene, pmrem: THREE.PMREMGenerator): Set<THREE.Material>;
   captureEnv(renderer: THREE.WebGLRenderer, scene: THREE.Scene, pmrem: THREE.PMREMGenerator): void;
 }
 
@@ -1050,6 +1052,12 @@ float cwNoise(vec2 p) { vec2 i = floor(p), q = fract(p); q = q * q * (3.0 - 2.0 
       const camera = new THREE.PerspectiveCamera();
       camera.layers.set(COCKPIT_LAYER);
       await compileCapture(renderer, scene, camera);
+    },
+    kickEnv(renderer, scene, pmrem) {
+      initEnv(renderer, pmrem);
+      const camera = new THREE.PerspectiveCamera();
+      camera.layers.set(COCKPIT_LAYER);
+      return kickCapture(renderer, scene, camera);
     },
     captureEnv(renderer, scene, pmrem) {
       room.envDirty = false; envT = lastNow;

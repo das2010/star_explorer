@@ -3,7 +3,8 @@
 import * as THREE from 'three';
 import { PERF } from './perf.ts';
 import { RCS_SUN } from './rcsJet.ts';
-import { blackEnvironment, compileCapture, compileSelection, shaderSelection } from './shaderWarmup.ts';
+import { blackEnvironment, compileCapture, compileSelection, kickCapture, kickSelection, programsReady, shaderSelection } from './shaderWarmup.ts';
+import { loadBakedSky } from './sky.ts';
 import { CabinDepth } from './cabinDepth.ts';
 import { MainTarget } from './mainTarget.ts';
 import { patchReversedShadowBias } from './reversedDepth.ts';
@@ -995,13 +996,7 @@ export class CockpitScene {
     this.prepareFrame(sim);
     const r = this.renderer, camera = this.camera.clone();
     if (this.external) {
-      if (!this.envRT) {
-        // La estación también entra en el cubo. Si se compila sin envMap en la primera captura,
-        // la siguiente (ya con reflejos) crea otra tanda de programas durante el juego.
-        this.envRT = blackEnvironment(r, this.getPmrem());
-        this.exterior.setEnv(this.envRT.texture, 0);
-        for (const st of this.stations.values()) st.setEnv(this.envRT.texture, 0);
-      }
+      this.prepareEnvFormat();
       // PMREM dibuja el entorno con capa 0, destino lineal y sin nave/partículas.
       const hidden = this.environmentHidden(), was = hidden.map(o => o.visible);
       try {
@@ -1041,13 +1036,98 @@ export class CockpitScene {
   }
 
   /** Recursos de uso posterior concretos, no un barrido de todos los materiales ocultos. */
-  async prepareEffects(): Promise<void> {
+  async prepareEffects(): Promise<void> { await this.prepareFlightEffects(); await this.prepareCabinEffects(); }
+  /** Chorros, partículas y túnel del pliegue: no cambian de vista, se compilan de fondo ya jugando. */
+  async prepareFlightEffects(): Promise<void> {
     const camera = this.camera.clone();
     camera.layers.set(0);
     await compileSelection(this.renderer, this.scene, camera, [this.fx.group, this.tunnel.group, this.exterior.jets], true);
+  }
+  /** Lo oculto de la cabina (luces del equipo y el HUD): antes de entrar. */
+  async prepareCabinEffects(): Promise<void> {
+    const camera = this.camera.clone();
     camera.layers.set(COCKPIT_LAYER);
     this.syncCabinDepth(true);
     await compileSelection(this.renderer, this.scene, camera, [this.cockpit.rig, this.cockpit.hud.group], true);
+  }
+
+  /** Vistas ya preparadas (programas y entornos): 'cabina' al entrar; 'ext' y 'sala:<id>' la primera vez que se piden. */
+  readonly prepared = new Set<string>();
+
+  /**
+   * Entorno negro del exterior y las estaciones, del mismo formato que el definitivo. Va antes de compilar la cabina: las
+   * estaciones se ven por el parabrisas y, con el mapa ya puesto, su programa no cambia al capturar el entorno real.
+   * (La estación también entra en el cubo. Si se compila sin envMap en la primera captura, la siguiente, ya con
+   * reflejos, crea otra tanda de programas durante el juego.)
+   */
+  prepareEnvFormat() {
+    if (this.envRT) return;
+    this.envRT = blackEnvironment(this.renderer, this.getPmrem());
+    this.exterior.setEnv(this.envRT.texture, 0);
+    for (const st of this.stations.values()) st.setEnv(this.envRT.texture, 0);
+  }
+
+  /** Cielo horneado sin conexión del sistema actual (public/sky): si está, el horneado no compila nada. */
+  async loadBakedSky(sim: Simulation): Promise<boolean> {
+    if (this.sky.ready) return true;
+    const sid = sim.ship.systemId === 'transito' ? sim.warp.transit?.fromSystem ?? 'hr7703' : sim.ship.systemId;
+    const baked = await loadBakedSky(sid, this.renderScale);
+    return !!baked && this.sky.useBaked(baked, this.renderScale);
+  }
+
+  /**
+   * De fondo, ya jugando: arranca en paralelo la compilación de los programas de la vista exterior (las mismas selecciones
+   * que prepareView), sin dibujarla. Cada tramo pone la vista, pide la compilación y la saca en la misma tarea: ningún
+   * cuadro del juego la ve cambiada. Al pedir la vista, prepareView encuentra los programas listos.
+   */
+  async warmExterior(sim: () => Simulation): Promise<void> {
+    const r = this.renderer;
+    const segment = (fn: (camera: THREE.Camera) => Set<THREE.Material>) => this.warmSegment(sim, true, null, fn);
+    this.prepareEnvFormat();
+    await segment(camera => {
+      const hidden = this.environmentHidden(), was = hidden.map(o => o.visible);
+      try { hidden.forEach(o => { o.visible = false; }); camera.layers.set(0); return kickCapture(r, this.scene, camera); }
+      finally { hidden.forEach((o, i) => { o.visible = was[i]; }); }
+    });
+    for (const layer of [0, COCKPIT_LAYER, GLASS_LAYER]) await segment(camera => { camera.layers.set(layer); return kickSelection(r, this.scene, camera); });
+    await segment(camera => { camera.layers.set(0); return kickSelection(r, this.scene, camera, [this.shipMesh], true); });
+    if (!this.cabinStd) await segment(camera => {
+      camera.layers.set(COCKPIT_LAYER);
+      const wasRig = this.cockpit.rig.visible;
+      try { this.cockpit.rig.visible = true; return kickSelection(r, this.scene, camera, [this.cockpit.model.group], true); }
+      finally { this.cockpit.rig.visible = wasRig; }
+    });
+  }
+
+  /** Igual que warmExterior, para la sala de mando de la estación donde está acoplada la nave (la construye si falta). */
+  async warmRoom(sim: () => Simulation, id: string): Promise<void> {
+    if (!ROOMS[id] || sim().ship.docked !== id) return;
+    await this.loadRooms();
+    if (!this.rooms.has(id)) {
+      const room = this.buildRoom!(id);
+      room.group.visible = false;
+      this.rooms.set(id, room); this.scene.add(room.group);
+    }
+    const r = this.renderer, room = this.rooms.get(id)!;
+    const segment = (fn: (camera: THREE.Camera) => Set<THREE.Material>) => this.warmSegment(sim, false, id, fn);
+    await segment(() => room.kickEnv(r, this.scene, this.getPmrem()));
+    for (const layer of [0, COCKPIT_LAYER, GLASS_LAYER]) await segment(camera => { camera.layers.set(layer); return kickSelection(r, this.scene, camera); });
+  }
+
+  /** Un tramo de la preparación de fondo: pone la vista, pide la compilación y la saca en la misma tarea; luego espera. */
+  private warmSegment(sim: () => Simulation, external: boolean, room: string | null, fn: (camera: THREE.Camera) => Set<THREE.Material>): Promise<void> {
+    const wasExt = this.external, wasRoom = this.stationView;
+    let mats: Set<THREE.Material>;
+    try {
+      this.external = external; this.stationView = room;
+      this.prepareFrame(sim());
+      this.syncCabinDepth(true);
+      mats = fn(this.camera.clone());
+    } finally {
+      this.external = wasExt; this.stationView = wasRoom;
+      this.syncCabinDepth(true);
+    }
+    return programsReady(this.renderer, mats);
   }
 
   /**
