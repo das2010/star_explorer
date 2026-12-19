@@ -1080,7 +1080,7 @@ export function buildCockpit(): CockpitModel {
       const pr = new THREE.Shape([[-0.019, -0.006], [0.016, -0.007], [0.021, -0.002], [0.022, 0.02], [0.017, 0.029], [-0.008, 0.032], [-0.016, 0.027], [-0.02, 0.016], [-0.02, 0.0]].map(([a, b]) => new THREE.Vector2(a, b)));
       const L = width + 0.05;
       const hg = new THREE.ExtrudeGeometry(pr, { depth: L, bevelEnabled: true, bevelThickness: 0.002, bevelSize: 0.0016, bevelSegments: 2, curveSegments: 2 });
-      hg.translate(0, 0, -L / 2); hg.computeVertexNormals();
+      hg.translate(0, 0, -L / 2); hg.computeVertexNormals(); boxUV(hg);   // textura en metros, como las demás piezas
       const housing = new THREE.Mesh(hg, M.metal);
       orient(housing, A, Bn, Cw, top); add(housing);
       const P = (a: number, b: number, c = 0) => top.clone().addScaledVector(A, a).addScaledVector(Bn, b).addScaledVector(Cw, c);

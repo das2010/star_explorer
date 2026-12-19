@@ -1173,10 +1173,15 @@ ${radK}`)
 }
 ${aoK}
 ${radiator ? `{
+  // vLookPos está en el marco del segmento del ala (exterior.ts, wingSegGeo): x = cuerda (borde de ataque en +1,4 m,
+  // con el colector de refrigerante), y = envergadura (signo = lado), z = espesor. El refrigerante entra caliente por
+  // el colector y se enfría al cruzar la cuerda por los caños, así que el panel está más caliente junto al borde de
+  // ataque. (Antes medía la distancia a x = −12,2, la raíz en el marco de la nave, que nunca se alcanza en este marco,
+  // y multiplicaba vec3 × vec2: la cara activa no compilaba y no se dibujaba.)
   float rh = vLookPos.y > 0.0 ? uRadHeat.x : uRadHeat.y;
-  float root = exp(-abs(vLookPos.x + 12.2) * 1.1);
-  float tubes = 0.5 + 0.5 * lkN(vLookPos * vec2(7.0, 26.0));
-  totalEmissiveRadiance += rh * (0.25 + 0.75 * root) * tubes * vec3(0.95, 0.30, 0.08) * 0.22;
+  float lead = exp(-max(0.0, 1.4 - vLookPos.x) * 1.1);
+  float tubes = 0.5 + 0.5 * lkN(vLookPos * vec3(7.0, 26.0, 7.0));   // vetas a lo largo de la cuerda, como los caños
+  totalEmissiveRadiance += rh * (0.25 + 0.75 * lead) * tubes * vec3(0.95, 0.30, 0.08) * 0.22;
 }` : ''}`);
   };
   const pk = mat.customProgramCacheKey.bind(mat);

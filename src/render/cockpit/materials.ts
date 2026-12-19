@@ -218,26 +218,6 @@ function anodizedColor(seed: string, rgb: [number, number, number]) {
   }, seed, 2);
 }
 
-/** Rugosidad del anodizado: base mate con vetas de pulido a lo largo de la viga y zonas limpias. */
-function brushedRoughness(seed: string, base = 0.42, spread = 60) {
-  return canvasTex(512, 512, (x, rng) => {
-    const g = Math.round(base * 255);
-    x.fillStyle = `rgb(${g},${g},${g})`; x.fillRect(0, 0, 512, 512);
-    for (let i = 0; i < 1800; i++) {
-      const y = rng.next() * 512, x0 = rng.next() * 512, len = 30 + rng.next() * 160, v = Math.max(0, Math.min(255, g + (rng.next() - 0.5) * spread));
-      x.strokeStyle = `rgba(${v},${v},${v},0.28)`; x.lineWidth = 0.6 + rng.next();
-      for (const off of [-512, 0, 512]) { x.beginPath(); x.moveTo(x0 + off, y); x.lineTo(x0 + off + len, y); x.stroke(); }
-    }
-    for (let i = 0; i < 12; i++) {
-      const cx = rng.next() * 512, cy = rng.next() * 512, r = 30 + rng.next() * 80;
-      const gr = x.createRadialGradient(cx, cy, 0, cx, cy, r);
-      const v = Math.round(g - 40);
-      gr.addColorStop(0, `rgba(${v},${v},${v},0.35)`); gr.addColorStop(1, `rgba(${v},${v},${v},0)`);
-      x.fillStyle = gr; x.fillRect(cx - r, cy - r, 2 * r, 2 * r);
-    }
-  }, seed, 2);
-}
-
 /** Rejilla de ventilación (alfa) para paneles perforados. */
 export function grilleTexture() {
   return canvasTex(256, 128, x => {
@@ -475,7 +455,6 @@ export function makeMaterials(): CockpitMaterials {
     const wp = wallPanels(), hp = hexPerforated();
     return {
       paintN: normalMap(512 * S, 512 * S, paintHeight(3), 0.9, 2),
-      frameN: normalMap(512 * S, 512 * S, brushedHeight(31), 1.5, 2),
       brushN: normalMap(512 * S, 512 * S, brushedHeight(5), 1.4, 2),
       grainN: normalMap(512 * S, 512 * S, grainHeight(7), 2.4, 3),
       flockN: normalMap(512 * S, 512 * S, grainHeight(13), 1.2, 6),
@@ -485,7 +464,7 @@ export function makeMaterials(): CockpitMaterials {
       paintMap: srgb(paintColor('m1', [122, 127, 134])), frameMap: srgb(anodizedColor('frame', [138, 143, 149])), darkMap: srgb(paintColor('m2', [54, 58, 64])),
       compMap: srgb(mottle('comp', [60, 64, 70], 9, 2)), flockMap: srgb(mottle('flock', [68, 69, 74], 9, 3)),
       fabMap: srgb(mottle('fab', [58, 62, 68], 7, 3)), leaMap: srgb(mottle('lea', [58, 60, 65], 8, 2)),
-      metalR: wearRoughness('metal', 0.42, 50), frameR: brushedRoughness('frame', 0.42, 65), metal2R: wearRoughness('metal2', 0.52, 44), aluR: wearRoughness('alu', 0.38, 50),
+      metalR: wearRoughness('metal', 0.42, 50), frameR: wearRoughness('frame', 0.5, 46), metal2R: wearRoughness('metal2', 0.52, 44), aluR: wearRoughness('alu', 0.38, 50),
       leaR: wearRoughness('lea', 0.62, 50), perfR: wearRoughness('perfR', 0.5, 40),
       compR: fingerprints('compR', 0.78, 14), mbR: fingerprints('mbR', 0.95, 10), bezR: fingerprints('bezR', 0.46, 30), panR: fingerprints('panR', 0.66, 8),
       wallCol: wp.col, wallN: wp.normal, hexCol: hp.col, hexN: hp.normal,
@@ -493,12 +472,17 @@ export function makeMaterials(): CockpitMaterials {
       stripe: srgb(canvasTex(128, 32, x => { for (let i = -4; i < 20; i++) { x.fillStyle = i % 2 ? '#1a1a1a' : '#c29a2e'; x.beginPath(); x.moveTo(i * 12, 32); x.lineTo(i * 12 + 12, 32); x.lineTo(i * 12 + 28, 0); x.lineTo(i * 12 + 16, 0); x.fill(); } }, 'stripe', 1)),
     };
   });
-  const { paintN, frameN, brushN, grainN, flockN, paintMap, frameMap } = T;
-  // marcos: pintura satinada gris acero con piel de naranja, mugre y desconchados (los bordes gastados: colores por vértice)
-  const metal = withEnv(new THREE.MeshStandardMaterial({ map: paintMap, roughness: 1, roughnessMap: T.metalR, metalness: 0.3, normalMap: paintN, normalScale: new THREE.Vector2(0.35, 0.35) }), 1.1);
-  // miembros barridos: aluminio anodizado cepillado (veta longitudinal, oxide, grasa y desconchados), con el desgaste
-  // de aristas y la oclusión del sello en colores por vértice. Antes era pintura lisa: se leía como plástico.
-  const frame = withEnv(new THREE.MeshStandardMaterial({ map: frameMap, roughness: 1, roughnessMap: T.frameR, metalness: 0.78, normalMap: frameN, normalScale: new THREE.Vector2(0.45, 0.45), vertexColors: true }), 1.2);
+  const { paintN, brushN, grainN, flockN, paintMap, frameMap } = T;
+  // marcos: pintura satinada gris acero con piel de naranja, mugre y desconchados (los bordes gastados: colores por vértice).
+  // La pintura no es metálica: con metalness alto el color salía casi todo del reflejo del entorno de la cabina (un mapa
+  // genérico que no tiene lo que rodea a cada pieza) y se veía cromado.
+  const metal = withEnv(new THREE.MeshStandardMaterial({ map: paintMap, roughness: 1, roughnessMap: T.metalR, metalness: 0.04, normalMap: paintN, normalScale: new THREE.Vector2(0.35, 0.35) }), 1.0);
+  // miembros barridos: pintura satinada sobre la estructura, con lotes, grasa y desconchados (frameMap), piel de naranja,
+  // brillo gastado por zonas y el desgaste de aristas y la oclusión del sello en colores por vértice. Fue aluminio
+  // anodizado cepillado (metalness 0,78, rugosidad en vetas): sobre perfiles largos las vetas reflejaban el entorno en
+  // rayas estiradas, y la pieza se leía como cromo sucio. La pintura lisa de antes se leía como plástico: ésta conserva
+  // textura en el color, el relieve y la rugosidad.
+  const frame = withEnv(new THREE.MeshStandardMaterial({ map: frameMap, roughness: 1, roughnessMap: T.frameR, metalness: 0.04, normalMap: paintN, normalScale: new THREE.Vector2(0.4, 0.4), vertexColors: true }), 1.0);
   // anodizado oscuro cepillado (piezas de máquina, gabinetes, consola)
   const metalDark = withEnv(new THREE.MeshStandardMaterial({ map: T.darkMap, roughness: 1, roughnessMap: T.metal2R, metalness: 0.55, normalMap: brushN, normalScale: new THREE.Vector2(0.3, 0.3) }), 1.0);
   // compuesto con pintura antideslizante texturada: tono con variación, granulado y huellas en la rugosidad
