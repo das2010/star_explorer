@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { CockpitScene } from './scene.ts';
+import { frames } from './loadClock.ts';
 import type { StationRoom } from './stationRoom.ts';
 import type { Simulation } from '../sim/simulation.ts';
 
@@ -8,12 +9,8 @@ import type { Simulation } from '../sim/simulation.ts';
  * de planetas siguen bajo demanda para no agotar la memoria de video. */
 export interface PreloadStep { label: string; k: number }
 
-/** Cede al navegador para pintar el progreso; el render 3D queda bajo control del precargador. */
-const frames = (n: number) => new Promise<void>(res => {
-  let i = 0;
-  const f = () => { if (++i >= n) setTimeout(res, 0); else requestAnimationFrame(f); };
-  requestAnimationFrame(f);
-});
+// frames(): cede al navegador para pintar el progreso; el render 3D queda bajo control del precargador. Con la pestaña
+// oculta no espera cuadros (que no llegan): la carga sigue en segundo plano (ver loadClock.ts).
 
 /** Todas las texturas que usa la escena: propiedades de los materiales y uniformes de los sombreadores propios. */
 function sceneTextures(root: THREE.Object3D): Set<THREE.Texture> {
@@ -60,6 +57,7 @@ export async function preloadGame(scene: CockpitScene, sim: () => Simulation, pr
     scene.cockpit.boot(performance.now() / 1000);
     await step('Armando el sistema y la nave', 0.05);
     scene.prepareFrame(sim());
+    scene.preloadSky(sim());   // el horneado del cielo empieza a compilarse ya, en paralelo con las salas y las texturas
 
     await step('Construyendo las salas de mando', 0.15);
     const m = await import('./stationRoom.ts');

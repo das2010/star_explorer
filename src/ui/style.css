@@ -118,11 +118,16 @@ canvas.map { width: 100%; background: #04070b; border: 1px solid var(--line); bo
 #intro .keys:hover { max-height: 420px; padding-bottom: 12px; background: rgba(4,8,13,.94); }
 #intro .keys b { color: #e6eef7; font-weight: 600; }
 #intro .note { grid-area: note; margin: 18px 0 0; max-width: 900px; color: #5f7590; font: 11px/1.5 var(--hud); letter-spacing: .02em; }
-/* escena de fondo de la pantalla de título: la vista se recorta a la estación tras el parabrisas (sin el tablero ni
-   los parantes de la cabina), con desenfoque de foco suave, gradación fría y un paneo lento de cámara. Sólo CSS sobre
-   el lienzo 3D mientras la presentación está a la vista: al tomar el mando, el lienzo vuelve a su estado normal. */
-body:has(#intro:not([style*="none"])) #gl {
-  transform-origin: 50% 30%; animation: introPan 48s ease-in-out infinite alternate;
+/* escena de fondo de la pantalla de título: una imagen fija de la cabina en Umbral (dev/shots/intro-fondo.js), no el
+   lienzo 3D: dibujarlo detrás de la presentación compilaba sus sombreadores en el primer cuadro y congelaba la página
+   cerca de un minuto en una placa integrada. Mientras tanto la precarga prepara el juego de fondo, con la vista 3D
+   oculta. La vista se recorta a la estación tras el parabrisas (sin el tablero ni los parantes de la cabina), con
+   desenfoque de foco suave, gradación fría y un paneo lento de cámara. */
+#intro-bg { display: none; position: fixed; inset: 0; z-index: 5; pointer-events: none;
+  background: #000 url(/intro-fondo.webp) center / cover no-repeat; }
+body:has(#intro:not([style*="none"])) #view { visibility: hidden; }
+body:has(#intro:not([style*="none"])) #intro-bg {
+  display: block; transform-origin: 50% 30%; animation: introPan 48s ease-in-out infinite alternate;
   filter: blur(.6px) saturate(1.12) contrast(1.14) brightness(.92) hue-rotate(-4deg); }
 @keyframes introPan {
   0% { transform: scale(1.82) translate(1.6%, .4%) rotate(-.6deg); }

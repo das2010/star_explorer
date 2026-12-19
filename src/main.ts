@@ -7,6 +7,7 @@ import { orbitRadiusFor } from './sim/orbiter.ts';
 import { PERF } from './render/perf.ts';
 import { setUltraMaps } from './render/planets.ts';
 import { preloadGame } from './render/preload.ts';
+import { holdWhile, pageHidden } from './render/loadClock.ts';
 import { setStreamRenderer } from './render/texStream.ts';
 import { STATIONS } from './universe/stations.ts';
 import { CockpitScene } from './render/scene.ts';
@@ -536,15 +537,41 @@ const loadEl = document.createElement('div');
 loadEl.style.cssText = 'position:fixed;inset:0;z-index:1000;display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#05070a;color:#d8d2c2;font:500 14px system-ui,sans-serif;letter-spacing:.12em';
 loadEl.innerHTML = '<div>PREPARANDO LA NAVE</div><div style="width:300px;height:3px;background:#1c2128;border-radius:2px;overflow:hidden"><div style="height:100%;width:0;background:#ffcf7a;transition:width .25s"></div></div><div style="font-size:12px;color:#8a8576;letter-spacing:.04em;min-height:1.4em"></div>';
 document.body.appendChild(loadEl);
-let preloaded = false;
-/** Precarga (una sola vez por página) y luego arranca la partida. */
+/**
+ * Precarga en segundo plano desde que aparece la presentación, no desde el clic: el rato de elegir nave y partida ya
+ * cuenta como carga. La vista 3D está oculta mientras tanto (style.css). Si la partida elegida cambia algo que ya se
+ * preparó (otra nave, otra estación u otro sistema), se repite: lo ya compilado no vuelve a costar.
+ * Avanza también con la pestaña oculta (loadClock.ts).
+ */
+let preloadRun: Promise<void> | null = null, preparedKey = '';
+const prepKey = () => `${sim.homeId}|${sim.ship.model ?? 'golondrina'}|${sim.ship.systemId}|${sim.ship.docked ?? ''}`;
+const loadBar = loadEl.children[1].firstElementChild as HTMLElement, loadSub = loadEl.children[2] as HTMLElement;
+function preloadInBackground(): Promise<void> {
+  preloadRun ??= holdWhile((async () => {
+    for (let pass = 0; pass < 3 && preparedKey !== prepKey(); pass++) {
+      const key = prepKey();
+      try { await preloadGame(scene, () => sim, st => { loadBar.style.width = `${Math.round(st.k * 100)}%`; loadSub.textContent = st.label; }); }
+      catch (e) { console.warn('precarga', e); }
+      preparedKey = key;
+    }
+    announceReady();
+  })()).finally(() => { preloadRun = null; });
+  return preloadRun;
+}
+/** Con la pestaña oculta, el título avisa que el juego está listo hasta que se vuelve a ella. */
+function announceReady() {
+  if (!pageHidden() || document.title.startsWith('● Listo')) return;
+  const title = document.title;
+  document.title = '● Listo · ' + title;
+  document.addEventListener('visibilitychange', () => { document.title = title; }, { once: true });
+}
+/** Termina la precarga (pantalla de carga sólo si todavía falta algo) y luego arranca la partida. */
 async function prepareThen(go: () => void) {
-  if (!preloaded) {
-    preloaded = true;
-    const bar = loadEl.children[1].firstElementChild as HTMLElement, sub = loadEl.children[2] as HTMLElement;
+  if (preloadRun || preparedKey !== prepKey()) {
     loadEl.style.display = 'flex';
-    try { await preloadGame(scene, () => sim, s => { bar.style.width = `${Math.round(s.k * 100)}%`; sub.textContent = s.label; }); }
-    catch (e) { console.warn('precarga', e); }
+    await preloadInBackground();
+    // la secuencia de encendido de la cabina se ve al volver a la pestaña, no mientras está oculta
+    while (pageHidden()) await new Promise(res => document.addEventListener('visibilitychange', res, { once: true }));
     loadEl.style.display = 'none';
   }
   go();
@@ -593,6 +620,8 @@ function resumeFrom(json: string, what: string) {
   document.getElementById('resume-auto')?.addEventListener('click', () => resumeFrom(auto!.json, 'autoguardado'));
   document.getElementById('resume-man')?.addEventListener('click', () => resumeFrom(man!.json, 'guardada a mano'));
 }
+// las capturas de desarrollo (dev/shoot.mjs agrega ?shot) arman la escena al instante: sin precarga de fondo que compita
+if (!(import.meta.env.DEV && new URLSearchParams(location.search).has('shot'))) void preloadInBackground();
 /** Autoguardado cada 2 minutos de juego en su propia ranura (no pisa la guardada a mano). */
 function autosave(nowMs: number) {
   if (!started || nowMs - lastAutoMs < AUTOSAVE_EVERY || sim.warp.phase === 'forming') return;
@@ -618,6 +647,8 @@ let last = performance.now();
 function frame(nowMs: number) {
   const dt = Math.min(0.1, Math.max(0, (nowMs - last) / 1000));
   last = nowMs;
+  // presentación o pantalla de carga: la vista 3D no se ve y la precarga es la única que dibuja
+  if (!started && (intro.style.display !== 'none' || loadEl.style.display !== 'none')) return;
   const now = nowMs / 1000;
   if (started && !settings.open) { readPilot(dt); sim.advance(dt); sim.tryDock(); autosave(nowMs); }
   // efectos de presencia: aceleración propia en el marco de la nave

@@ -47,19 +47,23 @@ test('Precarga: conserva instancing, mapas y materiales múltiples para elegir l
   geometry.dispose(); materials.forEach(m => m.dispose());
 });
 
-test('Precarga: espera compileAsync y usa la escena real como fuente de luces', async () => {
+test('Precarga: espera la compilación paralela y usa la escena real como fuente de luces', async () => {
   const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera();
   const mesh = new THREE.Mesh(); scene.add(mesh, new THREE.DirectionalLight());
-  let resolve!: () => void, complete = false;
-  const renderer = { compileAsync(selection: THREE.Object3D, actualCamera: THREE.Camera, lights: THREE.Scene) {
-    assert.equal(lights, scene); assert.equal(actualCamera, camera);
-    assert.equal(selection.children.length, 1);
-    return new Promise<void>(r => { resolve = r; });
-  } } as unknown as THREE.WebGLRenderer;
+  let ready = false, complete = false;
+  const material = mesh.material as THREE.Material;
+  const renderer = {
+    compile(selection: THREE.Object3D, actualCamera: THREE.Camera, lights: THREE.Scene) {
+      assert.equal(lights, scene); assert.equal(actualCamera, camera);
+      assert.equal(selection.children.length, 1);
+      return new Set([material]);
+    },
+    properties: { get: (m: THREE.Material) => ({ currentProgram: { isReady: () => { assert.equal(m, material); return ready; } } }) },
+  } as unknown as THREE.WebGLRenderer;
   const pending = compileSelection(renderer, scene, camera).then(() => { complete = true; });
-  await Promise.resolve(); assert.equal(complete, false);
-  resolve(); await pending; assert.equal(complete, true);
-  mesh.geometry.dispose(); (mesh.material as THREE.Material).dispose();
+  await new Promise(r => setTimeout(r, 30)); assert.equal(complete, false);
+  ready = true; await pending; assert.equal(complete, true);
+  mesh.geometry.dispose(); material.dispose();
 });
 
 test('Precarga: una compilación fallida restaura destino, cara y mip, y libera el destino temporal', async () => {
@@ -69,7 +73,7 @@ test('Precarga: una compilación fallida restaura destino, cara y mip, y libera 
   const renderer = {
     getRenderTarget: () => target, getActiveCubeFace: () => face, getActiveMipmapLevel: () => mip,
     setRenderTarget(t: THREE.WebGLRenderTarget | null, f = 0, m = 0) { target = t; face = f; mip = m; },
-    async compileAsync() {
+    compile() {
       assert.notEqual(target, previous);
       target!.addEventListener('dispose', () => { disposed = true; });
       throw new Error('compile failed');

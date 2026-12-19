@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { sleep } from './loadClock.ts';
 
 type Drawable = THREE.Mesh | THREE.Points | THREE.Line | THREE.Sprite;
 
@@ -36,7 +37,24 @@ export function shaderSelection(roots: THREE.Object3D[], camera: THREE.Camera, i
 export async function compileSelection(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera,
   roots: THREE.Object3D[] = [scene], includeHidden = false): Promise<void> {
   const selection = shaderSelection(roots, camera, includeHidden);
-  if (selection.children.length) await renderer.compileAsync(selection, camera, scene);
+  if (selection.children.length) await programsReady(renderer, renderer.compile(selection, camera, scene));
+}
+
+/**
+ * Igual que la espera de compileAsync (KHR_parallel_shader_compile: el navegador compila en paralelo y se consulta sin
+ * bloquear), pero con el reloj de la carga: el sondeo de Three usa setTimeout, que con la pestaña oculta pasa de 10 ms
+ * a un segundo o más por consulta.
+ */
+export async function programsReady(renderer: THREE.WebGLRenderer, materials: Set<THREE.Material>): Promise<void> {
+  const waiting = new Set(materials);
+  for (;;) {
+    for (const m of waiting) {
+      const program = (renderer.properties.get(m) as { currentProgram?: { isReady(): boolean } } | undefined)?.currentProgram;
+      if (!program || program.isReady()) waiting.delete(m);
+    }
+    if (!waiting.size) return;
+    await sleep(10);
+  }
 }
 
 /** Compila para una captura lineal sin dejar el destino de render cambiado si falla. */

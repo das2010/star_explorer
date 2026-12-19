@@ -281,6 +281,8 @@ export class CockpitScene {
     // contexto con la logarítmica (el lienzo no tiene profundidad de coma flotante: la invertida ahí no alcanza).
     const make = (floatDepth: boolean) => {
       const r = new THREE.WebGLRenderer({ canvas, antialias: this.msaa && !PERF.hdrTarget, logarithmicDepthBuffer: !floatDepth, reversedDepthBuffer: floatDepth, preserveDrawingBuffer: import.meta.env.DEV, stencil: true });
+      // leer el registro de cada programa en su primer uso obliga a esperar al compilador: sólo en desarrollo
+      r.debug.checkShaderErrors = !!import.meta.env?.DEV;
       const t = PERF.hdrTarget ? new MainTarget(r, { samples: this.msaa ? 4 : 0, float: PERF.hdrFloat, floatDepth, stencil: PERF.mainStencil }) : null;
       return { r, t };
     };
@@ -540,8 +542,9 @@ export class CockpitScene {
   private buildStars(sim: Simulation, prepareOnly = false) {
     const sid = sim.ship.systemId === 'transito' ? sim.warp.transit?.fromSystem ?? 'hr7703' : sim.ship.systemId;
     // hornea la Vía Láctea la primera vez (y si cambia la calidad o se pasa a otro sistema: paralaje de las nubes cercanas)
-    if (!prepareOnly) this.sky.prepare(this.renderer, this.renderScale, sim.u.sys(sid).def.galPos);
-    if (this.starsSys === sid || !sim.u.catalog) return;
+    // (en la precarga, el programa de horneado se compila en paralelo: ver sky.ts)
+    if (!prepareOnly) this.sky.prepare(this.renderer, this.renderScale, sim.u.sys(sid).def.galPos, this.preloading);
+    if (this.starsSys === sid || !sim.u.catalog || !this.sky.densityReady) return;
     this.starsSys = sid;
     if (this.stars) { this.scene.remove(this.stars); this.stars.geometry.dispose(); (this.stars.material as THREE.Material).dispose(); }
     // estrellas puntuales con su magnitud aparente desde este sistema (catálogo + campo sintético), ver sky.ts

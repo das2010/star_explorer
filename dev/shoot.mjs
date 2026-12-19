@@ -91,7 +91,9 @@ await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { const WS
   if (proto === 'vite-hmr' || (Array.isArray(proto) && proto.includes('vite-hmr'))) { const s = new EventTarget(); s.readyState = 0; s.send = () => {}; s.close = () => {}; return s; }
   return new WS(url, proto); }; window.WebSocket.prototype = WS.prototype; Object.assign(window.WebSocket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 }); })();` });
 await send('Page.addScriptToEvaluateOnNewDocument', { source: `try{localStorage.setItem('star-explorer-prefs', ${JSON.stringify(prefs)});localStorage.removeItem('star-explorer-autosave');localStorage.removeItem('star-explorer-save')}catch(e){}` });
-await send('Page.navigate', { url: URL0 });
+// ?shot: la página no arranca la precarga de fondo de la presentación (competiría con la escena que arma el preset)
+const shotUrl = new URL(URL0); shotUrl.searchParams.set('shot', '1');
+await send('Page.navigate', { url: shotUrl.href });
 for (let i = 0; i < 200; i++) { try { if (await evaluate('!!window.__dbg && document.readyState === "complete"')) break; } catch { /* cargando */ } await sleep(150); }
 tick('página cargada');
 if (!(await evaluate('!!window.__dbg').catch(() => false))) die('La página no expuso window.__dbg (¿está `npm run dev` en marcha en ' + URL0 + '?).\n' + logs.join('\n'));

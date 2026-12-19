@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { assetStats, decodeGeometry, geometryTemplates, textureTemplates } from './staticAssets.ts';
 import type { AssetFile, AssetManifest, TextureMeta } from './staticAssets.ts';
+import { pageHidden } from './loadClock.ts';
 
 export const ASSET_CACHE_PREFIX = 'star-explorer-generated-';
 export const ASSET_CACHE_BYTES = 96 * 1024 * 1024;
@@ -26,6 +27,31 @@ function makeTexture(image: HTMLImageElement, m: TextureMeta) {
     anisotropy: m.anisotropy, flipY: m.flipY, generateMipmaps: m.generateMipmaps, premultiplyAlpha: m.premultiplyAlpha, unpackAlignment: m.unpackAlignment });
   t.repeat.fromArray(m.repeat); t.offset.fromArray(m.offset); t.center.fromArray(m.center); t.rotation = m.rotation;
   t.needsUpdate = true; return t;
+}
+
+/** La página se ocultó (o ya lo estaba): resuelve una sola vez, para no acumular escuchas por imagen. */
+let hiddenSignal: Promise<void> | null = null;
+function whenHidden(): Promise<void> {
+  hiddenSignal ??= new Promise<void>(res => {
+    if (pageHidden()) { res(); return; }
+    const f = () => { if (pageHidden()) { document.removeEventListener('visibilitychange', f); res(); } };
+    document.addEventListener('visibilitychange', f);
+  });
+  return hiddenSignal;
+}
+
+/**
+ * Imagen cargada y, con la página a la vista, decodificada fuera del hilo principal. Con la pestaña oculta Chrome no
+ * resuelve decode() hasta volver a ella (el arranque quedaba detenido): ahí basta con la carga, y la imagen se
+ * decodifica al subirla a la GPU.
+ */
+async function loadImage(url: string): Promise<HTMLImageElement> {
+  const image = new Image();
+  const loaded = new Promise<void>((res, rej) => { image.onload = () => res(); image.onerror = () => rej(new Error('Imagen ilegible')); });
+  image.src = url;
+  await loaded;
+  await Promise.race([image.decode().catch(() => undefined), whenHidden()]);
+  return image;
 }
 
 /** Sólo se ejecuta antes de construir la escena. Sin escrituras de caché ni decodificación durante el vuelo. */
@@ -80,8 +106,7 @@ async function hydrate(revision: string): Promise<void> {
       for (const [slot, meta] of Object.entries(set.maps)) {
         const url = URL.createObjectURL(await get(meta.file));
         try {
-          const image = new Image(); image.src = url; await image.decode();
-          maps[slot] = makeTexture(image, meta);
+          maps[slot] = makeTexture(await loadImage(url), meta);
         } finally { URL.revokeObjectURL(url); }
       }
       textureTemplates.set(key, set.single ? maps.texture : maps); assetStats.loaded++;

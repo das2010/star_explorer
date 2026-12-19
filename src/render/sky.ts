@@ -521,17 +521,21 @@ export class SkyBackground {
   private here = new THREE.Vector3(1e9, 0, 0);
   /** Horneado en curso: se reparte en franjas a lo largo de varios cuadros (un horneado de golpe es una ráfaga de
    *  decenas de ms en una GPU integrada, y con la GPU compartida puede disparar el reinicio del controlador). */
-  private job: { rt: THREE.WebGLCubeRenderTarget; scene: THREE.Scene; box: THREE.Mesh; mat: THREE.ShaderMaterial; cam: THREE.CubeCamera; step: number } | null = null;
+  private job: { rt: THREE.WebGLCubeRenderTarget; scene: THREE.Scene; box: THREE.Mesh; mat: THREE.ShaderMaterial; cam: THREE.CubeCamera; step: number;
+    /** Programas de horneado compilándose en paralelo (sólo en la precarga): nada se dibuja hasta que estén. */
+    compiling: THREE.ShaderMaterial[] } | null = null;
   /** Franjas por cara y franjas por cuadro. */
   private static readonly BAND_PX = 64;
   private static readonly PER_FRAME = 4;
   /** Permite terminar el horneado durante la precarga, antes de capturar los reflejos. */
   get ready() { return this.rt !== null && this.job === null; }
+  /** El campo de estrellas sintético se arma con este mapa: antes de tenerlo, no hay campo. */
+  get densityReady() { return this.densMap !== null; }
   /** Hornea el cubo si hace falta: 2048 px por cara (≈ 23 px/°, el detalle de la pantalla) desde la calidad Alta, 1024 en
    *  Media y Baja (≈ 11 px/°, la mitad de memoria y de horneado para una GPU integrada); y otra
    *  vez si el observador se movió más de 2 años luz (paralaje de las nubes cercanas). Mientras tanto sigue a la vista
    *  el cubo anterior (o nada, la primera vez: son unos pocos cuadros). */
-  prepare(renderer: THREE.WebGLRenderer, renderScale = 1, here: { x: number; y: number; z: number } = { x: 0, y: 0, z: 0 }) {
+  prepare(renderer: THREE.WebGLRenderer, renderScale = 1, here: { x: number; y: number; z: number } = { x: 0, y: 0, z: 0 }, parallel = false) {
     const size = renderScale >= 0.95 ? 2048 : 1024;
     // el polvo de estrellas procedural cuesta 9 celdas por píxel del cielo: apagado en calidad baja
     this.mat.uniforms.uMicro.value = renderScale < 0.7 ? 0 : 1;
@@ -550,18 +554,31 @@ export class SkyBackground {
       scene.add(box);
       const cam = new THREE.CubeCamera(0.1, 10, rt);
       cam.updateMatrixWorld();
-      this.job = { rt, scene, box, mat, cam, step: 0 };
+      this.job = { rt, scene, box, mat, cam, step: 0, compiling: [] };
       // el mapa de densidad lo necesita el campo de estrellas enseguida: ése va de una vez (es chico)
-      if (!this.densMap) {
-        const prevRT = renderer.getRenderTarget();
-        this.densMap = bakeDensity(renderer, mat);
-        renderer.setRenderTarget(prevRT);
-        mat.uniforms.uEq.value = 0; mat.side = THREE.BackSide;
+      const dens = this.densMap ? null : densityMaterial(mat);
+      if (parallel) {
+        // Precarga: el programa de horneado es enorme (≈ 26 s de compilación en una Iris Xe con D3D11). Compilarlo en el
+        // primer dibujo congelaba la página; se compila en paralelo (KHR_parallel_shader_compile) y se hornea al estar.
+        // Cada destino con su formato de salida: el programa depende del destino al que se dibuja.
+        startCompile(renderer, scene, cam.children[0] as THREE.Camera, rt);
+        this.job.compiling.push(mat);
+        if (dens) { this.densPending = dens; startCompile(renderer, dens.scene, dens.cam, dens.rt); this.job.compiling.push(dens.mat); }
+        return;
       }
+      if (dens) this.densMap = bakeDensity(renderer, dens);
+      return;
+    }
+    if (this.job?.compiling.length) {
+      const props = renderer.properties;
+      if (this.job.compiling.some(m => !(props.get(m) as { currentProgram?: { isReady(): boolean } }).currentProgram?.isReady())) return;
+      this.job.compiling = [];
+      if (this.densPending) { this.densMap = bakeDensity(renderer, this.densPending); this.densPending = null; }
       return;
     }
     if (this.job) this.bakeStep(renderer);
   }
+  private densPending: DensityBake | null = null;
 
   private bakeStep(renderer: THREE.WebGLRenderer) {
     const j = this.job!, B = Math.max(1, this.size / SkyBackground.BAND_PX), total = 6 * B;
@@ -603,19 +620,36 @@ export class SkyBackground {
   }
 }
 
-function bakeDensity(renderer: THREE.WebGLRenderer, mat: THREE.ShaderMaterial) {
+interface DensityBake { mat: THREE.ShaderMaterial; rt: THREE.WebGLRenderTarget; scene: THREE.Scene; cam: THREE.Camera; quad: THREE.Mesh }
+
+/** El mismo sombreador del cielo, en proyección equirrectangular y a las dos caras (otro programa: compilarlo aparte). */
+function densityMaterial(sky: THREE.ShaderMaterial): DensityBake {
   const w = 512, h = 256;
   const rt = new THREE.WebGLRenderTarget(w, h, { type: THREE.UnsignedByteType, depthBuffer: false });
+  const mat = sky.clone();
   mat.uniforms.uEq.value = 1; mat.side = THREE.DoubleSide;
   const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
   quad.frustumCulled = false;
   const scene = new THREE.Scene(); scene.add(quad);
-  const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-  renderer.setRenderTarget(rt);
-  renderer.render(scene, cam);
+  return { mat, rt, scene, cam: new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1), quad };
+}
+
+/** Arranca la compilación para ese destino sin esperarla ni dibujar. */
+function startCompile(renderer: THREE.WebGLRenderer, scene: THREE.Scene, cam: THREE.Camera, rt: THREE.WebGLRenderTarget) {
+  const prevRT = renderer.getRenderTarget(), prevFace = renderer.getActiveCubeFace(), prevMip = renderer.getActiveMipmapLevel();
+  try { renderer.setRenderTarget(rt, 0, 0); renderer.compile(scene, cam); }
+  finally { renderer.setRenderTarget(prevRT, prevFace, prevMip); }
+}
+
+function bakeDensity(renderer: THREE.WebGLRenderer, b: DensityBake) {
+  const { w, h } = { w: b.rt.width, h: b.rt.height };
+  const prevRT = renderer.getRenderTarget(), prevFace = renderer.getActiveCubeFace(), prevMip = renderer.getActiveMipmapLevel();
+  renderer.setRenderTarget(b.rt);
+  renderer.render(b.scene, b.cam);
   const d = new Uint8Array(w * h * 4);
-  renderer.readRenderTargetPixels(rt, 0, 0, w, h, d);
-  rt.dispose(); quad.geometry.dispose();
+  renderer.readRenderTargetPixels(b.rt, 0, 0, w, h, d);
+  renderer.setRenderTarget(prevRT, prevFace, prevMip);
+  b.rt.dispose(); b.quad.geometry.dispose(); b.mat.dispose();
   return { w, h, d };
 }
 
