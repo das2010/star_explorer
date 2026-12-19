@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "revision": "327fe724ed327a0b1b7a09ec25328bdfd90b0f7afd63dcbcb1d53188c2071177",
+  "revision": "5ae921dac535d391efbce1545a7a1bdfcefc4e9fbcde51f4f58071e7240c3d33",
   "textures": {
     "hullPaintPBR": {
       "single": false,
@@ -1441,9 +1441,9 @@
           "premultiplyAlpha": false,
           "unpackAlignment": 4,
           "file": {
-            "path": "generated/55577eecc7ea87420e726dcd97b38839d55a08eae26327d9275d1ac59ef8a4ba.png",
-            "bytes": 1844129,
-            "sha256": "55577eecc7ea87420e726dcd97b38839d55a08eae26327d9275d1ac59ef8a4ba"
+            "path": "generated/a70af770b0dd58a05e30a021389c0ccee77927915b63aae3044b15de2776293e.png",
+            "bytes": 1893464,
+            "sha256": "a70af770b0dd58a05e30a021389c0ccee77927915b63aae3044b15de2776293e"
           }
         },
         "frameMap": {
@@ -1473,9 +1473,9 @@
           "premultiplyAlpha": false,
           "unpackAlignment": 4,
           "file": {
-            "path": "generated/9177054379218dcc426890a16c2607572afd9ce7e0c5b25790bc916790079acb.png",
-            "bytes": 469688,
-            "sha256": "9177054379218dcc426890a16c2607572afd9ce7e0c5b25790bc916790079acb"
+            "path": "generated/64315300e179c137dbdaf490fcc1b192a253e33339ee3bab567b6c6e79e2aecc.png",
+            "bytes": 1930421,
+            "sha256": "64315300e179c137dbdaf490fcc1b192a253e33339ee3bab567b6c6e79e2aecc"
           }
         },
         "darkMap": {
@@ -1665,9 +1665,9 @@
           "premultiplyAlpha": false,
           "unpackAlignment": 4,
           "file": {
-            "path": "generated/46e572f8b9d3ddc0d25304232370010608aa60281aac805cd072f08db345318c.png",
-            "bytes": 600095,
-            "sha256": "46e572f8b9d3ddc0d25304232370010608aa60281aac805cd072f08db345318c"
+            "path": "generated/e8ccd7bda789176a065a2514457a413ddf197fa7ecf1b687fc4eb1a96fe4d3f9.png",
+            "bytes": 785798,
+            "sha256": "e8ccd7bda789176a065a2514457a413ddf197fa7ecf1b687fc4eb1a96fe4d3f9"
           }
         },
         "frameR": {
@@ -1697,9 +1697,9 @@
           "premultiplyAlpha": false,
           "unpackAlignment": 4,
           "file": {
-            "path": "generated/4533312885880b87e9e7ee84e7a5ced4e11feee5be075bf81e8ddbbffe6afb26.png",
-            "bytes": 607079,
-            "sha256": "4533312885880b87e9e7ee84e7a5ced4e11feee5be075bf81e8ddbbffe6afb26"
+            "path": "generated/15f1a18bc8a2c228836e245b564ee1b5633a687842fb4e9bda78ad76c6853163.png",
+            "bytes": 788758,
+            "sha256": "15f1a18bc8a2c228836e245b564ee1b5633a687842fb4e9bda78ad76c6853163"
           }
         },
         "metal2R": {

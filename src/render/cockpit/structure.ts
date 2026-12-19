@@ -96,10 +96,17 @@ export function sweepMember(path: THREE.CurvePath<V>, o: SweepOpts): THREE.Buffe
   const pos: number[] = [], nor: number[] = [], col: number[] = [], uv: number[] = [], idx: number[] = [];
   let ringSize = 0;
   const rings: { p: V; T: V; B: V; N: V; prof: ProfPt[] }[] = [];
-  const S = o.seams?.every ?? 0, halfRing = L / n / 2;
-  let lastSeam = -1;
-  for (let i = 0; i <= n; i++) {
-    const u = i / n;
+  // abscisas de los anillos: uniformes, más tres por junta (centro hundido y dos bordes a ±1,2 mm) para que el surco
+  // sea una línea fina y nítida; antes la junta era un anillo oscurecido y el color se corría ~1 cm a cada lado
+  // (los tramos parecían almohadones)
+  const S = o.seams?.every ?? 0, GAP = 0.0012;
+  const seamAt: number[] = [];
+  if (S > 0) for (let k = 1; k * S < L - 0.1; k++) if (k * S > 0.1) seamAt.push(k * S);
+  const us: { u: number; seam: boolean }[] = [];
+  for (let i = 0; i <= n; i++) { const s = i / n * L; if (!seamAt.some(z => Math.abs(s - z) < GAP * 2)) us.push({ u: i / n, seam: false }); }
+  for (const z of seamAt) us.push({ u: (z - GAP) / L, seam: false }, { u: z / L, seam: true }, { u: (z + GAP) / L, seam: false });
+  us.sort((a, b) => a.u - b.u);
+  for (const { u, seam } of us) {
     const p = path.getPointAt(u), T = path.getTangentAt(u).normalize();
     const inw = o.inward(p);
     const N = inw.clone().sub(T.clone().multiplyScalar(inw.dot(T))).normalize();
@@ -108,20 +115,13 @@ export function sweepMember(path: THREE.CurvePath<V>, o: SweepOpts): THREE.Buffe
     const prof = profile(w, d, ratio, !!o.groove);
     ringSize = prof.length;
     rings.push({ p, T, B, N, prof });
-    // mugre y oclusión hacia los extremos (encuentros con los nodos y la visera)
-    const ends = Math.min(1, Math.min(u * L, (1 - u) * L) / 0.12);
-    const grime = 0.78 + 0.22 * ends;
-    // junta entre tramos: el anillo más cercano se hunde 1,5 mm y se oscurece (surco con mugre); a cada lado, dos tornillos
-    let seam = 0;
-    if (S > 0 && u * L > 0.1 && (1 - u) * L > 0.1) {
-      const k = Math.round(u * L / S), off = Math.abs(u * L - k * S);
-      if (off <= halfRing + 1e-6 && k !== lastSeam) {
-        seam = 1; lastSeam = k;
-        if (o.seams!.bolts) for (const dl of [-0.022, 0.022]) for (const ss of [-1, 1]) {
-          const sOff = ss * w * ratio * 0.19;
-          o.seams!.bolts.push({ p: p.clone().addScaledVector(T, dl).addScaledVector(B, sOff).addScaledVector(N, d + 0.0006), n: N.clone() });
-        }
-      }
+    // oclusión de contacto hacia los extremos (encuentros con los nodos y la visera): corta y leve
+    const ends = Math.min(1, Math.min(u * L, (1 - u) * L) / 0.06);
+    const grime = 0.88 + 0.12 * ends;
+    // junta entre tramos: el anillo central se hunde 1,5 mm y se oscurece; a cada lado, dos tornillos
+    if (seam && o.seams!.bolts) for (const dl of [-0.022, 0.022]) for (const ss of [-1, 1]) {
+      const sOff = ss * w * ratio * 0.19;
+      o.seams!.bolts.push({ p: p.clone().addScaledVector(T, dl).addScaledVector(B, sOff).addScaledVector(N, d + 0.0006), n: N.clone() });
     }
     // coordenada v por longitud de arco del perfil (en la misma escala que u): la pintura conserva su grano en los flancos
     let cum = 0;
@@ -130,17 +130,18 @@ export function sweepMember(path: THREE.CurvePath<V>, o: SweepOpts): THREE.Buffe
       const ss = seam ? s * (1 - 0.0015 / Math.max(0.01, w / 2)) : s, qq = seam ? q - 0.0015 * (q / Math.max(1e-3, d)) : q;
       pos.push(p.x + B.x * ss + N.x * qq, p.y + B.y * ss + N.y * qq, p.z + B.z * ss + N.z * qq);
       nor.push(B.x * ns + N.x * nq, B.y * ns + N.y * nq, B.z * ns + N.z * nq);
-      const c = Math.min(1.4, tone * grime * (seam ? 0.42 : 1));
+      const c = Math.min(1.4, tone * grime * (seam ? 0.3 : 1));
       col.push(c, c, c);
       uv.push(u * L * 3, cum * 3);
     });
   }
-  for (let i = 0; i < n; i++) for (let j = 0; j < ringSize; j++) {
+  const nr = rings.length - 1;
+  for (let i = 0; i < nr; i++) for (let j = 0; j < ringSize; j++) {
     const a = i * ringSize + j, b = i * ringSize + (j + 1) % ringSize, c = (i + 1) * ringSize + (j + 1) % ringSize, d = (i + 1) * ringSize + j;
     idx.push(a, c, b, a, d, c);
   }
   // tapas: vértices propios con la normal del extremo
-  for (const [ri, flip] of [[0, true], [n, false]] as [number, boolean][]) {
+  for (const [ri, flip] of [[0, true], [nr, false]] as [number, boolean][]) {
     const R = rings[ri], nT = R.T.clone().multiplyScalar(flip ? -1 : 1);
     const base = pos.length / 3;
     let cx = 0, cy = 0, cz = 0;

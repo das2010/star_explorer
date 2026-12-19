@@ -179,42 +179,56 @@ function paintColor(seed: string, rgb: [number, number, number]) {
   }, seed, 2);
 }
 
+/** Dibuja `draw(ox, oy)` en las 9 copias del mosaico vecino: manchas grandes que cruzan el borde no dejan costura. */
+function wrap9(draw: (ox: number, oy: number) => void, W = 512, H = 512) {
+  for (const oy of [-H, 0, H]) for (const ox of [-W, 0, W]) draw(ox, oy);
+}
+
 /**
- * Aluminio anodizado de los miembros estructurales: vetas largas a lo largo del perfil (cepillado real), variación de
- * lote y oxidación, manchas de grasa alargadas y desconchados que dejan el metal más claro. Se dibuja en U lengthwise
- * porque `sweepMember` mapea U a la longitud de la viga.
+ * Pintura en polvo satinada de la estructura (marcos, nodos, carcasas): como en las cabinas reales, un acabado parejo y
+ * limpio. Lleva sólo una variación de tono muy leve y amplia (periódica: sin costuras al repetirse), el moteado fino del
+ * pigmento y alguna marca mínima. El desgaste de aristas y la oclusión junto a sellos y nodos van en colores por vértice
+ * (`sweepMember`), donde corresponden; la textura no lleva mugre. Antes tenía velos de grasa, bandas de lote y vetas
+ * de cepillado: sobre miembros largos se leían como manchas corridas, sucias y borrosas.
  */
-function anodizedColor(seed: string, rgb: [number, number, number]) {
+function powderCoat(seed: string, rgb: [number, number, number]) {
   return canvasTex(512, 512, (x, rng) => {
+    const c = (k: number, a: number) => `rgba(${rgb[0] + k},${rgb[1] + k},${rgb[2] + k},${a})`;
     x.fillStyle = `rgb(${rgb.join(',')})`; x.fillRect(0, 0, 512, 512);
-    // lotes y oxidación: bandas anchas y suaves, más visibles que el grano fino de la pintura
-    for (let i = 0; i < 28; i++) {
-      const y = rng.next() * 512, h = 20 + rng.next() * 90, k = (rng.next() - 0.5) * 22;
-      const gr = x.createLinearGradient(0, y, 0, y + h);
-      const c = `${rgb[0] + k},${rgb[1] + k},${rgb[2] + k}`;
-      gr.addColorStop(0, `rgba(${c},0)`); gr.addColorStop(0.5, `rgba(${c},0.4)`); gr.addColorStop(1, `rgba(${c},0)`);
-      x.fillStyle = gr; x.fillRect(0, y, 512, h);
+    // variación amplia y apenas perceptible (espesor de la capa, horneado)
+    for (let i = 0; i < 26; i++) {
+      const cx = rng.next() * 512, cy = rng.next() * 512, r = 90 + rng.next() * 170, k = (rng.next() - 0.5) * 9;
+      wrap9((ox, oy) => {
+        const gr = x.createRadialGradient(cx + ox, cy + oy, 0, cx + ox, cy + oy, r);
+        gr.addColorStop(0, c(k, 0.3)); gr.addColorStop(1, c(k, 0));
+        x.fillStyle = gr; x.fillRect(cx + ox - r, cy + oy - r, 2 * r, 2 * r);
+      });
     }
-    // cepillado: surcos finos y largos en la dirección de extrusión
-    for (let i = 0; i < 2600; i++) {
-      const y = rng.next() * 512, x0 = rng.next() * 512, len = 20 + rng.next() * 180, k = Math.round((rng.next() - 0.5) * 26);
-      const c = `${rgb[0] + k},${rgb[1] + k},${rgb[2] + k}`;
-      x.strokeStyle = `rgba(${c},${0.12 + rng.next() * 0.22})`; x.lineWidth = 0.5 + rng.next() * 0.8;
-      for (const off of [-512, 0, 512]) { x.beginPath(); x.moveTo(x0 + off, y); x.lineTo(x0 + off + len, y); x.stroke(); }
+    // moteado fino del pigmento
+    for (let i = 0; i < 9000 * S * S; i++) { const k = (rng.next() - 0.5) * 9; x.fillStyle = c(k, 0.28); x.fillRect(rng.next() * 512, rng.next() * 512, 1 / S, 1 / S); }
+    // marcas mínimas: algún roce claro y fino (la pintura en polvo no descascara en placas)
+    x.lineWidth = 0.5;
+    for (let i = 0; i < 14; i++) { const a = rng.next() * 512, b = rng.next() * 512, l = 4 + rng.next() * 22, ang = rng.next() * Math.PI; x.strokeStyle = c(14, 0.06 + rng.next() * 0.08); x.beginPath(); x.moveTo(a, b); x.lineTo(a + Math.cos(ang) * l, b + Math.sin(ang) * l); x.stroke(); }
+  }, seed, 2);
+}
+
+/** Rugosidad satinada de la pintura en polvo: pareja, con grano fino, una variación amplia leve (periódica) y unos
+ *  pocos roces más lisos. Sin las manchas pulidas grandes de `wearRoughness`, que en la pintura daban reflejos a parches. */
+function satinRoughness(seed: string, base = 0.5) {
+  return canvasTex(512, 512, (x, rng) => {
+    const g = Math.round(base * 255), gs = (v: number, a: number) => `rgba(${v},${v},${v},${a})`;
+    x.fillStyle = gs(g, 1); x.fillRect(0, 0, 512, 512);
+    for (let i = 0; i < 20; i++) {
+      const cx = rng.next() * 512, cy = rng.next() * 512, r = 100 + rng.next() * 160, v = Math.round(g + (rng.next() - 0.5) * 30);
+      wrap9((ox, oy) => {
+        const gr = x.createRadialGradient(cx + ox, cy + oy, 0, cx + ox, cy + oy, r);
+        gr.addColorStop(0, gs(v, 0.35)); gr.addColorStop(1, gs(v, 0));
+        x.fillStyle = gr; x.fillRect(cx + ox - r, cy + oy - r, 2 * r, 2 * r);
+      });
     }
-    // mugre y huellas: manchas alargadas, no círculos (la grasa se corre con el cepillado)
-    for (let i = 0; i < 18; i++) {
-      const cx = rng.next() * 512, cy = rng.next() * 512, w = 40 + rng.next() * 110, h = 6 + rng.next() * 18;
-      const gr = x.createRadialGradient(cx, cy, 0, cx, cy, w);
-      gr.addColorStop(0, 'rgba(12,13,12,0.10)'); gr.addColorStop(1, 'rgba(12,13,12,0)');
-      x.save(); x.translate(cx, cy); x.scale(1, h / w); x.translate(-cx, -cy);
-      x.fillStyle = gr; x.fillRect(cx - w, cy - w, 2 * w, 2 * w); x.restore();
-    }
-    // desconchados: metal pulido que asoma en los bordes y algún golpe
-    for (let i = 0; i < 34; i++) {
-      x.fillStyle = `rgba(178,182,188,${0.18 + rng.next() * 0.3})`;
-      x.beginPath(); x.ellipse(rng.next() * 512, rng.next() * 512, 1 + rng.next() * 5, 0.5 + rng.next() * 1.2, rng.next() * 3, 0, 7); x.fill();
-    }
+    for (let i = 0; i < 4000 * S * S; i++) { const v = Math.round(g + (rng.next() - 0.5) * 26); x.fillStyle = gs(v, 0.4); x.fillRect(rng.next() * 512, rng.next() * 512, 1 / S, 1 / S); }
+    x.lineWidth = 0.6;
+    for (let i = 0; i < 30; i++) { const a = rng.next() * 512, b = rng.next() * 512, l = 6 + rng.next() * 40, ang = rng.next() * Math.PI; x.strokeStyle = gs(g - 50, 0.25); x.beginPath(); x.moveTo(a, b); x.lineTo(a + Math.cos(ang) * l, b + Math.sin(ang) * l); x.stroke(); }
   }, seed, 2);
 }
 
@@ -461,10 +475,10 @@ export function makeMaterials(): CockpitMaterials {
       rubberN: normalMap(256 * S, 256 * S, grainHeight(21, 256 * S), 1.0, 4),
       fabricN: normalMap(512 * S, 512 * S, fabricHeight(9), 1.6, 2),
       leatherN: normalMap(512 * S, 512 * S, leatherHeight(15), 2.0, 3),
-      paintMap: srgb(paintColor('m1', [122, 127, 134])), frameMap: srgb(anodizedColor('frame', [138, 143, 149])), darkMap: srgb(paintColor('m2', [54, 58, 64])),
+      paintMap: srgb(powderCoat('m1', [122, 127, 134])), frameMap: srgb(powderCoat('frame', [138, 143, 149])), darkMap: srgb(paintColor('m2', [54, 58, 64])),
       compMap: srgb(mottle('comp', [60, 64, 70], 9, 2)), flockMap: srgb(mottle('flock', [68, 69, 74], 9, 3)),
       fabMap: srgb(mottle('fab', [58, 62, 68], 7, 3)), leaMap: srgb(mottle('lea', [58, 60, 65], 8, 2)),
-      metalR: wearRoughness('metal', 0.42, 50), frameR: wearRoughness('frame', 0.5, 46), metal2R: wearRoughness('metal2', 0.52, 44), aluR: wearRoughness('alu', 0.38, 50),
+      metalR: satinRoughness('metal', 0.5), frameR: satinRoughness('frame', 0.5), metal2R: wearRoughness('metal2', 0.52, 44), aluR: wearRoughness('alu', 0.38, 50),
       leaR: wearRoughness('lea', 0.62, 50), perfR: wearRoughness('perfR', 0.5, 40),
       compR: fingerprints('compR', 0.78, 14), mbR: fingerprints('mbR', 0.95, 10), bezR: fingerprints('bezR', 0.46, 30), panR: fingerprints('panR', 0.66, 8),
       wallCol: wp.col, wallN: wp.normal, hexCol: hp.col, hexN: hp.normal,
@@ -473,15 +487,14 @@ export function makeMaterials(): CockpitMaterials {
     };
   });
   const { paintN, brushN, grainN, flockN, paintMap, frameMap } = T;
-  // marcos: pintura satinada gris acero con piel de naranja, mugre y desconchados (los bordes gastados: colores por vértice).
+  // marcos, nodos y carcasas: pintura en polvo satinada gris acero con piel de naranja (los bordes gastados: colores por vértice).
   // La pintura no es metálica: con metalness alto el color salía casi todo del reflejo del entorno de la cabina (un mapa
   // genérico que no tiene lo que rodea a cada pieza) y se veía cromado.
   const metal = withEnv(new THREE.MeshStandardMaterial({ map: paintMap, roughness: 1, roughnessMap: T.metalR, metalness: 0.04, normalMap: paintN, normalScale: new THREE.Vector2(0.35, 0.35) }), 1.0);
-  // miembros barridos: pintura satinada sobre la estructura, con lotes, grasa y desconchados (frameMap), piel de naranja,
-  // brillo gastado por zonas y el desgaste de aristas y la oclusión del sello en colores por vértice. Fue aluminio
-  // anodizado cepillado (metalness 0,78, rugosidad en vetas): sobre perfiles largos las vetas reflejaban el entorno en
-  // rayas estiradas, y la pieza se leía como cromo sucio. La pintura lisa de antes se leía como plástico: ésta conserva
-  // textura en el color, el relieve y la rugosidad.
+  // miembros barridos: pintura en polvo satinada (powderCoat), piel de naranja, rugosidad pareja y el desgaste de aristas
+  // y la oclusión del sello en colores por vértice. Fue aluminio anodizado cepillado (metalness 0,78, rugosidad en vetas):
+  // sobre perfiles largos las vetas reflejaban el entorno en rayas estiradas y se leía como cromo sucio; después, pintura
+  // con velos de grasa y bandas de lote, que se leían como manchas corridas. La textura queda en el grano y el relieve.
   const frame = withEnv(new THREE.MeshStandardMaterial({ map: frameMap, roughness: 1, roughnessMap: T.frameR, metalness: 0.04, normalMap: paintN, normalScale: new THREE.Vector2(0.4, 0.4), vertexColors: true }), 1.0);
   // anodizado oscuro cepillado (piezas de máquina, gabinetes, consola)
   const metalDark = withEnv(new THREE.MeshStandardMaterial({ map: T.darkMap, roughness: 1, roughnessMap: T.metal2R, metalness: 0.55, normalMap: brushN, normalScale: new THREE.Vector2(0.3, 0.3) }), 1.0);
