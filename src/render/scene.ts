@@ -34,7 +34,7 @@ import { buildStar } from './stars.ts';
 import { WarpTunnel } from './warpTunnel.ts';
 import { transitProgress } from '../ship/warp.ts';
 import type { StarVisual } from './stars.ts';
-import { SkyBackground, buildStarField, StarCorona } from './sky.ts';
+import { SkyBackground, computeStarField, starFieldPoints, StarCorona } from './sky.ts';
 import type { PlanetVisual } from './planets.ts';
 import type { StationModel } from './station.ts';
 import { stationOps, thrustLevel } from '../sim/stationOps.ts';
@@ -46,6 +46,9 @@ const NEAR_LIMIT = 2e4;      // m: hasta acá, escala real
 const COMPRESS = 2e4;        // posición comprimida: r' = NEAR·(1 + ln(r/NEAR))
 
 function compress(d: number) { return d <= NEAR_LIMIT ? d : COMPRESS * (1 + Math.log(d / COMPRESS)); }
+
+/** Diámetro en pantalla (px) hasta el que un cuerpo puede seguir con la variante lejana mientras compila su programa. */
+const FAR_MAX_PX = 24;
 
 export class CockpitScene {
   renderer: THREE.WebGLRenderer;
@@ -545,14 +548,22 @@ export class CockpitScene {
     // hornea la Vía Láctea la primera vez (y si cambia la calidad o se pasa a otro sistema: paralaje de las nubes cercanas)
     // (en la precarga, el programa de horneado se compila en paralelo: ver sky.ts)
     if (!prepareOnly) this.sky.prepare(this.renderer, this.renderScale, sim.u.sys(sid).def.galPos, this.preloading);
-    if (this.starsSys === sid || !sim.u.catalog || !this.sky.densityReady) return;
-    this.starsSys = sid;
-    if (this.stars) { this.scene.remove(this.stars); this.stars.geometry.dispose(); (this.stars.material as THREE.Material).dispose(); }
-    // estrellas puntuales con su magnitud aparente desde este sistema (catálogo + campo sintético), ver sky.ts
-    // (en Media y Baja, la mitad de las estrellas débiles: el grano lo completa el polvo procedural del fondo)
-    this.stars = buildStarField(sim.u.catalog.stars, sim.u.sys(sid).def.galPos, this.sky, this.renderer.getPixelRatio() * this.vpScale, this.renderScale >= 0.95);
-    this.scene.add(this.stars);
+    if (this.starsSys === sid || this.starsJob === sid || !sim.u.catalog || !this.sky.densityReady) return;
+    // estrellas puntuales con su magnitud aparente desde este sistema (catálogo + campo sintético), ver starField.ts
+    // (en Media y Baja, la mitad de las estrellas débiles: el grano lo completa el polvo procedural del fondo).
+    // Se calculan en un Worker; hasta que llegan queda el campo anterior (al cambiar de sistema) o ninguno (en la carga,
+    // que espera por ellas: ver preloadSky)
+    this.starsJob = sid;
+    void computeStarField(sim.u.catalog.stars, sim.u.sys(sid).def.galPos, this.sky.densityMap, this.renderScale >= 0.95).then(data => {
+      if (this.starsJob !== sid) return;   // otro sistema pedido mientras tanto
+      this.starsJob = null; this.starsSys = sid;
+      if (this.stars) { this.scene.remove(this.stars); this.stars.geometry.dispose(); (this.stars.material as THREE.Material).dispose(); }
+      this.stars = starFieldPoints(data, this.renderer.getPixelRatio() * this.vpScale);
+      this.scene.add(this.stars);
+    }, e => { if (this.starsJob === sid) this.starsJob = null; console.warn('campo de estrellas', e); });
   }
+  /** Sistema cuyo campo de estrellas se está calculando (Worker), o null. */
+  private starsJob: string | null = null;
 
   private bodyMesh(b: BodyDef): THREE.Object3D {
     let o = this.bodies.get(b.id);
@@ -578,6 +589,25 @@ export class CockpitScene {
     this.scene.add(o);
     this.bodies.set(b.id, o);
     return o;
+  }
+
+  /**
+   * Cuerpos chicos en pantalla con la variante lejana del planeta (color medio de la superficie, la misma luz) mientras
+   * su programa completo se compila de fondo; listo, pasan al completo para siempre. El de un planeta rocoso tarda
+   * 5–10 s en una placa integrada: antes la precarga lo esperaba aunque el cuerpo fuera un punto (Ascua desde Umbral) y,
+   * ya jugando, cada sistema nuevo trababa el cuadro al dibujarlo. En la precarga no se pide (compite con lo que sí se
+   * ve al entrar): se pide en el primer cuadro del juego. Si el cuerpo crece mucho antes de que esté, se usa el completo.
+   */
+  private pickPlanetMaterial(pv: PlanetVisual, angPx: number) {
+    const { full, far, mesh } = pv;
+    const r = this.renderer;
+    const prog = (r.properties.get(full) as { currentProgram?: { isReady(): boolean } }).currentProgram;
+    if ((prog && prog.isReady()) || angPx > FAR_MAX_PX) { if (mesh.material !== full) mesh.material = full; return; }
+    if (mesh.material !== far) mesh.material = far!;
+    if (prog || this.preloading || r.getRenderTarget() !== null) return;
+    const camera = this.camera.clone(); camera.layers.set(0);
+    mesh.material = full;
+    try { kickSelection(r, this.scene, camera, [mesh]); } finally { mesh.material = far!; }
   }
 
   /** Tormenta de plasma en curso (0…1) y sacudón pendiente, para la cabina y el sonido. */
@@ -661,8 +691,13 @@ export class CockpitScene {
   /** Configura la vista y sus luces sin dibujar ni capturar reflejos. */
   prepareFrame(sim: Simulation) { this.renderFrame(sim, 0, true); }
 
-  /** Avanza sólo el trabajo pendiente del cielo, sin dibujar la vista que todavía se está compilando. */
-  preloadSky(sim: Simulation): boolean { this.buildStars(sim); return this.sky.ready; }
+  /** Avanza sólo el trabajo pendiente del cielo (sin dibujar la vista que todavía se está compilando) y pide el campo de
+   *  estrellas: listo cuando el cielo está horneado y llegaron las estrellas de este sistema. */
+  preloadSky(sim: Simulation): boolean {
+    this.buildStars(sim);
+    const sid = sim.ship.systemId === 'transito' ? sim.warp.transit?.fromSystem ?? 'hr7703' : sim.ship.systemId;
+    return this.sky.ready && (this.starsSys === sid || !sim.u.catalog);
+  }
 
   /** Sólo el precargador dibuja mientras preloading está activo. */
   preloadFrame(sim: Simulation) { this.renderFrame(sim, 0); }
@@ -873,6 +908,7 @@ export class CockpitScene {
       } else o.scale.setScalar(Math.max(b.radius * k, (d * k) * 0.0015 / pxPerRad * 2));
       const pv = this.planetVis.get(b.id);
       if (pv) this.bigBodyPx = Math.max(this.bigBodyPx, angPx);
+      if (pv?.far) this.pickPlanetMaterial(pv, angPx);
       // subdivisión de la esfera según su tamaño en pantalla (al menos el tamaño mínimo con que se dibuja)
       pv?.setLod(Math.max(3, angPx), pxPerRad * b.radius / Math.max(1, d - b.radius)); this.starVis.get(b.id)?.setLod(Math.max(3, Math.hypot(angPx, 2 * STAR_MIN_PX)));
       if (pv && b.parent) {
@@ -1049,6 +1085,28 @@ export class CockpitScene {
     camera.layers.set(COCKPIT_LAYER);
     this.syncCabinDepth(true);
     await compileSelection(this.renderer, this.scene, camera, [this.cockpit.rig, this.cockpit.hud.group], true);
+  }
+
+  /**
+   * Pide, sin esperar, todos los programas de la cabina (las selecciones de prepareView y prepareCabinEffects) y los de
+   * los espejos del parabrisas: el Reflector dibuja la capa de la cabina a un destino de coma flotante, sin curva
+   * fílmica, que es otra variante de cada material y se compilaba sincrónica en el primer cuadro (≈ 2 s; 10 s la
+   * primera vez). La precarga lo llama apenas está armada la escena: los programas (el del planeta rocoso tarda 6–10 s)
+   * se compilan de fondo mientras llegan las estrellas y se suben las texturas. Devuelve los materiales a esperar.
+   */
+  kickCabinPrograms(): Set<THREE.Material> {
+    const r = this.renderer, camera = this.camera.clone(), all = new Set<THREE.Material>();
+    const add = (s: Set<THREE.Material>) => { for (const m of s) all.add(m); };
+    this.syncCabinDepth(true);
+    for (const layer of [0, COCKPIT_LAYER, GLASS_LAYER]) { camera.layers.set(layer); add(kickSelection(r, this.scene, camera)); }
+    camera.layers.set(COCKPIT_LAYER);
+    add(kickSelection(r, this.scene, camera, [this.cockpit.rig, this.cockpit.hud.group], true));
+    const target = r.getRenderTarget();
+    this.eventRT ??= new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType });   // como el del Reflector
+    try { r.setRenderTarget(this.eventRT); add(kickSelection(r, this.scene, camera)); }
+    finally { r.setRenderTarget(target); }
+    r.getContext().flush();   // que el navegador empiece ya, sin esperar al próximo cuadro
+    return all;
   }
 
   /** Vistas ya preparadas (programas y entornos): 'cabina' al entrar; 'ext' y 'sala:<id>' la primera vez que se piden. */

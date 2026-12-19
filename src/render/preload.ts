@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { CockpitScene } from './scene.ts';
 import { frames } from './loadClock.ts';
+import { programsReady } from './shaderWarmup.ts';
 import type { StationRoom } from './stationRoom.ts';
 import type { Simulation } from '../sim/simulation.ts';
 
@@ -94,10 +95,15 @@ export async function preloadGame(scene: CockpitScene, sim: () => Simulation, pr
     await step('Armando el sistema y la nave', 0.05);
     // cielo horneado sin conexión (public/sky) si lo hay para este sistema; si no, se hornea acá (compilación paralela)
     await scene.loadBakedSky(sim());
+    scene.external = false; scene.stationView = null;
     scene.prepareFrame(sim());
-    scene.preloadSky(sim());
+    scene.preloadSky(sim());   // pide el campo de estrellas (Worker)
     // las estaciones se ven por el parabrisas: con su mapa de entorno puesto antes de compilar la cabina
     scene.prepareEnvFormat();
+    // Los programas de la cabina se piden ya y se compilan de fondo mientras llegan las estrellas y suben las texturas:
+    // antes cada paso esperaba al anterior (≈ 10 s de compilación detrás de ≈ 7 s de CPU). prepareView los encuentra
+    // armados y sólo espera lo que falte.
+    const programs = scene.kickCabinPrograms();
 
     await step('Cargando texturas', 0.2);
     await uploadTextures(0.2, 0.5);
@@ -110,6 +116,7 @@ export async function preloadGame(scene: CockpitScene, sim: () => Simulation, pr
     await scene.prepareView(sim());
     await step('Preparando el tablero', 0.85);
     await scene.prepareCabinEffects();
+    await programsReady(scene.renderer, programs);
     await warmFrames(2);
     for (const t of sceneTextures(scene.scene)) {
       try { scene.renderer.initTexture(t); } catch { /* ídem: no bloquear el resto de la precarga */ }

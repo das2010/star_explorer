@@ -15,6 +15,7 @@ async function exercise(fail: boolean) {
     renderer: { initTexture() {}, compileAsync() { throw new Error('compilación global prohibida'); } },
     async loadBakedSky() { return false; },
     prepareEnvFormat() { events.push('env'); },
+    kickCabinPrograms() { assert.equal(this.external, false); events.push('kick'); return new Set<THREE.Material>(); },
     prepareFrame() { assert.equal(this.preloading, true); },
     preloadSky() { return true; },
     async prepareView() {
@@ -39,6 +40,8 @@ async function exercise(fail: boolean) {
     if (!fail) {
       // antes de entrar, sólo la cabina (con el entorno de las estaciones ya puesto)
       assert.ok(events.indexOf('env') < events.indexOf('compile:cabina'));
+      // los programas se piden de entrada (con el entorno ya puesto), antes de esperar la compilación de la vista
+      assert.ok(events.indexOf('env') < events.indexOf('kick') && events.indexOf('kick') < events.indexOf('compile:cabina'));
       assert.ok(events.includes('effects'));
       assert.equal(events.filter(e => e.endsWith(':exterior')).length, 0);
       assert.equal(events.filter(e => e === 'render:cabina').length, 2);

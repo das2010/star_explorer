@@ -100,6 +100,9 @@ if (!(await evaluate('!!window.__dbg').catch(() => false))) die('La página no e
 try {
   await evaluate(`(async () => { const D = window.__dbg; const wait = ms => new Promise(r => setTimeout(r, ms)); ${body}\n })()`);
   tick('preset listo');
+  // el campo de estrellas se calcula en un Worker (sky.ts): sin precarga, el primer cuadro compila todo y la respuesta
+  // llega tarde; la captura espera a que esté (a lo sumo 90 s)
+  await evaluate(`(async () => { const S = window.__dbg.scene; for (let i = 0; i < 900 && S.starsJob; i++) { await window.__dbg.frames(1, 16); await new Promise(r => setTimeout(r, 100)); } })()`);
   if (EXTRA) await evaluate(`(async () => { const D = window.__dbg; ${EXTRA}\n })()`);
   // dejar que carguen texturas y shaders, y avanzar cuadros reales
   await sleep(1500);

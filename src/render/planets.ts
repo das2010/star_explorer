@@ -387,6 +387,7 @@ uniform float uMaps; uniform sampler2D uDay, uLights, uWater, uClouds2, uTopo, u
 uniform float uMapK, uTopoMin, uTopoSpan, uTopoOn, uPartial; uniform vec2 uTopoTexel;
 uniform float uScat; uniform vec3 uSkyCol, uCamObj; uniform float uDetail;
 uniform float uHex, uLocalK, uObl;
+uniform vec3 uFarCol;
 varying vec3 vObj; varying vec3 vNw; varying vec3 vPw; varying float vScale; varying vec3 vEastW; varying vec3 vNorthW;
 ${NOISE}
 #ifdef RINGS
@@ -462,6 +463,11 @@ void main(){
   vec3 cloudPert = vec3(0.0); float cloudA = 0.0, cloudThick = 0.0;   // nubes de la Tierra: relieve de los topes, opacidad y espesor
   float cloudH = 0.0, cloudDet = 0.0;                                   // altura de los topes con el detalle procedural y el detalle
   float hN = 0.0; vec3 gCr = vec3(0.0);   // la altura sin los cráteres (va por derivadas de pantalla) y la pendiente analítica de los cráteres
+#ifdef FAR
+  // de lejos (unos pocos píxeles) la superficie es su color medio: la luz, la fase, la atmósfera y la exposición son
+  // las mismas. Se usa sólo mientras el programa completo de ese cuerpo se compila de fondo (ver buildPlanet)
+  col = uFarCol;
+#else
 #ifdef GAS
   {
     // gaseoso: bandas zonales deformadas por turbulencia; los vientos arrastran cada latitud a distinta velocidad
@@ -974,6 +980,7 @@ void main(){
 #endif
   }
 #endif
+#endif
 #ifdef EARTH
   hN = h;
 #else
@@ -1432,6 +1439,8 @@ export function sphereLod(radius: number, diamPx: number, maxSeg: number): THREE
 
 export interface PlanetVisual {
   mesh: THREE.Mesh;
+  /** El material completo del cuerpo y, si tiene, la variante lejana (color medio de la superficie). */
+  full: THREE.ShaderMaterial; far: THREE.ShaderMaterial | null;
   /** Tamaño en pantalla (diámetro, px): elige la subdivisión de la esfera y de su atmósfera. */
   setLod(diamPx: number, surfPx?: number): void;
   /** sunDir: dirección del cuerpo a su estrella (mundo) · sunCol: color×intensidad · fill: luz del planeta padre (lunas). */
@@ -1651,6 +1660,15 @@ function requestUltra(id: string, files: Record<string, string>, apply: (u: stri
   }
 }
 
+/** Color medio del disco de un cuerpo procedural: las mismas mezclas de la paleta que hace el sombreador, con los
+ *  valores típicos de sus ruidos (la variante lejana, de pocos píxeles). */
+function farColor(L: { kind: number; c: RGB[] }): RGB {
+  const [c0, c1, c2, c3] = L.c, mix = (a: RGB, b: RGB, t: number): RGB => [0, 1, 2].map(i => a[i] + (b[i] - a[i]) * t) as RGB;
+  if (L.kind === 2) return mix(mix(mix(c0, c1, 0.5), c2, 0.14), c3, 0.09);   // bandas claras y oscuras, manchas
+  if (L.kind === 1) return mix(c0, c1, 0.2);                                  // hielo: casi todo claro
+  return mix(mix(c2, c0, 0.6), c1, 0.18);                                     // regiones claras y oscuras, relieve
+}
+
 export function buildPlanet(b: BodyDef): PlanetVisual {
   const L = lookFor(b);
   const earth = L.maps === 'earth', bm = earth ? undefined : BODY_MAPS[b.id], moon = !!bm;
@@ -1684,6 +1702,7 @@ export function buildPlanet(b: BodyDef): PlanetVisual {
     uHex: { value: b.look?.type === 'saturn' ? 1 : 0 }, uLocalK: { value: L.kind === 2 && bm ? (b.look?.type === 'saturn' ? 3.2 : 1.6) : 1 },
     uRingIn: { value: L.rings?.inner ?? 0 }, uRingOut: { value: L.rings?.outer ?? 0 }, uRingK: { value: L.rings?.k ?? 0 }, uRingStyle: { value: L.rings?.style ?? 0 },
     uObl: { value: obl },
+    uFarCol: { value: v3(farColor(L)) },
   };
   // variantes del sombreador por clase (sólo el código que usa cada cuerpo: compila más rápido y ocupa menos registros)
   const defines: Record<string, number> = {};
@@ -1709,6 +1728,11 @@ export function buildPlanet(b: BodyDef): PlanetVisual {
   // cada luna compilaba su propio programa idéntico (13–17 s en una placa integrada, sin pasar por la caché de programas
   // de Chrome, que es por código fuente). Con un nombre común por variante se compila una vez; el cuerpo queda en userData.
   mat.name = 'planeta'; mat.userData.body = b.id;
+  // Variante lejana (#define FAR, ver el sombreador): un programa liviano, común a todos los sólidos y otro a todos los
+  // gaseosos, para los cuerpos que se ven de unos pocos píxeles mientras su programa completo (≈ 5–10 s en una placa
+  // integrada) se compila de fondo. Los cuerpos con mapas (sus colores medios están en la imagen) y la Tierra no la usan.
+  const far = earth || bm ? null : new THREE.ShaderMaterial({ uniforms, defines: L.kind === 2 ? { FAR: 1, GAS: 1 } : { FAR: 1 }, vertexShader: VERT, fragmentShader: FRAG });
+  if (far) { far.name = 'planeta lejano'; far.userData.body = b.id; }
   const mesh = new THREE.Mesh(sphereLod(1, 4000, 160), mat);
   const lods: [THREE.Mesh, number, number][] = [[mesh, 1, 160]];   // malla, radio, subdivisión máxima
   // la cámara en el marco del cuerpo (paralaje de las nubes de la Tierra)
@@ -1765,7 +1789,7 @@ export function buildPlanet(b: BodyDef): PlanetVisual {
   const qInv = new THREE.Quaternion();
   let lodPx = -1, lodFlag = PERF.planetLod;
   return {
-    mesh,
+    mesh, full: mat, far,
     setLod(diamPx: number, surfPx = 0) {
       // mapa máximo: cerca y con la opción encendida; al alejarse (con histéresis) vuelve el normal. surfPx: píxeles por
       // radián de superficie junto a la cámara (pxPorRad × R / altura); un texel del mapa normal abarca 2π/ancho radianes
