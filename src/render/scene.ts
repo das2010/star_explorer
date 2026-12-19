@@ -214,6 +214,18 @@ export class CockpitScene {
   private interiorHide: THREE.Object3D[] | null = null;
   /** Máscara de profundidad: los vidrios escriben el plano lejano, así el interior pasa el test sólo bajo su geometría. */
   private glassDepthMask: THREE.ShaderMaterial | null = null;
+  /** Marca en el esténcil los vidrios visibles de la cabina (vista exterior): ver passes(). */
+  private glassStencil: THREE.MeshBasicMaterial | null = null;
+  private interiorMats: THREE.Material[] | null = null;
+  /** Materiales de lo que se dibuja de la cabina vista desde afuera (se recogen una vez: el modelo no cambia). */
+  private interiorMaterials(): THREE.Material[] {
+    if (!this.interiorMats) {
+      const set = new Set<THREE.Material>();
+      this.cockpit.rig.traverse(o => { const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined; if (m) for (const x of Array.isArray(m) ? m : [m]) set.add(x); });
+      this.interiorMats = [...set];
+    }
+    return this.interiorMats;
+  }
   /** Prepasada de profundidad de la cabina (sólo piezas opacas) y la lista de lo que no debe tapar en ella. */
   private prepassMat = new THREE.MeshBasicMaterial({ colorWrite: false });
   /** Cabina y salas sin profundidad logarítmica (ver cabinDepth.ts); la vista externa vuelve a la logarítmica. */
@@ -1657,15 +1669,34 @@ export class CockpitScene {
           vertexShader: 'void main(){ gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
           fragmentShader: `void main(){ gl_FragDepth = ${this.floatDepth ? '0.0' : '1.0'}; }`,
         });
+        // Con esténcil, la máscara es exacta: sin él, el plano lejano se escribía en todo el vidrio aunque el casco lo
+        // tapara (un vidrio del otro lado, visto a través del casco cercano) y el interior pasaba en cualquier píxel donde
+        // quedara delante del casco: las paredes, el techo y el mamparo de la cabina, que en las esquinas superiores salen
+        // unos centímetros del carenado redondeado, asomaban como planos negros. Ahora (1) los vidrios marcan el esténcil
+        // sólo donde se ven (prueba de profundidad normal), (2) ahí se borra la profundidad y (3) el interior se dibuja
+        // sólo donde está marcado. El lienzo y el búfer propio lo traen (PERF.mainStencil); si faltara, queda lo anterior.
+        const tgt = r.getRenderTarget(), useStencil = tgt ? tgt.stencilBuffer : true;
         this.camera.layers.set(GLASS_LAYER);
+        if (useStencil) {
+          this.glassStencil ??= new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, side: THREE.DoubleSide,
+            stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp });
+          this.glassDepthMask.stencilWrite = true; this.glassDepthMask.stencilWriteMask = 0;
+          this.glassDepthMask.stencilRef = 1; this.glassDepthMask.stencilFunc = THREE.EqualStencilFunc;
+          r.clearStencil();
+          this.scene.overrideMaterial = this.glassStencil;
+          r.render(this.scene, this.camera);
+        }
         this.scene.overrideMaterial = this.glassDepthMask;
         r.render(this.scene, this.camera);
         this.scene.overrideMaterial = null;
         const was = this.interiorHide.map(o => o.visible);
         this.interiorHide.forEach(o => { o.visible = false; });
         this.cockpit.rig.visible = true;
+        const mats = useStencil ? this.interiorMaterials() : [];
+        for (const m of mats) { m.stencilWrite = true; m.stencilWriteMask = 0; m.stencilRef = 1; m.stencilFunc = THREE.EqualStencilFunc; }
         this.camera.layers.set(COCKPIT_LAYER);
-        r.render(this.scene, this.camera);
+        try { r.render(this.scene, this.camera); }
+        finally { for (const m of mats) { m.stencilWrite = false; m.stencilWriteMask = 0xff; m.stencilFunc = THREE.AlwaysStencilFunc; } }
         this.cockpit.rig.visible = false;
         this.interiorHide.forEach((o, i) => { o.visible = was[i]; });
       }
