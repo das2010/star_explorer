@@ -73,3 +73,16 @@ export function horneroWindowCorners(): V[][] {
 export function horneroWindowsAt(eye: V): V[][] {
   return horneroWindowCorners().map(p => p.map(q => q.add(eye)));
 }
+/** Pies del poliedro de la cabina de la Hornero (marco de los ojos; los de y ≠ 0 van a los dos lados): junto con las
+ *  ventanas arman la cáscara convexa que es a la vez el morro por fuera (hornero.ts) y el casco por dentro
+ *  (cockpit/horneroShell.ts). Todos quedan del lado de adentro de cada vidrio. Los de z = −1,05 bajan al piso de la
+ *  cabina (por fuera quedan dentro del lomo del morro). */
+export const HORNERO_FEET: [number, number, number][] = [
+  [-0.4, 0, 0.62], [-0.4, 0.7, 0.58], [-0.6, 0.95, 0.38], [-1.2, 0, 0.8], [-1.2, 0.85, 0.72], [-1.2, 1.1, 0.3], [-1.2, 1.35, -0.7],
+  [1.06, 0, -0.3], [1.02, 0.58, -0.35], [0.62, 1.09, -0.5], [-0.1, 1.24, -0.7],
+  [1.06, 0, -1.05], [0.95, 1.15, -1.05], [-1.2, 1.35, -1.05], [-1.2, 0, -1.05],
+];
+/** Los pies llevados al marco de la nave (ojos en `eye`), con los dos lados. */
+export function horneroFeetAt(eye: V): V[] {
+  return HORNERO_FEET.flatMap(([x, y, z]) => (y ? [V3(x, y, z), V3(x, -y, z)] : [V3(x, y, z)]).map(p => p.add(eye)));
+}

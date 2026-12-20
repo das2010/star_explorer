@@ -25,7 +25,7 @@ import { LAMP_K, lampColor, pointLamp, markerLights, type Marker } from './artif
 import { applyExteriorFill, setExteriorFill } from './depot.ts';
 import { microDetail, carbonTextures, dishTexture, radiatorPBR, foilPBR, nozzleOuterPBR, nozzleHeatProfile, heatGlow, hullPaintPBR, stencilAtlas } from './exteriorFx.ts';
 import { canvas, rng, strut, goreLoft, decalStrip, betaClothTextures, nozzleInnerTextures, GLASS_LAYER, type ShipExterior, type Station } from './exterior.ts';
-import { horneroWindowsAt } from './cabinWindows.ts';
+import { horneroWindowsAt, horneroFeetAt } from './cabinWindows.ts';
 import type { Simulation } from '../sim/simulation.ts';
 import { SHIP, SHIPS } from '../ship/config.ts';
 
@@ -173,11 +173,8 @@ export function buildHorneroExterior(): ShipExterior {
   // cabina: el poliedro convexo de las ventanas (seis en fila, en ángulo, y dos cenitales), con pies hundidos en el lomo (todos del lado
   // de adentro de cada vidrio: si no, el casco tapa el vidrio)
   const panes = horneroWindowsAt(EYE);
-  const feetRel: [number, number, number][] = [
-    [-0.4, 0, 0.62], [-0.4, 0.7, 0.58], [-0.6, 0.95, 0.38], [-1.2, 0, 0.8], [-1.2, 0.85, 0.72], [-1.2, 1.1, 0.3], [-1.2, 1.35, -0.7],
-    [1.06, 0, -0.3], [1.02, 0.58, -0.35], [0.62, 1.09, -0.5], [-0.1, 1.24, -0.7],
-  ];
-  const feet = feetRel.flatMap(([x, y, z]) => (y ? [V3(x, y, z), V3(x, -y, z)] : [V3(x, y, z)]).map(p => p.add(EYE)));
+  // (las ventanas y los pies salen de cabinWindows.ts: la cabina por dentro arma la misma cáscara)
+  const feet = horneroFeetAt(EYE);
   {
     const pts = [...panes.flat(), ...feet];
     const hull = new ConvexGeometry(pts);

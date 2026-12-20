@@ -53,7 +53,7 @@ export function addCabinDetails(ctx: DetailCtx): { domeMat: THREE.MeshStandardMa
     drawCard = (x: CanvasRenderingContext2D, model: string) => {
       x.fillStyle = '#e9e6dc'; x.fillRect(0, 0, 256, 340);
       x.fillStyle = '#1d2a44'; x.font = '700 20px "Segoe UI", sans-serif'; x.fillText('LISTA · ACOPLE', 16, 34);
-      x.fillStyle = '#7a1d14'; x.font = '600 12px "Segoe UI", sans-serif'; x.fillText(model === 'albatros' ? 'ALBATROS ECL-2 · REV. 2' : 'GOLONDRINA ECV-7 · REV. 4', 16, 54);
+      x.fillStyle = '#7a1d14'; x.font = '600 12px "Segoe UI", sans-serif'; x.fillText(model === 'albatros' ? 'ALBATROS ECL-2 · REV. 2' : model === 'hornero' ? 'HORNERO ECM-4 · REV. 1' : 'GOLONDRINA ECV-7 · REV. 4', 16, 54);
       x.strokeStyle = '#1d2a44'; x.lineWidth = 1;
       const items = ['Lidar ENCENDIDO', 'Radiadores DESPLEGADOS', 'Asistente APROXIMACIÓN', 'Velocidad < 0,35 m/s', 'Ángulo < 10°', 'Captura blanda', 'Retracción · pestillos', 'Presión igualada', 'Abrir escotilla'];
       items.forEach((t, i) => { const y = 84 + i * 27; x.strokeRect(16, y - 12, 12, 12); if (i < 3) { x.beginPath(); x.moveTo(18, y - 6); x.lineTo(22, y - 2); x.lineTo(27, y - 11); x.stroke(); } x.fillStyle = '#20242c'; x.font = '500 14px "Segoe UI", sans-serif'; x.fillText(t, 36, y - 1); });
@@ -153,10 +153,17 @@ export function addCabinDetails(ctx: DetailCtx): { domeMat: THREE.MeshStandardMa
         x.beginPath(); x.moveTo(30, 122); x.quadraticCurveTo(80, 104, 120, 124); x.quadraticCurveTo(128, 116, 136, 124); x.quadraticCurveTo(176, 104, 226, 122); x.quadraticCurveTo(176, 118, 140, 136); x.lineTo(132, 150); x.lineTo(124, 136); x.quadraticCurveTo(80, 118, 30, 122); x.fill();
         x.fillStyle = '#7fa6c9'; x.beginPath(); x.arc(196, 174, 10, 0, 7); x.fill();   // Neptuno
         x.fillStyle = '#4a7fc0'; x.beginPath(); x.arc(62, 172, 7, 0, 7); x.fill();     // Tierra
+      } else if (model === 'hornero') {
+        // hornero: el nido de barro (cúpula con su entrada) y el pájaro parado arriba
+        x.fillStyle = '#b07a4a'; x.beginPath(); x.ellipse(128, 160, 62, 40, 0, Math.PI, 0); x.lineTo(190, 172); x.lineTo(66, 172); x.closePath(); x.fill();
+        x.fillStyle = '#0b1224'; x.beginPath(); x.ellipse(110, 158, 12, 15, 0, 0, 7); x.fill();
+        x.fillStyle = '#e8eef4'; x.beginPath(); x.ellipse(132, 106, 20, 11, -0.2, 0, 7); x.fill(); x.beginPath(); x.arc(152, 96, 8, 0, 7); x.fill();
+        x.beginPath(); x.moveTo(158, 95); x.lineTo(170, 97); x.lineTo(158, 99); x.fill(); x.beginPath(); x.moveTo(114, 108); x.lineTo(96, 116); x.lineTo(116, 114); x.fill();
+        x.strokeStyle = '#e8eef4'; x.lineWidth = 3; x.beginPath(); x.moveTo(130, 116); x.lineTo(128, 122); x.moveTo(138, 116); x.lineTo(140, 122); x.stroke();
       } else {
         x.beginPath(); x.moveTo(60, 140); x.quadraticCurveTo(110, 100, 128, 128); x.quadraticCurveTo(150, 90, 200, 96); x.quadraticCurveTo(160, 120, 140, 140); x.lineTo(170, 182); x.lineTo(128, 150); x.quadraticCurveTo(100, 160, 60, 140); x.fill();   // golondrina
       }
-      x.fillStyle = '#c9a23a'; x.font = '700 22px "Segoe UI", sans-serif'; x.textAlign = 'center'; x.fillText(model === 'albatros' ? 'ALBATROS' : 'GOLONDRINA', 128, 62); x.font = '600 16px "Segoe UI", sans-serif'; x.fillText(model === 'albatros' ? 'TIERRA · NEPTUNO' : 'HR 7703 · GJ 784', 128, 214);
+      x.fillStyle = '#c9a23a'; x.font = '700 22px "Segoe UI", sans-serif'; x.textAlign = 'center'; x.fillText(model === 'albatros' ? 'ALBATROS' : model === 'hornero' ? 'HORNERO' : 'GOLONDRINA', 128, 62); x.font = '600 16px "Segoe UI", sans-serif'; x.fillText(model === 'albatros' ? 'TIERRA · NEPTUNO' : model === 'hornero' ? 'UMBRAL · SELENE · L1' : 'HR 7703 · GJ 784', 128, 214);
     };
     patch = canvasTexture(256, 256, x => drawPatch(x, 'golondrina'));
     placed(new THREE.CircleGeometry(0.05, 32), new THREE.MeshStandardMaterial({ map: patch, roughness: 0.85 }), R.r, R.u, R.n, V3(-0.45, -0.9555, -0.25));
