@@ -20,14 +20,15 @@ import type { StationModel } from './station.ts';
 import { canvas, rng, betaClothTextures, hullTextures, decalTexture, strut } from './exterior.ts';
 import { radiatorPBR, foilPBR, solarCells, solarBackTex, microDetail, dishTexture } from './exteriorFx.ts';
 import { mergeStatic } from './merge.ts';
-import { lampColor, LAMP_K, spotLamp, markerLights, type Marker, type MarkerKind } from './artificialLight.ts';
-import { SHIPS } from '../ship/config.ts';
+import { lampColor, LAMP_K, spotLamp, markerLights, ledLensMaterial, floodlightParts, type Marker, type MarkerKind } from './artificialLight.ts';
+import { ALB, serviceInterface, serviceStateKey, type DockedShip } from '../ship/service.ts';
+import { ARM, DEPOT, ArmSequencer, planPort, zonesFor, serviceJobs, type ArmState, type Job, type PortPlan, type Prep } from '../ship/armPlan.ts';
 
-export const DEPOT_PORT_Z = 45;
+export { DEPOT_PORT_Z } from '../ship/armPlan.ts';
 /** Agarre normalizado de los tanques desmontables de la Albatros, en el marco de la nave: x de la base (hacia proa, del
- *  lado del depósito con la nave acoplada, donde llega el brazo) y radio de la cara de la placa desde el eje de la nave
- *  (anillo de tanques a 10,5 m, tanque de 2,57 m, placa de 8 cm). El brazo del depósito apunta exactamente ahí. */
-export const TANK_GRIP_X = 11.5, TANK_GRIP_R = 10.5 + 2.57 + 0.08;
+ *  lado del depósito con la nave acoplada, donde llega el brazo) y radio de la cara de la placa desde el eje de la nave.
+ *  Es el puerto de carga de esos tanques (ship/service.ts, de donde salen las medidas): el brazo apunta exactamente ahí. */
+export const TANK_GRIP_X = ALB.GRIP_X, TANK_GRIP_R = ALB.GRIP_R;
 
 type V = THREE.Vector3;
 const P = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
@@ -405,7 +406,7 @@ export function buildDepotModel(): StationModel {
   const label = (tex: THREE.Texture) => new THREE.MeshStandardMaterial({ map: tex, transparent: true, roughness: 0.75, polygonOffset: true, polygonOffsetFactor: -2, side: THREE.DoubleSide, depthWrite: false });
 
   // ══════════════ celosía central ══════════════
-  const TW = 1.6, TZ0 = -40, TZ1 = 40, BAY = 4;
+  const TW = DEPOT.TW, TZ0 = -40, TZ1 = 40, BAY = 4;
   const corner = [P(TW, TW, 0), P(-TW, TW, 0), P(-TW, -TW, 0), P(TW, -TW, 0)];
   const cAt = (i: number, z: number) => P(corner[(i + 4) % 4].x, corner[(i + 4) % 4].y, z);
   for (let i = 0; i < 4; i++) add(strut(cAt(i, TZ0 - 0.3), cAt(i, TZ1 + 0.3), 0.11, M.truss, 10));
@@ -429,7 +430,7 @@ export function buildDepotModel(): StationModel {
   for (let z = 6; z < 36; z += 8) { const bel = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.4, 16), M.alu); bel.rotation.x = Math.PI / 2; bel.position.set(0.85, 0.85, z); add(bel); }
 
   // ══════════════ nodo de transferencia y adaptador de acople ══════════════
-  const NZ0 = 34.4, NZ1 = 43.6, NR = 2.2;
+  const { NZ0, NZ1, NR } = DEPOT;   // (medidas compartidas con el brazo: ship/armPlan.ts)
   cylZ(NZ0 + 0.6, NZ1, NR, NR, M.hull, 48);
   cylZ(NZ0, NZ0 + 0.6, 1.5, NR, M.hull, 48);
   cylZ(NZ1, 44.4, NR, 1.35, M.hull, 48);
@@ -453,17 +454,24 @@ export function buildDepotModel(): StationModel {
     const lbl = label(decalTexture([{ text: 'DEPÓSITO DE PROPELENTE', size: 120, color: '#1d2836', weight: 800 }, { text: 'LH₂  ·  N₂H₄  ·  SIN TRIPULACIÓN  ·  NO ACERCARSE SIN PERMISO', size: 46, color: '#8a2a1a', weight: 700 }], 2048, 300));
     for (const th of [90 * DEG, -90 * DEG]) add(new THREE.Mesh(zStrip(0, 0, NR + 0.012, th, 35.6, 43.2, 0.62), lbl));
   }
-  // focos de aproximación del nodo: cuatro cajas sobre el anillo de proa apuntadas a la nave acoplada
-  const portFloods: THREE.SpotLight[] = [];
+  // focos de aproximación del nodo: cuatro focos orientables sobre el anillo de proa (el mismo modelo que los de las
+  // estaciones tripuladas: carcasa con aletas, horquilla y lente de LEDs), apuntados a la nave acoplada; la horquilla
+  // se fija al anillo y el foco entero (lente incluida) gira hacia la nave
+  const portFloods: THREE.SpotLight[] = [], FK = 1.7, floodLens = ledLensMaterial(2.2);
+  const floodGeo = floodlightParts().map(({ g, mat }) => ({ g: g.scale(FK, FK, FK), m: mat === 'lens' ? floodLens : M[mat] }));
   for (let k = 0; k < 4; k++) {
-    const a = (45 + k * 90) * DEG, p = pol(a, NR + 0.3, 43.7);
-    const fx = box(p, 0.42, 0.42, 0.34, M.dark, 0.05); fx.quaternion.setFromUnitVectors(P(0, 0, 1), pol(a, 0.25, 1).normalize());
-    const lens = new THREE.Mesh(new THREE.CircleGeometry(0.15, 16), M.lamp); lens.position.copy(p).add(P(0, 0, 0.18)); add(lens);
-    markers.push({ p: p.clone().add(P(0, 0, 0.25)), color: lampColor(LAMP_K.runway).getHex(), size: 0.16, kind: 0 });
+    const a = (45 + k * 90) * DEG, up = pol(a, 1, 0), base = pol(a, NR + 0.09, 43.7);
+    const c = base.clone().addScaledVector(up, 0.21 * FK), tgt = pol(a, 4.6, 58), aim = tgt.clone().sub(c).normalize();
+    const ax = up.clone().cross(aim).normalize(), ay = aim.clone().cross(ax).normalize();
+    const fl = new THREE.Group(); fl.position.copy(c); fl.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(ax, ay, aim));
+    for (const { g, m } of floodGeo) fl.add(new THREE.Mesh(g, m));
+    add(fl);
+    const front = c.clone().addScaledVector(aim, 0.1 * FK + 0.02);
+    markers.push({ p: front, color: lampColor(LAMP_K.runway).getHex(), size: 0.16, kind: 0, n: aim.clone() });
     if (k === 1 || k === 3) {
       // (la nave acoplada queda a pocos metros: más fuerte la quema)
       const sl = spotLamp(LAMP_K.flood, null, 0, 70, 0.7, 0.9);
-      sl.position.copy(p).add(P(0, 0, 0.3)); sl.target.position.copy(pol(a, 4.6, 58));
+      sl.position.copy(front); sl.target.position.copy(tgt);
       group.add(sl, sl.target); portFloods.push(sl);
     }
   }
@@ -481,8 +489,8 @@ export function buildDepotModel(): StationModel {
   }
   // esferas de hidracina a los costados del nodo (titanio con manta dorada), con su línea
   for (const s of [1, -1]) {
-    const c = P(0, s * 3.75, 36.8);
-    const sph = new THREE.Mesh(new THREE.SphereGeometry(1.25, 32, 20), M.gold); sph.position.copy(c); add(sph);
+    const c = P(0, s * DEPOT.N2H4_Y, DEPOT.N2H4_Z);
+    const sph = new THREE.Mesh(new THREE.SphereGeometry(DEPOT.N2H4_R, 32, 20), M.gold); sph.position.copy(c); add(sph);
     ringZ(36.8, 1.27, 0.05, M.dark, 0, s * 3.75, 48);
     for (const dz of [-0.9, 0.9]) add(strut(c.clone().add(P(0, -s * 1.0, dz)), P(0, s * (NR - 0.05), 36.8 + dz * 1.4), 0.07, M.alu));
     add(strut(c.clone().add(P(0.5, -s * 0.9, 0.6)), P(0.6, s * 1.2, 41.0), 0.05, M.alu, 8));
@@ -490,15 +498,15 @@ export function buildDepotModel(): StationModel {
   }
 
   // ══════════════ cargador de tanques desmontables (los de la Albatros) ══════════════
-  const TR = 2.57, TL = 32, MAG_R = 6.5, MZ0 = 2.2, MZ1 = MZ0 + TL, MZC = (MZ0 + MZ1) / 2;
+  const { TR, TL, MAG_R, MZ0 } = DEPOT, MZ1 = MZ0 + TL, MZC = (MZ0 + MZ1) / 2;
   const tankGeo = new THREE.CapsuleGeometry(TR, TL - 2 * TR, 10, 40);
   const bandGeo = new THREE.CylinderGeometry(TR + 0.03, TR + 0.03, 0.45, 40, 1, true);
   const bands = [MZC - 11, MZC, MZC + 11];
   const tr = rng(311);
   const nearestCorner = (a: number) => { let best = 0, bd = 9; for (let i = 0; i < 4; i++) { const ca = Math.atan2(corner[i].y, corner[i].x); let d = Math.abs(Math.atan2(Math.sin(a - ca), Math.cos(a - ca))); if (d < bd) { bd = d; best = i; } } return best; };
-  const MAG_EMPTY = 270;   // un puesto vacío: su tanque ya se entregó
+  const { MAG_EMPTY } = DEPOT;   // un puesto vacío: su tanque ya se entregó
   for (let k = 0; k < 6; k++) {
-    const deg = 30 + k * 60, a = deg * DEG, d = pol(a, 1, 0), cx = d.x * MAG_R, cy = d.y * MAG_R;
+    const deg = DEPOT.MAG_DEG[k], a = deg * DEG, d = pol(a, 1, 0), cx = d.x * MAG_R, cy = d.y * MAG_R;
     const full = deg !== MAG_EMPTY;
     if (full) {
       const m = new THREE.Mesh(tankGeo, (() => { const mm = M.tank.clone(), age = tr(); mm.color.setRGB(1.04 - 0.03 * age, 1.03 - 0.06 * age, 1.02 - 0.12 * age); const sk = tankSkin().clone(); sk.offset.set(k / 6 + 0.1, 0); mm.map = sk; mm.bumpMap = null; const nq = tankQuilt().clone(); nq.offset.copy(sk.offset); mm.normalMap = nq; mm.normalScale.set(0.9, 0.9); microDetail(mm, { mode: 2, freq: 3, amp: 0.05, near: 2, far: 14, rough: 0.35 }); return mm; })());
@@ -643,14 +651,24 @@ export function buildDepotModel(): StationModel {
   }
 
   // ══════════════ brazo robótico ══════════════
-  // pedestal en el costado −X del nodo; dos plumas de 18 m y la muñeca con el efector (2,6 m). Acoplada la nave,
-  // va y viene entre los dos tanques del costado de la nave que da al brazo; sin nave, queda plegado contra el cargador.
-  const L1 = 18, L2 = 18, LW = 2.6;
-  const S = P(-3.9, 0, 40.2);
-  box(P(-2.75, 0, 40.2), 1.4, 1.3, 1.6, M.node, 0.08);
-  add(strut(P(-2.2, 0.5, 38.6), P(-3.4, 0.3, 39.6), 0.08, M.alu)); add(strut(P(-2.2, -0.5, 38.6), P(-3.4, -0.3, 39.6), 0.08, M.alu));
+  // Dos plumas de 18 m y la muñeca con el efector (2,6 m), con el hombro sobre un carro que recorre un riel circular
+  // alrededor del nodo: la base gira hasta el ángulo de cada puerto de carga de la nave acoplada (ship/armPlan.ts
+  // planifica cada camino sin tocar la nave ni el depósito). Sin nave, queda plegado en el costado −X.
+  const { L1, L2, LW } = ARM;
+  // riel: tubo circular sobre doce ménsulas tomadas al aro del nodo (entre los pasamanos y lejos de los rótulos)
+  add(new THREE.Mesh(new THREE.TorusGeometry(ARM.RAIL_R, 0.12, 12, 96), M.alu)).position.z = ARM.RAIL_Z;
+  add(new THREE.Mesh(new THREE.TorusGeometry(ARM.RAIL_R - 0.16, 0.05, 6, 96), M.dark)).position.z = ARM.RAIL_Z - 0.1;
+  for (let k = 0; k < 12; k++) { const a = (15 + 30 * k) * DEG;
+    add(strut(pol(a, DEPOT.NR - 0.05, ARM.RAIL_Z - 0.35), pol(a, ARM.RAIL_R - 0.1, ARM.RAIL_Z - 0.05), 0.06, M.alu, 8));
+    box(pol(a, DEPOT.NR + 0.05, ARM.RAIL_Z - 0.35), 0.22, 0.22, 0.14, M.dark, 0.03, true); }
   const armG = new THREE.Group(); armG.name = 'depot-arm'; group.add(armG);
-  const turret = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.6, 0.9, 24), M.alu); turret.position.copy(S).add(P(-0.25, 0, 0)); turret.rotation.z = Math.PI / 2; armG.add(turret);
+  // carro: abraza el riel (ruedas arriba y abajo), lleva el motor de la base y la torreta del hombro hacia afuera
+  const carriage = new THREE.Group(); armG.add(carriage);
+  { const body = new THREE.Mesh(roundedBoxGeometry(0.9, 1.3, 0.95, 2, 0.08), M.node); body.position.set(ARM.RAIL_R + 0.12, 0, ARM.RAIL_Z); carriage.add(body);
+    for (const sy of [-0.45, 0.45]) for (const sz of [-1, 1]) { const w = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.12, 14), M.dark); w.rotation.x = Math.PI / 2; w.position.set(ARM.RAIL_R - 0.02, sy, ARM.RAIL_Z + sz * 0.2); carriage.add(w); }
+    const mot = new THREE.Mesh(roundedBoxGeometry(0.4, 0.5, 0.4, 2, 0.04), M.dark); mot.position.set(ARM.RAIL_R + 0.2, 0, ARM.RAIL_Z + 0.65); carriage.add(mot);
+    const turret = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.6, 0.6, 24), M.alu); turret.rotation.z = Math.PI / 2; turret.position.set(ARM.SH_R - 0.35, 0, ARM.RAIL_Z); carriage.add(turret);
+    mergeStatic(carriage, new Set()); }
   const jointGeo = new THREE.CylinderGeometry(0.52, 0.52, 1.15, 28), capGeo = new THREE.CylinderGeometry(0.36, 0.36, 1.3, 20);
   // articulación: tambor de aluminio con la tapa del reductor, dos paquetes de motor con su electrónica a los lados,
   // anillos de pernos en las caras, franja de advertencia (punto de atrapamiento) y el número de la articulación
@@ -694,45 +712,38 @@ export function buildDepotModel(): StationModel {
   const armSpot = spotLamp(LAMP_K.task, null, 0, 30, 0.42, 0.7); group.add(armSpot, armSpot.target);
   const armLamp = new THREE.Sprite(new THREE.SpriteMaterial({ color: new THREE.Color(4, 3.8, 3.4), map: (() => { const { c, x } = canvas(64, 64), gr = x.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,250,235,1)'); gr.addColorStop(0.3, 'rgba(255,240,210,0.45)'); gr.addColorStop(1, 'rgba(255,240,210,0)'); x.fillStyle = gr; x.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })(), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false }));
   armLamp.scale.setScalar(1.1); armG.add(armLamp);
-  const tmp = { e: P(0, 0, 0), w: P(0, 0, 0), t: P(0, 0, 0), n: P(0, 0, 0), a: P(0, 0, 0), q: new THREE.Quaternion() };
-  const Y = P(0, 1, 0);
-  /** Coloca el brazo con la muñeca en W, el efector hacia T y el codo del lado de pref (cinemática inversa de dos tramos). */
-  const poseArm = (W: V, T: V, pref: V) => {
-    const sw = tmp.a.copy(W).sub(S); let d = sw.length(); const e = sw.normalize();
-    d = Math.max(Math.abs(L1 - L2) + 0.05, Math.min(L1 + L2 - 0.05, d));
-    const a = (L1 * L1 - L2 * L2 + d * d) / (2 * d), h = Math.sqrt(Math.max(0, L1 * L1 - a * a));
-    const p = pref.clone().addScaledVector(e, -pref.dot(e)).normalize();
-    const E = tmp.e.copy(S).addScaledVector(e, a).addScaledVector(p, h);
-    const Wc = tmp.w.copy(S).addScaledVector(e, d);
-    const n = tmp.n.crossVectors(p, e).normalize();
-    const seg = (g: THREE.Object3D, A: V, B: V) => { const v = B.clone().sub(A); g.position.copy(A).addScaledVector(v, 0.5); g.quaternion.setFromUnitVectors(Y, v.normalize()); };
-    seg(b1, S, E); seg(b2, E, Wc);
-    for (const [j, at] of [[jS, S], [jE, E], [jW, Wc]] as const) { j.position.copy(at); j.quaternion.setFromUnitVectors(Y, n); }
-    const ed = tmp.t.copy(T).sub(Wc).normalize();
-    eff.position.copy(Wc); eff.quaternion.setFromUnitVectors(Y, ed);
-    const lampP = Wc.clone().addScaledVector(ed, LW * 0.55 + 0.3).add(P(0.58, 0, 0).applyQuaternion(eff.quaternion));
-    armLamp.position.copy(lampP); armSpot.position.copy(lampP); armSpot.target.position.copy(T).addScaledVector(ed, 3);
+  const Y = P(0, 1, 0), vA = P(0, 0, 0), vB = P(0, 0, 0), vD = P(0, 0, 0), vN = P(0, 0, 0);
+  /** Coloca el brazo en una pose resuelta por la cinemática del planificador (la misma que verificó las holguras). */
+  const poseArm = (st: ArmState) => {
+    carriage.rotation.z = st.az;
+    const seg = (g: THREE.Object3D, A: readonly number[], B: readonly number[]) => { vA.fromArray(A); vB.fromArray(B); const v = vB.sub(vA); g.position.copy(vA).addScaledVector(v, 0.5); g.quaternion.setFromUnitVectors(Y, v.normalize()); };
+    seg(b1, st.S, st.E); seg(b2, st.E, st.W);
+    vN.fromArray(st.axis);
+    for (const [j, at] of [[jS, st.S], [jE, st.E], [jW, st.W]] as const) { j.position.fromArray(at); j.quaternion.setFromUnitVectors(Y, vN); }
+    vD.fromArray(st.D);
+    eff.position.fromArray(st.W); eff.quaternion.setFromUnitVectors(Y, vD);
+    const lampP = vA.fromArray(st.W).addScaledVector(vD, LW * 0.55 + 0.3).add(P(0.58, 0, 0).applyQuaternion(eff.quaternion));
+    armLamp.position.copy(lampP); armSpot.position.copy(lampP); armSpot.target.position.fromArray(st.tip).addScaledVector(vD, 3);
   };
-  // poses: plegado (codo hacia popa, a lo largo del cargador) y de trabajo (sobre los tanques de la nave acoplada:
-  // la nave queda con su +Y hacia −X del depósito, así que los tanques de sus 15° y −15° dan al brazo)
-  const stowW = S.clone().add(P(-1.5, 0, -0.8)), stowT = stowW.clone().add(P(-0.2, 0, -LW)), stowPref = P(-0.25, 0, -1);
-  // (el agarre de la nave queda en z = puerto + media eslora − TANK_GRIP_X; en contacto, la boca de la trampa (a 7,5 cm
-  // de la punta del efector) asienta a 3 cm de la placa y se traga el perno y la bola de leva; fuera de contacto, el
-  // efector se retira 2,6 m y recién ahí se permite el leve vaivén de la maniobra)
-  const workZ = DEPOT_PORT_Z + SHIPS.albatros.length / 2 - TANK_GRIP_X, contactR = TANK_GRIP_R + 0.03 - 0.075;
-  const workPose = (now: number) => {
-    const ph = (now % 96) / 96, half = ph < 0.5 ? 0 : 1, f = (ph % 0.5) * 2;
-    const angA = (half ? 195 : 165) * DEG, angB = (half ? 165 : 195) * DEG;
-    const sm = THREE.MathUtils.smoothstep;
-    const ang = THREE.MathUtils.lerp(angB, angA, sm(f, 0, 0.16));
-    const free = 1 - sm(f, 0.16, 0.32) + sm(f, 0.82, 1.0);
-    const r = contactR + 2.6 * free + 0.04 * free * Math.sin(now * 0.9);
-    const z = workZ + 0.6 * free * Math.sin(now * 0.07);
-    const u = pol(ang, 1, 0), T = pol(ang, r, z), W = T.clone().addScaledVector(u, LW);
-    return { W, T, pref: P(-0.65, 0, 0.35).add(u.clone().multiplyScalar(0.4)) };
+  // servicio: el brazo atiende lo que pide la simulación (trasvases y cambio de tanques, ship/armPlan.ts serviceJobs);
+  // el camino a cada puerto pedido se planifica al pedirse, de a uno por cuadro (≈ 20 ms cada uno)
+  const seq = new ArmSequencer(), plans = new Map<string, PortPlan | null>(), zonesBy = new Map<string, Prep[]>();
+  let ship: DockedShip | null = null, modelKey = '', jobsKey = '', jobs: Job[] = [], jobKeys: string[] = [], hold = false;
+  let lastNow = -1;
+  const planOf = (k: string) => plans.get(k);
+  poseArm(seq.state());
+  // capturas de desarrollo: el brazo quieto en un tramo del camino a un puerto (fase 'out' | 'dwell' | 'back', fracción f)
+  group.userData.armSeek = (id: string, phase: 'out' | 'dwell' | 'back' = 'dwell', f = 0.5) => {
+    if (!ship) return 'sin nave acoplada';
+    const port = serviceInterface(ship.model, ship.state).ports.find(p => p.id === id);
+    if (!port) return `sin ${id}: ${serviceInterface(ship.model, ship.state).ports.map(p => p.id).join(', ')}`;
+    const r = planPort(ship.model, port, zonesFor(ship.model, ship.state));
+    if (typeof r === 'string') return `sin camino a ${id} (${r})`;
+    seq.seek(r, phase, f); hold = true; poseArm(seq.state());
+    return 'ok';
   };
-  let armK = 0, docked = false, lastNow = -1, armInit = false;
-  poseArm(stowW, stowT, stowPref);
+  // (para las capturas y los tests en el navegador: qué atiende el brazo)
+  group.userData.armStatus = () => ({ jobs: jobKeys.slice(), cur: seq.cur?.key ?? null, contact: seq.contact, busy: seq.busy, planned: [...plans.keys()] });
 
   // ── luces de posición, sombras y fusión ──
   const lights = markerLights(markers);
@@ -761,20 +772,24 @@ export function buildDepotModel(): StationModel {
       lights.setTime(_t);
       // el número de luces reales se mantiene fijo: cerca se encienden por intensidad, no cambiando `visible`
       for (const s of portFloods) s.intensity = near ? 180 : 0;
-      armSpot.intensity = near && docked ? 80 : 0;
       // alas solares: el cardán beta las gira alrededor de X hasta enfrentar al Sol (con suavidad, unos grados por segundo)
       if (sunLocal) {
         const want = Math.atan2(-sunLocal.y, sunLocal.z);
         for (const w of wings) { let dd = want - w.rotation.x; dd = Math.atan2(Math.sin(dd), Math.cos(dd)); w.rotation.x += dd * Math.min(1, dt * 0.5 + (dt === 0 ? 1 : 0)); }
       }
-      // brazo: hacia la pose de trabajo con la nave acoplada; plegado sin ella (≈ 25 s de maniobra)
-      armK += ((docked ? 1 : 0) - armK) * Math.min(1, dt * 0.12);
-      const k = THREE.MathUtils.smoothstep(armK, 0, 1);
-      if (k < 0.001) poseArm(stowW, stowT, stowPref);
-      else {
-        const wp = workPose(now);
-        poseArm(stowW.clone().lerp(wp.W, k), stowT.clone().lerp(wp.T, k), stowPref.clone().lerp(wp.pref, k));
+      // brazo: el camino de un trabajo pedido por cuadro y el paso de la secuencia
+      if (!hold && ship) {
+        const j = jobs.find(q => !plans.has(q.key));
+        if (j) {
+          const zk = serviceStateKey(j.st);
+          let z = zonesBy.get(zk); if (!z) zonesBy.set(zk, z = zonesFor(ship.model, j.st));
+          const r = planPort(ship.model, j.port, z);
+          plans.set(j.key, typeof r === 'string' ? null : r);
+          if (typeof r === 'string' && import.meta.env?.DEV) console.warn(`brazo del depósito: sin camino a ${j.port.id} (${r})`);
+        }
       }
+      if (!hold) { seq.step(dt, jobKeys, planOf); poseArm(seq.state()); }
+      armSpot.intensity = near && seq.busy ? 80 : 0;
     },
     setEnv(env: THREE.Texture, k: number) {
       group.traverse(o => {
@@ -791,7 +806,24 @@ export function buildDepotModel(): StationModel {
     },
     // los focos siguen en la escena pero con intensidad 0 lejos (cambiar `visible` recompilaría los materiales)
     setNear(n: boolean) { near = n; },
-    setDocked(d: boolean) { docked = d; if (!armInit) { armInit = true; armK = d ? 1 : 0; } },
+    setDocked(d: boolean, _now?: number, sh?: DockedShip) {
+      const mk = d && sh ? sh.model : '';
+      if (mk !== modelKey) {
+        // la nave se fue (o es otra): el brazo vuelve al guardado por el camino conocido
+        modelKey = mk; seq.abort(); hold = false;
+        plans.clear(); zonesBy.clear(); jobs = []; jobKeys = []; jobsKey = ''; ship = null;
+      }
+      if (!mk || !sh) return;
+      ship = sh;
+      const dm = sh.demand;
+      const k = `${serviceStateKey(sh.state)}#${dm ? `${+dm.lh2}${+dm.n2h4}${dm.swapSlot ?? ''}` : ''}`;
+      if (k === jobsKey) return;
+      // otro pedido u otro estado de la nave: los trabajos nuevos se planifican; lo que el brazo está haciendo sigue
+      // hasta que la secuencia ve que ya no se pide (entonces vuelve o desanda)
+      jobsKey = k;
+      jobs = dm ? serviceJobs(sh.model, sh.state, dm) : []; jobKeys = jobs.map(q => q.key);
+      for (const key of [...plans.keys()]) if (!jobKeys.includes(key)) plans.delete(key);
+    },
     setViewer(cam: THREE.Vector3) {
       group.updateMatrixWorld();
       camL.copy(cam); group.worldToLocal(camL);

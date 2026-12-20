@@ -7,6 +7,7 @@
 // cubo no giratorio con su cojinete → anillo habitable giratorio (12 módulos, 3 rayos con ascensor, ~2,4 rpm para
 // ~0,3 g) → celosía con radiadores → articulación alfa → cuatro alas solares que siguen a la estrella → antenas.
 import * as THREE from 'three';
+import type { DockedShip } from '../ship/service.ts';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { roundedBoxGeometry } from './staticGeometry.ts';
 import { DecalGeometry } from 'three/addons/geometries/DecalGeometry.js';
@@ -14,7 +15,7 @@ import { canvas, rng, tex, hullTextures, mliTextures, decalTexture, betaClothTex
 import { microDetail, mliColor, radiatorTextures2, solarCells, solarBackTex, dishTexture, stencilAtlas } from './exteriorFx.ts';
 import { indexed } from './merge.ts';
 import { PERF } from './perf.ts';
-import { lampColor, LAMP_K, spotLamp } from './artificialLight.ts';
+import { lampColor, LAMP_K, spotLamp, ledLensMaterial, floodlightParts } from './artificialLight.ts';
 import { SELENE_WINDOWS_Z } from './roomSpecs.ts';
 
 /** Plano de acople (m sobre el eje del puerto, desde el centro de la estación). */
@@ -61,8 +62,10 @@ export interface StationModel {
   setEnv(env: THREE.Texture, k: number): void;
   /** Los focos del puerto sólo existen cerca (cada luz se evalúa en cada píxel de cada material del exterior). */
   setNear(near: boolean): void;
-  /** Nave acoplada al puerto principal: tras la verificación de hermeticidad (6 s) la escotilla se abre hacia adentro. */
-  setDocked(docked: boolean, now: number): void;
+  /** Nave acoplada al puerto principal: tras la verificación de hermeticidad (6 s) la escotilla se abre hacia adentro.
+   *  `ship` (modelo, estado y lo que la simulación pide: trasvases y cambio de tanques) lo usa el brazo de
+   *  abastecimiento de los depósitos. */
+  setDocked(docked: boolean, now: number, ship?: DockedShip): void;
   /**
    * Rendimiento: posición de la cámara (mundo) y píxeles por radián de la vista. Las piezas finas (menos de 30 cm:
    * pernos, trabas, zócalos, patas de asideros) se dibujan sólo donde medirían al menos 1,5 px; más lejos son invisibles.
@@ -781,22 +784,7 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
     roundedBoxGeometry(w, h, d, 2, rad).applyMatrix4(M4(c, q));
   /** Perno de cabeza hexagonal sobre una superficie de normal n. */
   const hexBolt = (c: V, n: V, r = 0.03, h = 0.04) => new THREE.CylinderGeometry(r, r, h, 6).applyMatrix4(M4(c.clone().addScaledVector(n, h / 2 - 0.01), qFrom(V3(0, 1, 0), n)));
-  // lente del foco: matriz de LEDs detrás de un vidrio (cada LED con su reflector), no un disco blanco liso; desde la
-  // cabina los focos del puerto miran de frente y el disco plano se leía como una paleta
-  const ledArray = (() => {
-    const S = 256, { c, x } = canvas(S, S);
-    x.fillStyle = '#000'; x.fillRect(0, 0, S, S);
-    const cell = S / 9;
-    for (let i = 0; i < 9; i++) for (let j = 0; j < 9; j++) {
-      const px = (i + 0.5) * cell + (j % 2 ? cell * 0.25 : -cell * 0.25), py = (j + 0.5) * cell;
-      if (Math.hypot(px - S / 2, py - S / 2) > S * 0.43) continue;
-      const g = x.createRadialGradient(px, py, 0, px, py, cell * 0.48);
-      g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.28, 'rgba(255,246,226,0.95)'); g.addColorStop(0.55, 'rgba(160,150,130,0.35)'); g.addColorStop(1, 'rgba(0,0,0,0)');
-      x.fillStyle = g; x.beginPath(); x.arc(px, py, cell * 0.48, 0, 7); x.fill();
-    }
-    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t;
-  })();
-  const lensMat = new THREE.MeshStandardMaterial({ color: 0x1a1b1c, roughness: 0.12, metalness: 0.3, emissive: 0xfff0d8, emissiveMap: ledArray, emissiveIntensity: 1.6 });
+  const lensMat = ledLensMaterial();
   /**
    * Foco orientable: carcasa cilíndrica con aletas de disipación, aro frontal, lente encendida y tapa trasera, sobre una
    * horquilla con sus dos pivotes. La horquilla se fija por su base (centro + up·(−0,17·k)). k escala el tamaño.
@@ -806,16 +794,7 @@ export function buildStationModel(variant: StationVariant = 'umbral'): StationMo
     if (beamL > 0) beam(c.clone().addScaledVector(az, 0.1 * k), az, beamL, 0.1 * k, 0.1 * k + beamL * spread);
     const Q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(ax, ay, az));
     const at = (g: THREE.BufferGeometry) => g.applyMatrix4(new THREE.Matrix4().makeScale(k, k, k)).applyMatrix4(M4(c, Q));
-    P.add(at(latheZ([[0, -0.13], [0.07, -0.13], [0.1, -0.1], [0.11, -0.06], [0.11, 0.05], [0.125, 0.06], [0.125, 0.09], [0.105, 0.095]], 32)), M.dark);
-    for (let i = 0; i < 4; i++) P.add(at(new THREE.TorusGeometry(0.113, 0.008, 6, 32).translate(0, 0, -0.07 + i * 0.03)), M.alu);   // aletas
-    P.add(at(new THREE.CircleGeometry(0.105, 32).translate(0, 0, 0.094)), lensMat);
-    // horquilla: dos brazos laterales con pivote y un travesaño con la base
-    for (const sx of [-1, 1]) {
-      P.add(at(rbox(0.025, 0.2, 0.06, V3(sx * 0.14, -0.06, 0), undefined, 0.008)), M.alu);
-      P.add(at(new THREE.CylinderGeometry(0.03, 0.03, 0.03, 16).rotateZ(Math.PI / 2).translate(sx * 0.127, 0, 0)), M.dark);
-    }
-    P.add(at(rbox(0.31, 0.03, 0.06, V3(0, -0.16, 0), undefined, 0.01)), M.alu);
-    P.add(at(new THREE.CylinderGeometry(0.04, 0.05, 0.04, 16).translate(0, -0.19, 0)), M.dark);
+    for (const { g, mat } of floodlightParts()) P.add(at(g), mat === 'lens' ? lensMat : M[mat]);
   };
   /** Cámara en cabezal de giro e inclinación: cuerpo cilíndrico, parasol, lente y cable, mirando hacia look. */
   const camHead = (P: Parts, top: V, poleDir: V, look: V) => {

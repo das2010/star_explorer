@@ -4,6 +4,7 @@
 import { SOL_SERVICE, serviceId } from '../universe/serviceStations.ts';
 import { tankSlotsOf } from './tankRelease.ts';
 import type { Simulation } from './simulation.ts';
+import type { ShipState } from '../ship/ship.ts';
 import { SHIP } from '../ship/config.ts';
 import { STATIONS } from '../universe/stations.ts';
 import { portFeed, portAfterService } from '../economy/costs.ts';
@@ -145,9 +146,8 @@ export function depotSwapStep(sim: Simulation, id: string, o = stationOps(sim, i
   const partial = s.tanks.findIndex(t => t < 0.98 * D.lh2);
   const sl = tankSlotsOf(s);
   if (s.tanks.length < D.slots) {
-    // los nuevos van adentro (se vacían últimos), en un puesto libre de la cuna: primero el que completa un par
-    const free = Array.from({ length: D.slots }, (_, p) => p).filter(p => !sl.includes(p));
-    const slot = free.find(p => sl.includes(p ^ 1)) ?? free[0];
+    // los nuevos van adentro (se vacían últimos)
+    const slot = depotSwapSlot(s)!;
     s.tanks.unshift(D.lh2); sl.unshift(slot);
     // un tanque nuevo: su estructura y su LH₂
     portFeed(sim, 'tanks', 1); portFeed(sim, 'tankLh2', D.lh2);
@@ -162,6 +162,23 @@ export function depotSwapStep(sim: Simulation, id: string, o = stationOps(sim, i
   setStationOp(sim, id, 'swapT', sim.t + SWAP_EACH);
   const left = s.tanks.filter(t => t >= 0.98 * D.lh2).length;
   if (left >= D.slots) done(`${name}: cambio de tanques completo: ${D.slots} desmontables llenos acoplados (quedan ${o.tanks - 1} en el depósito).`);
+}
+
+/**
+ * Puesto de la cuna donde trabaja el próximo paso del cambio de tanques (lo usa también el brazo del depósito): con
+ * lugar libre, un puesto libre (primero el que completa un par); con la cuna llena, el del primer tanque a medio llenar.
+ * null: no hay nada que cambiar.
+ */
+export function depotSwapSlot(s: ShipState): number | null {
+  const D = SHIP.dropTank, T = s.tanks ?? [];
+  if (!D.slots) return null;
+  const sl = tankSlotsOf(s);
+  if (T.length < D.slots) {
+    const free = Array.from({ length: D.slots }, (_, p) => p).filter(p => !sl.includes(p));
+    return free.find(p => sl.includes(p ^ 1)) ?? free[0] ?? null;
+  }
+  const partial = T.findIndex(t => t < 0.98 * D.lh2);
+  return partial >= 0 ? sl[partial] : null;
 }
 
 /** Cambio de tanques en un depósito: empieza (un tanque cada 30 min) o se detiene. */

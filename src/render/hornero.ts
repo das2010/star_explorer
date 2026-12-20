@@ -28,6 +28,8 @@ import { canvas, rng, strut, goreLoft, decalStrip, betaClothTextures, nozzleInne
 import { horneroWindowsAt, horneroFeetAt } from './cabinWindows.ts';
 import type { Simulation } from '../sim/simulation.ts';
 import { SHIP, SHIPS } from '../ship/config.ts';
+import { HOR, serviceInterface } from '../ship/service.ts';
+import { placeReceptacle } from './fillPort.ts';
 
 type V = THREE.Vector3;
 const V3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
@@ -35,13 +37,13 @@ const NOSE = SHIPS.hornero.length / 2;                       // 16 m
 /** Ojos del piloto: el mismo punto que usa la escena para montar la cabina (largo/2 − 2, 0, 1,5). */
 const EYE = V3(NOSE - 2, 0, 1.5);
 
-// ── medidas generales ──
-const HAB_R = 2.2, HAB_X0 = 6.0, HAB_X1 = 10.0;                       // módulo habitable
-const TRUSS_X0 = -9.8, TRUSS_X1 = 5.8, LONG_R = 1.4;                  // celosía (largueros en los cuatro ejes)
-const TANK_R = 1.85, TANK_C = 2.35, TANK_X0 = -8.2, TANK_X1 = 4.2, DOME = 0.7;   // tanques de LH₂ (cilindro y domos)
-const SPH_R = 0.72, SPH_D = 3.6;                                       // esferas (hidracina y agua, helio)
-const WING_Y = 5.25, WING_X0 = -8.0, WING_X1 = 2.0, SEG_W = 2.2;      // alas de radiadores
-const ENG_D = 2.6, ENG_X0 = -10.0, ENG_X1 = -12.8, ENG_R = 0.85;      // módulos de motor
+// ── medidas generales (las de la interfaz de servicio, ship/service.ts: tanques, puertos de carga y zonas prohibidas) ──
+const { HAB_R, HAB_X0, HAB_X1 } = HOR;                                 // módulo habitable
+const { TRUSS_X0, TRUSS_X1, LONG_R } = HOR;                            // celosía (largueros en los cuatro ejes)
+const { TANK_R, TANK_C, TANK_X0, TANK_X1, DOME } = HOR;                // tanques de LH₂ (cilindro y domos)
+const { SPH_R, SPH_D } = HOR;                                          // esferas (hidracina y agua, helio)
+const { WING_Y, WING_X0, WING_X1, SEG_W } = HOR;                       // alas de radiadores
+const { ENG_D, ENG_X0, ENG_X1, ENG_R } = HOR;                          // módulos de motor
 const THROAT_X = -12.9, BELL_L = 2.4, EXIT_R = 0.55;
 
 /** Sección del morro (mitad de arriba superelipse de exponente n, de abajo elíptica), como `loft` de exterior.ts. */
@@ -332,7 +334,11 @@ export function buildHorneroExterior(): ShipExterior {
     const lbl = new THREE.Mesh(decalStrip(-3.4, -0.6, 1, TANK_R + 0.015, 0.5, 0), lh2Lbl);
     lbl.position.copy(at); lbl.rotation.x = a; add(lbl);
   }
-  // esferas en los huecos entre tanques, tomadas a los largueros: hidracina y agua las de proa, helio las de popa
+  // receptáculos de llenado de los cuatro tanques de LH₂ (del lado de afuera, delante de las alas plegadas) y de las dos
+  // esferas de hidracina (arriba y abajo), donde los pone la interfaz de servicio
+  for (const port of serviceInterface('hornero').ports) placeReceptacle(g, port);
+  // esferas en los huecos entre tanques, tomadas a los largueros: hidracina (arriba y abajo) y agua (costados) las de
+  // proa, helio las de popa
   for (const a of longA) for (const x of [0.0, -5.5]) {
     const p = V3(x, 0, 0).addScaledVector(radial(a), SPH_D);
     const s = new THREE.Mesh(new THREE.SphereGeometry(SPH_R, 28, 18), M.ti); s.position.copy(p); add(s);

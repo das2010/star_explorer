@@ -35,6 +35,8 @@ import { CANOPY, xSamples, sectionRow, section, shellF, shellNormal, paneOf, can
 import { sweepMember, castNode } from './cockpit/structure.ts';
 import { SHIP, SHIPS, WARP } from '../ship/config.ts';
 import { SEPARATION_V } from '../sim/tankRelease.ts';
+import { ALB, serviceInterface } from '../ship/service.ts';
+import { placeReceptacle, gripCoupler } from './fillPort.ts';
 
 type V = THREE.Vector3;
 const V3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
@@ -45,12 +47,13 @@ const EYE = V3(NOSE - 2, 0, 1.5);
 // geometría principal
 // Volúmenes (LH₂ a 20 K: 70,8 kg/m³, con 3 % de vacío): el central, r 4,75 × 34 m con domos elipsoidales ≈ 2.320 m³
 // → 160 t; cada desmontable, cápsula de r 2,57 × 34 m ≈ 670 m³ → 46 t
-const CORE_R = 4.75, CORE_X0 = 17.95, CORE_X1 = -16.0;      // tanque central (el domo de proa queda 25 cm detrás del mamparo)
-const RING_R = 10.5, TANK_R = 2.57, TANK_X0 = 17.0, TANK_X1 = -15.0;   // tanques desmontables: centros a 9,9 m del eje
+// (las medidas de los tanques, la cuna y los puertos de carga son las de la interfaz de servicio: ship/service.ts)
+const { CORE_R, CORE_X0, CORE_X1 } = ALB;                    // tanque central (el domo de proa queda 25 cm detrás del mamparo)
+const { RING_R, TANK_R, TANK_X0, TANK_X1 } = ALB;            // tanques desmontables
 // cuadros de la cuna: sobre el tramo cilíndrico de los desmontables (14,6 … −12,6), donde las bandas los abrazan
-const FRAMES = [14.0, 1.0, -12.0];
+const FRAMES = [...ALB.FRAMES];
 const SKIRT_F = [15.8, 17.0], SKIRT_A = [-13.4, -14.6];      // faldones del tanque central (en la unión domo–cilindro)
-const OUT_R = 13.4, IN_R = CORE_R + 0.2;                     // anillos exterior e interior de cada cuadro
+const OUT_R = ALB.OUT_R, IN_R = CORE_R + 0.2;                     // anillos exterior e interior de cada cuadro
 const COLL_R = 6.25;                                         // colector anular de LH₂ a popa
 const BOOM_X0 = -16.6, BOOM_X1 = -27.0, BOOM_H = 2.0;        // celosía de popa (media sección)
 const ENG_RING = 3.6, ENG_X = -28.9, THROAT_X = -30.8, BELL_L = 5.2, EXIT_R = 1.08;
@@ -62,7 +65,7 @@ const ENG_R = 0.85, ENG_C = (ENG_X + THROAT_X) / 2;          // radio del recipi
 const SHIELD_X = -27.0, SHIELD_T = 0.9, SHIELD_R = 6.2;
 const shadowR = (x: number) => (ENG_RING + ENG_R) + (SHIELD_R - ENG_RING - ENG_R) * (x - ENG_C) / (SHIELD_X - ENG_C);
 /** Orden de los tanques: la nave vacía y suelta el último de la lista; los pares opuestos se van juntos (sin desbalance). */
-const TANK_ORDER = [0, 6, 3, 9, 1, 7, 4, 10, 2, 8, 5, 11];
+const TANK_ORDER = ALB.TANK_ORDER;
 
 export function buildAlbatrosExterior(): ShipExterior {
   const g = new THREE.Group();
@@ -440,6 +443,16 @@ export function buildAlbatrosExterior(): ShipExterior {
   // cuadros de la cuna: anillo interior abrazado al tanque por una banda con doce ménsulas y rayos en voladizo entre tanque
   // y tanque. La cuna es ABIERTA hacia afuera (sin anillo exterior): cada tanque se suelta saliendo derecho entre sus dos
   // rayos; las puntas de los rayos quedan unidas a lo largo por los largueros exteriores, que no cruzan ese camino
+  // receptáculos fijos de llenado (tanque central e hidracina), donde los pone la interfaz de servicio: el del central en
+  // un trípode sobre el aro del faldón de proa; el de hidracina en el costado de estribor del módulo de servicio
+  for (const port of serviceInterface('albatros', { tankSlots: [] }).ports) {
+    placeReceptacle(g, port);
+    if (port.tank === 'core') {
+      const bx = port.p[0] - port.standoff, by = port.p[1];
+      for (const [z, x1] of [[0.26, 16.75], [-0.26, 16.75], [0, 16.35]] as const)
+        add(strut(V3(bx + 0.02, by - 0.22, z * 0.9), V3(x1, CORE_R + 0.1, z * 1.6), 0.045, M.darkAlu));
+    }
+  }
   const spokeAng = (k: number) => (k / 12) * Math.PI * 2;
   const tankAng = (k: number) => spokeAng(k) + Math.PI / 12;
   for (const x of FRAMES) {
@@ -557,6 +570,9 @@ export function buildAlbatrosExterior(): ShipExterior {
       {
         const q = new THREE.Quaternion().setFromUnitVectors(V3(0, 1, 0), d), base = V3(TANK_GRIP_X - t.position.x, 0, 0).addScaledVector(d, TANK_R);
         const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.46, 0.08, 20), M.darkAlu); plate.position.copy(base).addScaledVector(d, 0.04); plate.quaternion.copy(q); t.add(plate);
+        // acople de LH₂ en la placa, hacia proa del perno: el puerto de carga del tanque (ship/service.ts); la misma
+        // conexión con que el brazo lo cambia sirve para llenarlo en la cuna
+        { const cp = gripCoupler(V3(1, 0, 0).applyQuaternion(q.clone().invert())); cp.position.copy(base).addScaledVector(d, 0.08); cp.quaternion.copy(q); t.add(cp); }
         const pin = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.5, 10), M.alu); pin.position.copy(base).addScaledVector(d, 0.3); pin.quaternion.copy(q); t.add(pin);
         const cam = new THREE.Mesh(new THREE.SphereGeometry(0.1, 10, 8), M.alu); cam.position.copy(base).addScaledVector(d, 0.56); t.add(cam);
         const tb = base.clone().add(V3(-0.8, 0, 0));

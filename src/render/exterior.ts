@@ -15,6 +15,8 @@ import { microDetail, shieldTextures, carbonTextures, dishTexture, stencilAtlas,
 import { mergeGeometries as mergeGeoms } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Simulation } from '../sim/simulation.ts';
 import { SHIP } from '../ship/config.ts';
+import { serviceInterface } from '../ship/service.ts';
+import { placeReceptacle } from './fillPort.ts';
 import { blackbodyRGB } from '../universe/stellar.ts';
 
 type V = THREE.Vector3;
@@ -876,6 +878,9 @@ export function buildShipExterior(): ShipExterior {
   // escarcha en el pasamuros frío (depósito de la ventilación, no condensación atmosférica)
   const frostMat = new THREE.MeshStandardMaterial({ color: 0xdfe9f2, roughness: 0.95, metalness: 0, transparent: true, opacity: 0, depthWrite: false });
   const frost = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 8), frostMat); frost.position.set(-8.7, 0, 2.8); g.add(frost);
+  // receptáculo de llenado del tanque (costado de babor, entre dos flejes), donde lo pone la interfaz de servicio
+  // (ship/service.ts: GOL tiene las medidas del tanque y del anillo que usa el brazo de las estaciones)
+  for (const port of serviceInterface('golondrina').ports) placeReceptacle(g, port);
   // costuras longitudinales de las mantas MLI, bandeja de cables y rótulo del tanque
   for (let i = 0; i < 8; i++) {
     const a = (i / 8) * Math.PI * 2 + 0.2;

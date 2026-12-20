@@ -21,6 +21,7 @@ import type { BodyDef } from '../universe/system.ts';
 import { blackbodyRGB } from '../universe/stellar.ts';
 import { retardedState, reflectedFlux, appMag } from '../sensors/instruments.ts';
 import { SHIP } from '../ship/config.ts';
+import type { DockedShip } from '../ship/service.ts';
 import type { Cockpit } from './cockpit/cockpit.ts';
 import { COCKPIT_LAYER } from './cockpit/cockpit.ts';
 const AMB_DAY = new THREE.Color(0x26303f), AMB_NIGHT = new THREE.Color(0x3a0c08);
@@ -40,7 +41,7 @@ import type { StarVisual } from './stars.ts';
 import { SkyBackground, computeStarField, starFieldPoints, StarCorona } from './sky.ts';
 import type { PlanetVisual } from './planets.ts';
 import type { StationModel } from './station.ts';
-import { stationOps, thrustLevel } from '../sim/stationOps.ts';
+import { stationOps, thrustLevel, depotSwapSlot } from '../sim/stationOps.ts';
 import type { ShipExterior } from './exterior.ts';
 
 /** Radio mínimo (px) con que se ve el disco de la estrella del sistema (sumado en cuadratura al real). */
@@ -61,6 +62,8 @@ export class CockpitScene {
   /** El precargador controla los cuadros mientras espera a la GPU; el RAF normal no puede adelantarse. */
   preloading = false;
   extYaw = 2.5; extPitch = 0.3; extDist = 52;
+  /** Nave acoplada que se le pasa a la estación (un solo objeto, sin basura por cuadro). */
+  private dockSvc: DockedShip = { model: 'golondrina', state: {}, demand: { lh2: false, n2h4: false, swapSlot: null } };
   /** Punto de la nave (marco propio) alrededor del cual orbita la cámara externa (doble clic sobre una parte). */
   extTarget = new THREE.Vector3();
   // valores suavizados que sigue la cámara (los de arriba son los pedidos por el ratón)
@@ -996,7 +999,14 @@ export class CockpitScene {
         const so = stationOps(sim, b.id);
         stM.update(t, performance.now() / 1000, sunL, homeL, { thrK: thrustLevel(so, t), hga: so.hga, floods: so.floods });
         stM.setNear(d < 400);
-        stM.setDocked(s.docked === b.id, performance.now() / 1000);
+        // (el brazo de los depósitos planifica con la nave y su estado: alas de radiadores y puestos con tanque)
+        if (s.docked === b.id) {
+          const sv = this.dockSvc, dm = sv.demand!;
+          sv.model = s.model ?? 'golondrina'; sv.state.wings = s.radDeployed ? 'deployed' : 'stowed'; sv.state.tankSlots = s.tankSlots;
+          // lo que el brazo tiene que atender: los trasvases y, con el cambio de tanques en curso, el puesto que toca
+          dm.lh2 = so.feedLH2; dm.n2h4 = so.feedN2H4; dm.swapSlot = so.swap ? depotSwapSlot(s) : null;
+        }
+        stM.setDocked(s.docked === b.id, performance.now() / 1000, s.docked === b.id ? this.dockSvc : undefined);
         o.updateMatrixWorld(true);
         stM.setViewer(this.camera.position, vpH / (this.camera.fov * Math.PI / 180));
       }

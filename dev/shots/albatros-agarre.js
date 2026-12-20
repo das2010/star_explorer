@@ -1,11 +1,18 @@
 // Primer plano del efector del brazo del depósito tomado del agarre de un tanque de la Albatros acoplada.
-// El brazo sigue un ciclo de 96 s según el reloj de la página: el preset espera a que llegue la fase pedida
-// (?fase=0..1 del ciclo; 0,285 = contacto con el tanque de 15°, 0,5 = cambiando de tanque, 0,785 = contacto con el de −15°).
-// (correr performance.now en vez de esperar deja un paso de tiempo enorme que rompe el audio y los instrumentos)
-const fase = +(new URLSearchParams(location.search).get('fase') ?? 0.285);
-await D.start({ at: 'dep-tierra', ship: 'albatros' });
-const S = D.scene, side = fase > 0.5 ? -1 : 1; S.external = true; S.extYaw = 0.25; S.extPitch = 1.05 * side; S.extDist = 9;
-S.extTarget.set(11.5, 12.9, 3.6 * side);
-// shoot.mjs dibuja 60 cuadros a 33 ms después del preset (≈ 2 s): se apunta un poco antes
-for (let i = 0; i < 400; i++) { const ph = (performance.now() / 1000) % 96 / 96, d = ((fase - 0.02 - ph) % 1 + 1) % 1; if (d < 0.01) break; await wait(300); }
+// ?puerto=slot:<0..11>:grip (por defecto el del tanque de 15°) · ?fase=out|dwell|back y ?f=0..1 (por defecto, en
+// contacto). El brazo sigue el plan de ship/armPlan.ts; armSeek lo lleva directo al tramo pedido.
+const q = new URLSearchParams(location.search), id = q.get('puerto') ?? 'slot:0:grip', fase = q.get('fase') ?? 'dwell', f = +(q.get('f') ?? 0.1);
+const { serviceInterface } = await import('/src/ship/service.ts');
+D.start({ at: 'dep-tierra', ship: 'albatros' });
+D.frames(40, 33);
+const st = D.scene.stations.get('dep-tierra');
+let r = '';
+for (let i = 0; i < 20; i++) { r = st.group.userData.armSeek(id, fase, f); if (r === 'ok') break; D.frames(5, 33); }
+if (r !== 'ok') throw new Error(`armSeek: ${r}`);
+const p = serviceInterface('albatros').ports.find(x => x.id === id), n = p.n;
+const S = D.scene; S.external = true; S.extDist = 9;
+const d = [n[0] + 0.45, n[1] + 0.3 * n[2], n[2] - 0.3 * n[1]], l = Math.hypot(...d);
+S.extYaw = Math.atan2(d[1] / l, d[0] / l); S.extPitch = Math.asin(d[2] / l);
+S.extTarget.set(p.p[0] + 0.4, p.p[1] + n[1] * 0.6, p.p[2] + n[2] * 0.6);
 D.frames(10, 33);
+st.group.userData.armSeek(id, fase, f);
