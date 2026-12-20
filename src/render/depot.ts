@@ -21,8 +21,13 @@ import { canvas, rng, betaClothTextures, hullTextures, decalTexture, strut } fro
 import { radiatorPBR, foilPBR, solarCells, solarBackTex, microDetail, dishTexture } from './exteriorFx.ts';
 import { mergeStatic } from './merge.ts';
 import { lampColor, LAMP_K, spotLamp, markerLights, type Marker, type MarkerKind } from './artificialLight.ts';
+import { SHIPS } from '../ship/config.ts';
 
 export const DEPOT_PORT_Z = 45;
+/** Agarre normalizado de los tanques desmontables de la Albatros, en el marco de la nave: x de la base (hacia proa, del
+ *  lado del depósito con la nave acoplada, donde llega el brazo) y radio de la cara de la placa desde el eje de la nave
+ *  (anillo de tanques a 10,5 m, tanque de 2,57 m, placa de 8 cm). El brazo del depósito apunta exactamente ahí. */
+export const TANK_GRIP_X = 11.5, TANK_GRIP_R = 10.5 + 2.57 + 0.08;
 
 type V = THREE.Vector3;
 const P = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
@@ -638,9 +643,9 @@ export function buildDepotModel(): StationModel {
   }
 
   // ══════════════ brazo robótico ══════════════
-  // pedestal en el costado −X del nodo; dos plumas de 16,5 m y la muñeca con el efector (2,6 m). Acoplada la nave,
+  // pedestal en el costado −X del nodo; dos plumas de 18 m y la muñeca con el efector (2,6 m). Acoplada la nave,
   // va y viene entre los dos tanques del costado de la nave que da al brazo; sin nave, queda plegado contra el cargador.
-  const L1 = 16.5, L2 = 16.5, LW = 2.6;
+  const L1 = 18, L2 = 18, LW = 2.6;
   const S = P(-3.9, 0, 40.2);
   box(P(-2.75, 0, 40.2), 1.4, 1.3, 1.6, M.node, 0.08);
   add(strut(P(-2.2, 0.5, 38.6), P(-3.4, 0.3, 39.6), 0.08, M.alu)); add(strut(P(-2.2, -0.5, 38.6), P(-3.4, -0.3, 39.6), 0.08, M.alu));
@@ -711,14 +716,18 @@ export function buildDepotModel(): StationModel {
   // poses: plegado (codo hacia popa, a lo largo del cargador) y de trabajo (sobre los tanques de la nave acoplada:
   // la nave queda con su +Y hacia −X del depósito, así que los tanques de sus 15° y −15° dan al brazo)
   const stowW = S.clone().add(P(-1.5, 0, -0.8)), stowT = stowW.clone().add(P(-0.2, 0, -LW)), stowPref = P(-0.25, 0, -1);
-  const workZ = 67.5;
+  // (el agarre de la nave queda en z = puerto + media eslora − TANK_GRIP_X; en contacto, la boca de la trampa (a 7,5 cm
+  // de la punta del efector) asienta a 3 cm de la placa y se traga el perno y la bola de leva; fuera de contacto, el
+  // efector se retira 2,6 m y recién ahí se permite el leve vaivén de la maniobra)
+  const workZ = DEPOT_PORT_Z + SHIPS.albatros.length / 2 - TANK_GRIP_X, contactR = TANK_GRIP_R + 0.03 - 0.075;
   const workPose = (now: number) => {
     const ph = (now % 96) / 96, half = ph < 0.5 ? 0 : 1, f = (ph % 0.5) * 2;
     const angA = (half ? 195 : 165) * DEG, angB = (half ? 165 : 195) * DEG;
     const sm = THREE.MathUtils.smoothstep;
     const ang = THREE.MathUtils.lerp(angB, angA, sm(f, 0, 0.16));
-    const r = 13.75 + 2.6 * (1 - sm(f, 0.16, 0.32)) + 2.6 * sm(f, 0.82, 1.0) + 0.04 * Math.sin(now * 0.9);
-    const z = workZ + 0.6 * Math.sin(now * 0.07);
+    const free = 1 - sm(f, 0.16, 0.32) + sm(f, 0.82, 1.0);
+    const r = contactR + 2.6 * free + 0.04 * free * Math.sin(now * 0.9);
+    const z = workZ + 0.6 * free * Math.sin(now * 0.07);
     const u = pol(ang, 1, 0), T = pol(ang, r, z), W = T.clone().addScaledVector(u, LW);
     return { W, T, pref: P(-0.65, 0, 0.35).add(u.clone().multiplyScalar(0.4)) };
   };

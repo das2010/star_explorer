@@ -4,7 +4,7 @@ import type { Simulation } from '../sim/simulation.ts';
 import { fmtKm } from '../sim/simulation.ts';
 import type { Vec3 } from '../core/vec3.ts';
 import { v3, sub, add, scale, len, norm, cross, dot, anyPerp } from '../core/vec3.ts';
-import { fmt, fmtSpeed, fmtDuration, fmtEnergy, fmtPower, fmtMass, fmtDate, AU, G, LY, C, M_SUN, DAY, HOUR, YEAR } from '../core/units.ts';
+import { fmt, fmtSpeed, fmtDuration, fmtEnergy, fmtPower, fmtMass, fmtDate, AU, G, LY, C, M_SUN, DAY, HOUR } from '../core/units.ts';
 import { solveWarp, localDir, modelBodies, modelPhi, shipOrbit, predictTrajectory, modelSoi } from '../nav/planner.ts';
 import type { WarpSolution } from '../nav/planner.ts';
 import type { Track } from '../nav/knowledge.ts';
@@ -29,7 +29,8 @@ import type { AiPhase } from '../sim/aipilot.ts';
 import { dvAvailable, fuelPlan } from '../sim/orbiter.ts';
 import { tripEstimate } from '../nav/tripEstimate.ts';
 import { skipTarget, SKIP_MIN } from '../sim/timeskip.ts';
-import { engageVoyage, confirmVoyageWarp, voyageRoute } from '../sim/voyage.ts';
+import { engageVoyage, confirmVoyageWarp, voyageRoute, voyagePreview } from '../sim/voyage.ts';
+import type { VoyagePreview } from '../sim/voyage.ts';
 import { planetOf, levelReaches } from '../sim/carry.ts';
 import { displayName, starIdForSys, sysIdForStar } from '../universe/procedural.ts';
 import { HOP_MAX_LY } from '../nav/route.ts';
@@ -57,12 +58,12 @@ const NAV_CENTER: Record<NavCenter, string> = { ref: 'referencia', ship: 'nave',
 const AI_SEQ: Partial<Record<string, AiPhase[]>> = {
   orbit: ['plan', 'salida', 'transferencia', 'llegada', 'captura'],
   goto: ['plan', 'transferencia', 'igualar', 'acercamiento', 'aproximacion', 'estacion'],
-  voyage: ['ruta', 'escape', 'carga', 'armado', 'formacion', 'transito'],
+  voyage: ['ruta', 'escape', 'carga', 'armado', 'confirmar', 'formacion', 'transito'],
 };
 const PH_SHORT: Partial<Record<AiPhase, string>> = {
   plan: 'Plan', salida: 'Salida', transferencia: 'Transferencia', llegada: 'Llegada', captura: 'Captura', igualar: 'Igualar',
   acercamiento: 'Acercamiento', aproximacion: 'Aprox. final', estacion: 'En estación', ruta: 'Ruta', escape: 'Escape',
-  carga: 'Carga', armado: 'Armado', formacion: 'Formación', transito: 'Tránsito', aerofrenado: 'Aerofrenado', sobrevuelo: 'Asistencia',
+  carga: 'Carga', armado: 'Armado', confirmar: 'Confirmar', formacion: 'Formación', transito: 'Tránsito', aerofrenado: 'Aerofrenado', sobrevuelo: 'Asistencia',
 };
 const NAV_PREFS_KEY = 'star-explorer-nav';
 
@@ -94,6 +95,8 @@ export interface Prefs {
   dynRes: boolean;
   /** Piso de la resolución dinámica (0,5…1): cuánto puede bajar como máximo. Más alto = más nítido, menos cuadros. */
   dynMin: number;
+  /** Plegado del espacio suave (movimiento reducido): menos aberración, sin giro, ondas ni estallido. */
+  foldCalm?: boolean;
 }
 /** Niveles de calidad: fijan resolución, sombras, partículas y efectos del cristal. */
 export const GFX_PRESETS: Record<Exclude<GfxPreset, 'custom'>, Pick<Prefs, 'renderScale' | 'shadows' | 'particles' | 'glassFx' | 'glow' | 'reflections' | 'planetMaps'>> = {
@@ -114,7 +117,7 @@ export class Panels {
   nav = { q: '', kind: 'all' as NavKind, sort: 'dist' as 'dist' | 'tree', pts: [] as { id: string; x: number; y: number }[], zoom: 0, center: 'ref' as NavCenter, when: 'apo' as 'now' | 'apo' | 'peri' | 'min', minutes: 10, dv: v3(0, 0, 0), traj: null as ReturnType<typeof predictTrajectory> | null, trajT: -1e9, trajRef: '' };
   wp = { dest: 'gj784', center: 'gj784', az: 180, el: 0, vEff: 400, reserve: true, alt: true, zoom: 0, sol: null as WarpSolution | null, alts: null as WarpSolution | null, solT: -1e9, key: '' };
   sci = { inst: 'cam' as InstrumentId, dur: 60, mode: 'medir' as 'medir' | 'barrido' | 'seguir' };
-  gal = { yaw: 0.6, pitch: 0.5, radius: 24, q: '', sel: null as string | null, pts: [] as { id: string; x: number; y: number }[], routeKey: '', route: null as Route | null, routeWhy: '' as string | null, final: '' };
+  gal = { yaw: 0.6, pitch: 0.5, radius: 24, q: '', sel: null as string | null, pts: [] as { id: string; x: number; y: number }[], routeKey: '', route: null as Route | null, routeWhy: '' as string | null, final: '', pv: null as VoyagePreview | null, pvKey: '', pvT: -1e9 };
   /** Último objetivo que vio cada consola NAV (para mostrar el nuevo en la lista sin pisar el desplazamiento). */
   private navSeenTarget = new Map<string, string | null>();
   /** Distancia al comienzo de la orden del piloto IA (barra de progreso) y última fase conocida de su secuencia. */
@@ -716,7 +719,15 @@ export class Panels {
     const bl = s.warpBlockers();
     const forming = s.warp.phase === 'forming';
     const destTr = s.kb.tracks.get(this.wp.dest);
-    return `<h3>Destino</h3>
+    // un viaje elegido en la CARTA lo arma solo el piloto IA: esta pestaña es para un salto a mano
+    const voy = s.ai.active && s.ai.goal === 'voyage' ? s.ai.voyage : null;
+    const galSt = !voy && this.gal.sel ? s.u.catalog?.stars.find(x => x.id === this.gal.sel) : null;
+    const galPlan = galSt ? this.selPlan()?.plan : null;
+    const banner = voy
+      ? `<div class="box next"><b class="cy">Viaje en curso a ${esc(voy.names.at(-1) ?? '')}</b> — el piloto IA arma cada salto solo (salto ${Math.min(voy.leg, voy.route.length - 1) + 1} de ${voy.route.length}). No hace falta tocar nada acá.<div class="row"><button data-act="gotab" data-v="gal">Ver el viaje en la CARTA</button></div></div>`
+      : galSt ? `<div class="box next"><b class="cy">Destino en la CARTA: ${esc(this.starLabel(galSt))}</b>${galPlan ? ` — ${galPlan.hops === 1 ? 'un salto' : `${galPlan.hops} saltos`}, ya calculado${galPlan.hops === 1 ? '' : 's'}. Para partir no hace falta esta pestaña: «Navegar con la IA» en la CARTA arma y forma cada salto.` : '.'}<div class="row"><button data-act="gotab" data-v="gal">Ir a la CARTA</button></div></div>`
+      : `<p class="note">Salto manual: elegí sistema, lado de salida y velocidad, CARGAR PLAN y FORMAR CAMPO. Para ir a otra estrella sin calcular nada, usá la CARTA.</p>`;
+    return `${banner}<h3>Salto manual · destino</h3>
       <div class="row"><span class="lbl">Sistema</span><select data-bind="wdest">${systems.map(x => `<option value="${x.def.id}" ${this.wp.dest === x.def.id ? 'selected' : ''}>${esc(x.def.name)} (${esc(x.def.catalogId)})</option>`).join('')}</select></div>
       ${destTr ? `<p class="note">Último dato de ${esc(destTr.name)}: luz emitida hace ${ageTxt(s.t - destTr.lastEmit)}.</p>` : ''}
       <div class="row"><span class="lbl">Salir cerca de</span><select data-bind="wcenter">${centers.map(t => `<option value="${t.id}" ${this.wp.center === t.id ? 'selected' : ''}>${esc(t.name)} (${t.status})</option>`).join('')}</select></div>
@@ -749,7 +760,7 @@ export class Panels {
       <div class="row"><button data-act="loadplan" class="big" ${sol && sol.ok ? '' : 'disabled'}>CARGAR PLAN</button>
       <button data-act="form" class="big ${bl.length ? '' : 'on'}" ${forming ? 'disabled' : ''}>${forming ? 'FORMANDO…' : 'FORMAR CAMPO'}</button></div>
       ${bl.length ? `<div class="box"><b>Condiciones pendientes</b><br>${bl.map(esc).join('<br>')}</div>` : '<p class="ok">Todas las condiciones de formación se cumplen.</p>'}
-      <p class="note">Reglas del motor (ficción): sólo une puntos de igual potencial; conserva tu velocidad relativa al cuerpo de referencia; no se forma si τ ≥ 10⁻¹⁰ s⁻²; no hay maniobras dentro de la burbuja.</p>`;
+      <p class="note">Reglas del motor (ficción): sólo une puntos de igual potencial; conserva tu velocidad relativa al cuerpo de referencia; no se forma si τ ≥ ${WARP.tauMax.toExponential(0)} s⁻² (zona de marea); no hay maniobras dentro de la burbuja.</p>`;
   }
 
   private drawWarpMap() {
@@ -985,6 +996,75 @@ export class Panels {
     }
     return this.gal.route;
   }
+  /** Plan de saltos al destino elegido: la ruta queda en caché; la salida de la marea y la carga se recalculan cada 2 s. */
+  private selPlan(): VoyagePreview | null {
+    if (!this.gal.sel) return null;
+    this.selRoute();
+    const key = `${this.gal.routeKey}|${this.gal.final}`, now = performance.now();
+    if (key !== this.gal.pvKey || now - this.gal.pvT > 2000) {
+      this.gal.pvKey = key; this.gal.pvT = now;
+      this.gal.pv = voyagePreview(this.sim, this.gal.sel, this.gal.final || null, { route: this.gal.route, why: this.gal.routeWhy });
+    }
+    return this.gal.pv;
+  }
+
+  /** Resumen del plan en una línea, junto al botón para partir. */
+  private jumpSummaryHtml(pv: VoyagePreview): string {
+    const p = pv.plan!;
+    return `<div class="jsum">Plan: <b>${p.hops === 1 ? 'un salto directo' : `${p.hops} saltos`}</b>${p.stops.length ? ` (escala en ${p.stops.map(esc).join(', ')})` : ''} · ≈ ${fmtDuration(p.tTotal)} · ${fmtEnergy(p.energyTotal)}${p.lh2 > 0 ? ` · ${fmt(p.lh2 / 1000, 1)} t de LH₂` : ''}${p.suppliesOk ? '' : ' · <span class="bad">no alcanza el soporte vital</span>'} <span class="dim">— detalle abajo</span></div>`;
+  }
+
+  /** Plan de saltos: tabla por tramo y lo que cuesta (alcance, consumo, tiempo y soporte vital). */
+  private jumpPlanHtml(pv: VoyagePreview): string {
+    const p = pv.plan!, s = this.sim, esc0 = p.escape;
+    const here = this.hereStar(), rows = p.legs.map((l, i) => `<span class="num">${i + 1}</span><span>${esc(i === 0 && here ? this.starLabel(here) : l.from)} → <b>${esc(l.to)}</b>${i < p.legs.length - 1 ? ' <span class="dim">(escala)</span>' : ''}</span><span class="num">${fmt(l.dLy, 1)} ly</span><span class="num">${fmtDuration(l.tTransit)}</span><span class="num">±${fmtKm(l.sigma)}</span>`).join('');
+    const prep = esc0
+      ? esc0.carry
+        ? `salir de la esfera de ${esc(esc0.body)} para llevar su velocidad orbital: encendido de ${fmt(esc0.dv, 0)} m/s (≈ ${fmt(p.lh2 / 1000, 1)} t de LH₂) y ≈ ${fmtDuration(esc0.t)} hasta alejarse`
+        : `salir de la zona de marea de ${esc(esc0.body)} (hasta ${fmtKm(esc0.rTidal)}), donde no se puede formar el campo: ${esc0.dv > 0 ? `encendido prógrado de ${fmt(esc0.dv, 0)} m/s (≈ ${fmt(p.lh2 / 1000, 1)} t de LH₂) y ` : ''}≈ ${fmtDuration(esc0.t)} de subida`
+      : 'ya estás fuera de toda zona de marea: se puede formar el campo acá';
+    const charge = p.charge0 > 60 ? `cargar el acumulador de ${fmtEnergy(s.ship.accumulator)} a ${fmtEnergy(p.energyNeed)} (≈ ${fmtDuration(p.charge0)}${esc0 ? ', en paralelo' : ''})` : `acumulador cargado (${fmtEnergy(s.ship.accumulator)})`;
+    return `<h3>Plan de saltos <span class="dim">· calculado al elegir el destino</span></h3>
+      <div class="jplan"><span class="dim">#</span><span class="dim">Tramo</span><span class="dim">Distancia</span><span class="dim">Tránsito</span><span class="dim">Salida</span>${rows}</div>
+      <div class="kv">
+        <span class="k">Saltos</span><span>${p.hops === 1 ? 'salto directo, sin escalas' : `${p.hops} saltos · ${p.stops.length === 1 ? 'una escala' : `${p.stops.length} escalas`} (${p.stops.map(esc).join(', ')})`}</span>
+        <span class="k">Alcance</span><span class="ok">tramo más largo ${fmt(p.maxLegLy, 1)} ly de ${fmt(p.rangeLy, 1)} ly posibles por salto</span>
+        <span class="k">Antes del 1.º</span><span>${prep}; ${charge}</span>
+        <span class="k">Consumo</span><span>${fmtEnergy(p.energyUsed)} por salto (formación y nivelación), ${fmtEnergy(p.energyTotal)} en total, del reactor: el pliegue no gasta propulsante. Antes de cada salto se juntan ${fmtEnergy(p.energyNeed)} para poder abortar.</span>
+        <span class="k">Velocidad</span><span>${p.legs[0].vEffC} c, la que el reactor sostiene solo</span>
+        <span class="k">Tiempo</span><span>≈ ${fmtDuration(p.tTotal)}: ${fmtDuration(p.tTransit)} en tránsito y ${fmtDuration(p.tPrep)} de preparación${p.hops > 1 ? ` (en cada escala, ≈ ${fmtDuration(p.legs[1].prep)} para recargar)` : ''}, más el enfriado del anillo si hace falta</span>
+        <span class="k">Soporte vital</span><span class="${p.suppliesOk ? 'ok' : 'bad'}">${fmt(p.supplies, 0)} días a bordo: ${p.suppliesOk ? 'alcanza' : 'no alcanza para el viaje'}</span>
+      </div>
+      ${pv.carry ? '<p class="note warnc">El destino final está en otro nivel de energía: a este plan se suma la transferencia con el motor al llegar (meses; ver abajo).</p>' : ''}
+      <p class="note">Estimación con el modelo de hoy. El piloto IA resuelve cada salto al armarlo (lado de salida, nivel isopotencial, dispersión real). Para planificar un salto a mano: pestaña PLIEGUE.</p>`;
+  }
+
+  /** Qué hacer ahora en la CARTA, para quien no conoce el flujo. */
+  private galNextStepHtml(sel: CatalogStar | null, pv: VoyagePreview | null): string {
+    const s = this.sim, here = this.hereStar();
+    const step = (n: string, html: string, cls = '') => `<div class="box next ${cls}"><b class="cy">${n}</b> ${html}</div>`;
+    if (s.ship.systemId === 'transito') return step('En tránsito', 'Elegí el próximo destino: el plan se calcula desde la estrella de llegada.');
+    if (!sel) return step('Paso 1 de 2 · Elegí un destino', 'Escribí abajo el nombre de una estrella o de un planeta conocido (por ejemplo «Sol» o «Tierra»), o hacé clic en una estrella del mapa. El plan de saltos se calcula solo.');
+    if (here?.id === sel.id) return step('Ya estás en este sistema', this.gal.final ? `Pulsá «Ir con la IA a ${esc(s.kb.tracks.get(this.gal.final)?.name ?? '')}».` : 'Elegí un cuerpo en «Al llegar» (o en NAV) para ir con la IA, o buscá otra estrella.');
+    if (!pv?.plan) return step('No se puede llegar', `${esc(pv?.why ?? 'sin ruta')} Elegí otro destino.`, 'alarm');
+    const p = pv.plan, pre: string[] = [];
+    if (s.ship.docked && !s.settings.aiUndock) pre.push(`estás acoplada: marcá «Desacoplar sola» abajo o desacoplá vos (pedestal DESACOPLE)`);
+    if (!p.suppliesOk) pre.push('el soporte vital no alcanza para el viaje');
+    const confirms = s.settings.aiWarpConfirm !== false ? ` Te pide confirmar cada salto (${p.hops === 1 ? 'una vez' : `${p.hops} veces`}).` : ' Forma cada campo sin preguntar.';
+    return step('Paso 2 de 2 · Partí', `Revisá el plan y pulsá <b>«Navegar con la IA»</b>: la IA hace ${p.hops === 1 ? 'el salto' : `los ${p.hops} saltos`} y las escalas sola.${confirms}${pre.length ? `<br><span class="warnc">Antes: ${pre.join('; ')}.</span>` : ''}`);
+  }
+
+  /** Viaje en curso: etapa, fases, qué hace la IA y qué te toca a vos. */
+  private voyageStatusHtml(): string {
+    const s = this.sim, ai = s.ai, v = ai.voyage!;
+    const n = v.route.length, leg = Math.min(v.leg, n - 1);
+    let todo = '<span class="dim">No tenés que hacer nada: la IA sigue sola. Podés acelerar el tiempo.</span>';
+    if (v.awaitConfirm) todo = `<b class="warnc">Te toca: confirmá el salto a ${esc(v.names[leg] ?? '')}.</b> Formar el campo gasta ${fmtEnergy(WARP.formationEnergy)} y desde ahí no hay vuelta atrás, salvo abortar el tránsito.<div class="row"><button data-act="voyconfirm" class="warn big">Confirmar pliegue</button></div>`;
+    else if (s.ship.docked && !s.settings.aiUndock) todo = `<b class="warnc">Te toca: desacoplar.</b> La IA no desacopla sola (Ajustes → Juego → Desacople automático).<div class="row"><button data-act="voyundock" class="warn big">Desacoplar y partir</button></div>`;
+    return `<div class="box next"><b class="cy">Viaje a ${esc(v.names.at(-1) ?? '')}</b> <span class="dim">· salto ${leg + 1} de ${n}${n > 1 ? `, hacia ${esc(v.names[leg] ?? '')}` : ''}${ai.phase === 'ruta' ? '' : ` · ${PHASE_LABEL[ai.phase]}`}</span>
+      ${this.aiProgressHtml()}${ai.note ? `<span class="note">${esc(ai.note)}</span>` : ''}<div class="note">${todo}</div>
+      <div class="row"><button data-act="ai" data-v="off">Desconectar la IA</button></div></div>`;
+  }
 
   private galHtml(): string {
     const s = this.sim, cat = s.u.catalog, here = this.hereStar();
@@ -1012,23 +1092,23 @@ export class Panels {
       const starRows = hits.map(({ st }) => { const d = dHere(st); return `<button class="trow ${this.gal.sel === st.id && !this.gal.final ? 'on' : ''}" data-act="galpick" data-v="${st.id}"><span>${this.gal.sel === st.id ? '◆' : '◇'} ${esc(this.starLabel(st))}</span><span class="dim">${esc(st.spec || '?')}${st.exo ? ' · planetas' : ''}${here?.id === st.id ? ' · aquí' : d <= HOP_MAX_LY ? ' · 1 salto' : ' · con escalas'}</span><span class="num">${fmt(d, 1)} ly</span></button>`; }).join('');
       results = bodyRows || starRows ? `<div class="tlist">${bodyRows}${starRows}</div>` : '<p class="note">Sin coincidencias: ni estrellas del catálogo ni cuerpos conocidos.</p>';
     }
-    // destino elegido: ruta, tiempos y orden al piloto IA
+    // destino elegido: plan de saltos (calculado solo), siguiente paso y orden al piloto IA
     let dest = '';
     const sel = this.gal.sel ? cat?.stars.find(x => x.id === this.gal.sel) : null;
+    const voyaging = ai.active && ai.goal === 'voyage';
+    const pv = sel ? this.selPlan() : null;
     if (sel) {
       const route = this.selRoute(), sp = stellarFromSpectral(sel.spec), d = dHere(sel);
-      const voyaging = ai.active && ai.goal === 'voyage';
       const legs = route?.legs ?? [];
-      const tTr = route ? route.totalLy / 400 * YEAR : 0;
+      const isHere = here?.id === sel.id;
       dest = `<div class="box"><b class="cy">${esc(this.starLabel(sel))}</b> <span class="dim">${esc(sel.spec || '?')} · ${esc(sp.label)}</span>
-        <div class="kv"><span class="k">Distancia</span><span>${fmt(d, 2)} ly · su luz es de hace ${fmt(d, 1)} años</span>
+        <div class="kv"><span class="k">Distancia</span><span>${isHere ? 'estás aquí' : `${fmt(d, 2)} ly · su luz es de hace ${fmt(d, 1)} años`}</span>
         <span class="k">Planetas</span><span>${(() => {
           const known = [...s.kb.tracks.values()].filter(t => t.systemId === sysIdForStar(sel.id) && (t.kind === 'planet' || t.kind === 'moon')).length;
           if (known) return `${known} conocidos (órbitas en el modelo)`;
           return `${sel.pl?.length ? `${sel.pl.length} catalogados (órbitas desconocidas)` : 'ninguno registrado'}${sel.id !== 'hd-191408' && sel.id !== 'hd-191849' && sel.id !== 'sol' ? ' · se generan al llegar (ficticios)' : ''}`;
-        })()}</span>
-        ${route ? `<span class="k">Ruta</span><span>${legs.length === 1 ? 'salto directo' : `${legs.length} saltos (≤ ${fmt(HOP_MAX_LY, 1)} ly cada uno)`}: ${legs.map(l => `${esc(displayName(l.name))} <span class="dim">${fmt(l.dLy, 1)} ly</span>`).join(' → ')}</span>
-        <span class="k">Tránsito</span><span>≈ ${fmtDuration(tTr)} a 400 c + preparación de ${legs.length === 1 ? 'el salto' : `cada uno de los ${legs.length} saltos`} (salir de la marea, cargar ${fmt(2 * WARP.formationEnergy / 1e9, 0)} GJ, enfriar el anillo)</span>` : `<span class="k">Ruta</span><span class="bad">${esc(this.gal.routeWhy ?? 'sin ruta')}</span>`}</div>
+        })()}</span></div>
+        ${isHere ? '' : pv?.plan ? this.jumpSummaryHtml(pv) : `<div class="box alarm"><b>Sin ruta de pliegue</b><br>${esc(this.gal.routeWhy ?? 'sin ruta')}</div>`}
         ${(() => {
           // destino compuesto (opcional): un objetivo conocido del sistema de llegada
           const dsid = sysIdForStar(sel.id);
@@ -1041,17 +1121,15 @@ export class Panels {
             ? `<p class="note">${esc(s.kb.tracks.get(pl)!.name)} está en otro nivel de energía que el de partida: el salto no puede salir dentro de su esfera. La IA sale antes de la esfera de este planeta para llevar su velocidad orbital (≈ 30 km/s), espera en la última escala a que esa velocidad apunte hacia donde va ${esc(s.kb.tracks.get(pl)!.name)} y, al llegar, la lleva hasta él una transferencia con el motor y una captura elíptica. El tránsito estimado arriba no lo incluye: suma meses (a la Tierra desde HR 7703, ≈ 8 meses en total, casi todo la transferencia final) y ≈ 3 km/s de LH₂.</p>` : '';
           return `<div class="row"><span class="lbl">Al llegar</span><select data-bind="galfinal"><option value="">nada: devolver el mando</option>${opts.map(t => `<option value="${t.id}" ${this.gal.final === t.id ? 'selected' : ''}>${esc(t.name)} — ${KIND[t.kind]}</option>`).join('')}</select></div>${opts.length ? carryNote : `<p class="note">Los cuerpos de ${esc(this.starLabel(sel))} no se conocen todavía: se descubren al llegar observando (CIENCIA → cámara, modo barrido).</p>`}`;
         })()}
-        <div class="row">${here?.id === sel.id && this.gal.final
+        ${!isHere && route && legs.length && !voyaging ? `<div class="row"><label><input type="checkbox" data-bind="galconfirm" ${s.settings.aiWarpConfirm !== false ? 'checked' : ''}> Pedirme confirmación antes de cada salto</label></div>
+        ${s.ship.docked ? `<div class="row"><label><input type="checkbox" data-bind="galundock" ${s.settings.aiUndock ? 'checked' : ''}> Desacoplar sola de ${esc(stationDef(s.ship.docked)?.short ?? 'la estación')} al partir</label></div>` : ''}` : ''}
+        <div class="row">${isHere && this.gal.final
           ? `<button data-act="galgo" class="big">Ir con la IA a ${esc(s.kb.tracks.get(this.gal.final)?.name ?? '')}</button>`
-          : `<button data-act="voyage" class="big ${voyaging ? 'on' : ''}" ${route && legs.length && !voyaging ? '' : 'disabled'}>Navegar con la IA</button>`}<button data-act="galclear">Quitar destino</button></div>
-        <p class="note">La IA sale de la zona de marea, carga el acumulador, arma cada salto con el modelo y ${s.settings.aiWarpConfirm !== false ? 'te pide confirmación antes de formar cada campo' : 'forma los campos sola'} (Ajustes → Juego).</p></div>`;
+          : `<button data-act="voyage" class="big ${voyaging ? 'on' : route && legs.length ? 'go' : ''}" ${route && legs.length && !voyaging ? '' : 'disabled'}>${voyaging ? 'Viaje en curso' : 'Navegar con la IA'}</button>`}<button data-act="galclear">Quitar destino</button></div>
+        ${!isHere && pv?.plan ? this.jumpPlanHtml(pv) : ''}</div>`;
     }
-    const status = ai.active && ai.goal === 'voyage'
-      ? `<div class="box"><b class="cy">PILOTO IA · ${PHASE_LABEL[ai.phase]}</b> <span class="dim">— viaje a ${esc(ai.voyage?.names.at(-1) ?? '')}</span><br><span class="note">${esc(ai.note || '…')}</span>
-        <div class="row">${ai.voyage?.awaitConfirm ? '<button data-act="voyconfirm" class="warn big">Confirmar pliegue</button>' : ''}<button data-act="ai" data-v="off">Desconectar</button></div></div>`
-      : '';
-    return `<h3>Navegación</h3>
-      ${status}
+    return `<h3>Navegación entre estrellas</h3>
+      ${voyaging ? this.voyageStatusHtml() : this.galNextStepHtml(sel ?? null, pv)}
       <div class="row"><input type="search" data-bind="galq" placeholder="Buscar estrella o planeta: Próxima, Tau Ceti, GJ 784, Tierra, Cierzo…" value="${esc(this.gal.q)}" style="flex:1"></div>
       ${results}${dest}
       <h3>Espacio profundo (modelo galáctico de Imperial)</h3>
@@ -1329,6 +1407,8 @@ export class Panels {
       case 'galq': this.gal.q = v as string; this.render(true); return;
       case 'tgtq': this.nav.q = v as string; this.render(true); return;
       case 'galfinal': this.gal.final = v as string; break;
+      case 'galconfirm': s.settings.aiWarpConfirm = !!v; break;
+      case 'galundock': s.settings.aiUndock = !!v; break;
     }
     const lbl = el.closest('.row')?.querySelector('.lbl');
     if (lbl && el.type === 'range') {
@@ -1384,6 +1464,8 @@ export class Panels {
       case 'galclear': this.gal.sel = null; this.gal.final = ''; this.gal.route = null; this.gal.routeKey = ''; break;
       case 'voyage': if (this.gal.sel) engageVoyage(s, this.gal.sel, this.gal.final || null); break;
       case 'voyconfirm': confirmVoyageWarp(s); break;
+      case 'voyundock': if (s.ship.docked) { if (!s.ship.radDeployed) this.runAction('raddeploy'); s.undock(); } break;
+      case 'gotab': this.tab = v as Tab; break;
       case 'navcenter': { const order: NavCenter[] = s.targetId ? ['ref', 'ship', 'target'] : ['ref', 'ship']; const i = order.indexOf(this.nav.center); this.nav.center = order[(i + 1) % order.length]; this.nav.zoom = 0; break; }
       case 'navfit': if (s.targetId) { this.nav.center = this.nav.center === 'fit' ? 'ref' : 'fit'; this.nav.zoom = 0; } break;
       case 'tkind': this.nav.kind = (v in NAV_KIND ? v : 'all') as NavKind; this.saveNavPrefs(); break;

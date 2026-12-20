@@ -9,11 +9,13 @@ import { fmtDuration, YEAR } from '../core/units.ts';
 import { modelBodies, modelTau, solveWarp, modelReference, modelSoi } from '../nav/planner.ts';
 import { planetOf, levelReaches, stopExitDir, bestDeparture, describeAlignment } from './carry.ts';
 import type { CarryState } from './carry.ts';
-import { planRoute } from '../nav/route.ts';
+import { planRoute, minLongestHopLy, HOP_MAX_LY } from '../nav/route.ts';
+import { planJumps, jumpEnergyNeed, climbTime } from '../nav/jumpPlan.ts';
+import type { JumpPlan, TidalEscape } from '../nav/jumpPlan.ts';
 import { burnDuration } from '../ship/autopilot.ts';
 import { orbitSummary as orbitSummaryV } from '../physics/kepler.ts';
 import { shipMass } from '../ship/ship.ts';
-import { SHIP, WARP } from '../ship/config.ts';
+import { SHIP, WARP, MAIN_VE } from '../ship/config.ts';
 import { transitProgress, vEffPowered } from '../ship/warp.ts';
 import { shipMass as massOf } from '../ship/ship.ts';
 import { sysIdForStar, starIdForSys, displayName } from '../universe/procedural.ts';
@@ -36,10 +38,12 @@ export interface VoyageState extends FoldCtl {
 
 /** Velocidades efectivas que prueba, de la preferida (equilibrio tiempo / energía / dispersión) a las extremas. */
 const VEFF_TRY = [400, 300, 600, 200, 800, 150, 1200, 100];
-/** Energía que espera tener antes de formar: la formación y la reserva para abortar (el plan se resuelve con reserva). */
-/** Energía para un salto con aborto de reserva y la nivelación (≈ 5,6 kJ/kg: 0,4 GJ con las 72 t de la Golondrina). Depende
- *  de la nave activa (por eso no es una constante del módulo). */
-const energyNeed = (s: Simulation['ship']) => 2 * WARP.formationEnergy + 5.6e3 * massOf(s);
+/** Energía que espera tener antes de formar: la formación, la reserva para abortar y la nivelación (nav/jumpPlan.ts).
+ *  Depende de la nave activa (por eso no es una constante del módulo). */
+const energyNeed = (s: Simulation['ship']) => jumpEnergyNeed(massOf(s));
+/** Velocidad efectiva con que el piloto IA prueba primero cada salto: la más alta de su lista que el reactor sostiene solo
+ *  (400 c la Golondrina, ≈ 200 c la Albatros). */
+export const voyageVEff = () => VEFF_TRY.filter(v => v <= vEffPowered())[0] ?? VEFF_TRY[VEFF_TRY.length - 1];
 
 /** Ruta desde el sistema actual a una estrella del catálogo (null si no hay, con el motivo). */
 export function voyageRoute(sim: Simulation, destStarId: string): { route: ReturnType<typeof planRoute>; why: string | null } {
@@ -49,8 +53,66 @@ export function voyageRoute(sim: Simulation, destStarId: string): { route: Retur
   const from = starIdForSys(sid);
   if (from === destStarId) return { route: null, why: 'Ya estás en ese sistema.' };
   const route = planRoute(cat, from, destStarId);
-  if (!route) return { route: null, why: 'No hay ruta: ninguna cadena de estrellas con saltos de ≤ 12 ly llega hasta ahí.' };
+  if (!route) {
+    const need = minLongestHopLy(cat, from, destStarId);
+    return { route: null, why: `No se puede llegar: el motor salta como mucho ${HOP_MAX_LY.toFixed(1).replace('.', ',')} ly por tramo y, por cualquier cadena de escalas del catálogo, hace falta al menos un salto de ${Number.isFinite(need) ? need.toFixed(1).replace('.', ',') : '—'} ly (no hay estrellas intermedias más cerca).` };
+  }
   return { route, why: null };
+}
+
+export interface VoyagePreview {
+  route: ReturnType<typeof planRoute>;
+  why: string | null;
+  plan: JumpPlan | null;
+  carry: boolean;          // planeta de otro nivel de energía: la IA lleva la velocidad orbital (suma meses)
+}
+
+/**
+ * Plan de saltos al destino, tal como lo haría el piloto IA, calculado apenas se elige: ruta, salida de la zona de
+ * marea (o de la esfera del planeta) con el modelo, carga del acumulador, tránsitos, dispersión y soporte vital.
+ */
+export function voyagePreview(sim: Simulation, destStarId: string, finalTarget: string | null = null, known?: { route: VoyagePreview['route']; why: string | null }): VoyagePreview {
+  // la ruta (A* sobre el catálogo) se puede pasar ya calculada: el resto depende del estado de la nave y es barato
+  const { route, why } = known ?? voyageRoute(sim, destStarId);
+  if (!route || !route.legs.length) return { route, why, plan: null, carry: false };
+  const s = sim.ship, inTransit = s.systemId === 'transito';
+  const lastSys = sysIdForStar(route.legs[route.legs.length - 1].starId);
+  const planet = finalTarget && sim.u.systems.has(lastSys) ? planetOf(sim, finalTarget, lastSys) : null;
+  const pp = planet ? sim.kb.predict(planet, sim.t) : null;
+  const carry = !inTransit && !!planet && !!pp && pp.sigma < 2e9 && !levelReaches(sim, lastSys, planet);
+  let escape: TidalEscape | null = null;
+  if (!inTransit) {
+    const est = sim.shipEst();
+    if (carry) {
+      // sale de la esfera del planeta donde está, con 1,12 veces la de escape, y espera a 1,3 esferas
+      const ref = modelReference(sim.kb, s.systemId, est.r, sim.t), refTr = sim.kb.tracks.get(ref.id);
+      if (refTr && refTr.kind !== 'star') {
+        const r = len(sub(est.r, ref.p)), vv = len(sub(est.v, ref.v)), vEsc = Math.sqrt((2 * ref.mu) / r);
+        const soi = modelSoi(sim.kb, refTr, sim.t), vInf = vEsc * Math.sqrt(1.12 * 1.12 - 1);
+        escape = { body: ref.name, rTidal: 1.3 * soi, dv: Math.max(5, 1.12 * vEsc - vv), t: 1.3 * soi / vInf, carry: true };
+      }
+    } else {
+      const td = tidalBody(sim, est.r);
+      if (td.body && td.tau > 0.7 * WARP.tauMax) {
+        const b = td.body, rel = sub(est.r, b.p), vrel = sub(est.v, b.v), r = len(rel), vv = len(vrel);
+        const sum = orbitSummaryV({ r: rel, v: vrel }, b.mu);
+        if (sum.bound && sum.ra >= 1.25 * td.rT) escape = { body: b.name, rTidal: td.rT, dv: 0, t: climbTime(b.mu, sum.rp, sum.ra, r, td.rT) };
+        else {
+          // el mismo encendido prógrado que hace el piloto IA: apoastro a 2,2 radios de marea
+          const ra = 2.2 * td.rT, aNew = (r + ra) / 2, vNeed = Math.sqrt(b.mu * (2 / r - 1 / aNew));
+          const dv = Math.max(5, vNeed - vv);
+          escape = { body: b.name, rTidal: td.rT, dv, t: 120 + burnDuration(s, dv) + climbTime(b.mu, r, ra, r, td.rT) };
+        }
+      }
+    }
+  }
+  const here = sim.u.catalog?.stars.find(x => x.id === starIdForSys(inTransit ? sim.warp.transit!.plan.destSystem : s.systemId));
+  const plan = planJumps({
+    legs: route.legs.map(l => ({ ...l, name: displayName(l.name) })), fromName: here ? displayName(here.name) : 'aquí', vEffC: voyageVEff(), mass: massOf(s),
+    accumulator: s.accumulator, chargeRate: SHIP.accumulator.maxCharge * SHIP.accumulator.chargeEfficiency,
+    exhaustV: MAIN_VE, escape, supplies: s.supplies,
+  });
+  return { route, why, plan, carry };
 }
 
 export function engageVoyage(sim: Simulation, destStarId: string, finalTarget: string | null = null) {
@@ -79,7 +141,7 @@ export function engageVoyage(sim: Simulation, destStarId: string, finalTarget: s
   setVPhase(sim, 'ruta');
   const dest = names[names.length - 1];
   // a la velocidad que el reactor sostiene solo (la primera que prueba el plan de cada salto): 400 c la Golondrina, ≈ 200 c la Albatros
-  const vTrip = VEFF_TRY.filter(v => v <= vEffPowered())[0] ?? VEFF_TRY[VEFF_TRY.length - 1];
+  const vTrip = voyageVEff();
   const tTransit = route.totalLy / vTrip * YEAR;
   sim.say('asistente', `Piloto IA: viaje a ${dest}, ${route.totalLy.toFixed(1)} ly en ${route.legs.length} ${route.legs.length === 1 ? 'salto' : 'saltos'}${route.legs.length > 1 ? ` (${names.join(' → ')})` : ''}. Tránsito ≈ ${fmtDuration(tTransit)} a ${vTrip} c, más la preparación de cada salto.`);
   if (finalTarget) sim.say('asistente', `Piloto IA: al llegar sigo hacia ${sim.kb.tracks.get(finalTarget)?.name ?? finalTarget}.`);

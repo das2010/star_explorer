@@ -95,6 +95,8 @@ export class SettingsMenu {
         </section>
         <section><h3>Vista y mando</h3>
           <div class="set-row"><span class="lbl">Movimiento de cámara</span>${this.seg('effects', cam, [['off', 'Apagado'], ['mid', 'Moderado'], ['hi', 'Intenso']])}</div>
+          <div class="set-row"><span class="lbl">Plegado del espacio</span>${this.seg('foldCalm', p.foldCalm ? 'calm' : 'full', [['full', 'Completo'], ['calm', 'Suave']])}</div>
+          <p class="note">Al formar el campo de pliegue el cielo se retuerce y se junta en una esfera adelante. «Suave» lo deforma menos, sin giros, ondas ni destellos (movimiento reducido).</p>
           <div class="set-row"><span class="lbl">Sensibilidad de la mirada</span><input type="range" data-set="sensitivity" min="0.3" max="2.5" step="0.05" value="${p.sensitivity}" aria-label="Sensibilidad de la mirada"><span class="val" data-val="sensitivity">${pct(p.sensitivity)}</span></div>
           <div class="set-row"><span class="lbl">Arrastrar para mirar</span>${this.seg('drag', p.invertDrag ? 'inv' : 'dir', [['inv', 'Tomar la escena'], ['dir', 'Mover la mirada']])}</div>
           <div class="set-row"><span class="lbl">Modo técnico</span>${this.sw('technical', p.technical, 'Visible', 'Oculto')}</div>
@@ -173,6 +175,7 @@ export class SettingsMenu {
       case 'sonify': P.runAction('sonify'); break;
       case 'effects': p.effects = b!.dataset.v === 'hi' ? 1 : b!.dataset.v === 'mid' ? 0.6 : 0; this.d.applyPrefs(); break;
       case 'drag': p.invertDrag = b!.dataset.v === 'inv'; this.d.applyPrefs(); break;
+      case 'foldCalm': p.foldCalm = b!.dataset.v === 'calm'; this.d.applyPrefs(); break;
       case 'technical': P.runAction('technical'); break;
       case 'preset': { const k = b!.dataset.v as Exclude<GfxPreset, 'custom'>; Object.assign(p, GFX_PRESETS[k]); p.gfxPreset = k; this.d.applyPrefs(); break; }
       case 'shadows': this.gfx('shadows', +b!.dataset.v!); break;

@@ -24,6 +24,7 @@ import * as THREE from 'three';
 import type { CatalogStar } from '../universe/universe.ts';
 import { starFieldData, densityAt } from './starField.ts';
 import type { StarFieldData, DensityMap } from './starField.ts';
+import { FOLD_GLSL, FOLD_U } from './foldSpace.ts';
 
 // ── Ruido simplex 3D (Gustavson / McEwan, dominio público) ─────────────────────────────────────────────────────────
 const NOISE = /* glsl */`
@@ -434,6 +435,7 @@ const SKY_FRAG = /* glsl */`
 uniform samplerCube uCube; uniform vec3 uColor; uniform float uMicro; uniform float uToe;
 varying vec3 vDir;
 ${UNTOE}
+${FOLD_GLSL}
 float hash12(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 vec3 hash32(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973)); p3 += dot(p3, p3.yxz + 33.33); return fract((p3.xxy + p3.yzz) * p3.zyx); }
 // Polvo de estrellas no resueltas (m ≈ 10…13): puntos procedurales al tamaño del píxel de la pantalla, más densos donde
@@ -481,7 +483,9 @@ vec3 microStars(vec3 d, float dens){
   return c;
 }
 void main(){
-  vec3 d = normalize(vDir);
+  // plegado del espacio (foldSpace.ts): se ve la dirección deformada; el brillo, con el factor Doppler
+  float fD;
+  vec3 d = foldInv(normalize(vDir), fD);
   vec3 sky = textureCube(uCube, d).rgb;
   vec3 c = sky;
   if (uMicro > 0.0) {
@@ -490,6 +494,8 @@ void main(){
     float dens = clamp(dot(sm, vec3(0.3, 0.55, 0.15)) / 0.035, 0.0, 1.0);
     c += microStars(d, dens) * uMicro * (0.45 + 0.95 * dens);
   }
+  // adentro de la esfera, apenas más claro; afuera, casi negro (y todo el fondo difuso más tenue: se ven las estrellas)
+  c *= min(pow(fD, 1.5), 1.6) * (1.0 - uFoldDim * mix(0.5, 1.0, foldOutside(normalize(vDir))));
   c = untoe(c * uColor, uToe);
   gl_FragColor = vec4(c, 1.0);
   #include <colorspace_fragment>
@@ -512,7 +518,7 @@ export class SkyBackground {
   set toe(t: number) { this.mat.uniforms.uToe.value = t; }
   constructor() {
     this.mat = new THREE.ShaderMaterial({
-      uniforms: { uCube: { value: null }, uColor: { value: this.color }, uMicro: { value: 1 }, uToe: { value: 0 } },
+      uniforms: { uCube: { value: null }, uColor: { value: this.color }, uMicro: { value: 1 }, uToe: { value: 0 }, ...FOLD_U },
       vertexShader: SKY_VERT, fragmentShader: SKY_FRAG, side: THREE.BackSide, depthWrite: false, depthTest: false, toneMapped: false,
     });
     this.mesh = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), this.mat);
@@ -690,8 +696,13 @@ const STAR_VERT = /* glsl */`
 uniform float uScale; uniform float uBright;
 attribute float mag;
 varying vec3 vC; varying float vE; varying float vSize; varying float vSig; varying float vRho; varying float vSpk;
+${FOLD_GLSL}
 void main(){
-  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  // plegado del espacio (foldSpace.ts): cada estrella se corre a la dirección deformada y su brillo sigue al factor Doppler
+  vec4 wp = modelMatrix * vec4(position, 1.0);
+  float fD, wl = length(wp.xyz);
+  vec3 fd = foldFwd(wp.xyz / wl, fD);
+  vec4 mv = viewMatrix * vec4(fd * wl, 1.0);
   gl_Position = projectionMatrix * mv;
   float s = max(0.7, uScale);
   // energía de la estrella (en "píxeles de brillo 1"): pendiente comprimida respecto de la física (×10^-0,4·0,5 por
@@ -703,7 +714,8 @@ void main(){
   // brillantes: el ojo las sigue viendo junto a una nave iluminada).
   float lg = -0.2 * (mag - 8.0) + 0.2 * max(0.0, 6.5 - mag);
   float ub = pow(uBright, mix(0.45, 0.25, smoothstep(5.0, 1.0, mag)));
-  vE = 0.45 * pow(10.0, lg) * ub * s * s;
+  // plegado: el Doppler apenas aclara, y las débiles se apagan (comprimido, el campo entero sería una nube de granos)
+  vE = 0.45 * pow(10.0, lg) * ub * s * s * min(fD, 1.5) * mix(1.0, smoothstep(7.5, 4.0, mag) * (1.0 - 0.75 * foldOutside(fd)), uFoldDim);
   // croma según el flujo: las débiles se ven casi blancas (el ojo y el sensor no alcanzan a separar su color con tan
   // poca luz; en las fotos el color aparece en las brillantes y en el ala de su PSF), las brillantes con su temperatura
   float sat = mix(0.28, 1.0, smoothstep(9.2, 4.2, mag));
@@ -783,7 +795,7 @@ export function starFieldPoints(data: StarFieldData, pixelRatio: number): THREE.
   const mat = new THREE.ShaderMaterial({
     // con prueba de profundidad: los planetas y la nave tapan las estrellas (que están "en el infinito", sin escribir profundidad)
     vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-    uniforms: { uScale: { value: pixelRatio }, uBright: { value: 1 }, uToe: { value: 0 } },
+    uniforms: { uScale: { value: pixelRatio }, uBright: { value: 1 }, uToe: { value: 0 }, ...FOLD_U },
     vertexShader: STAR_VERT, fragmentShader: STAR_FRAG,
   });
   const pts = new THREE.Points(g, mat);

@@ -169,6 +169,12 @@ function randomUnit(rng: Rng): Vec3 {
   return norm(v3(rng.gauss(), rng.gauss(), rng.gauss()));
 }
 
+/** Últimos segundos de la formación en que se ve cómo se pliega el espacio (render/warpFold.ts): la aceleración
+ *  temporal queda en ×1, así el plegado dura lo mismo en tiempo real a cualquier aceleración. */
+export const FOLD_VISUAL_S = 15;
+/** Segundos de simulación que faltan para completar la formación (Infinity si no se está formando). */
+export const formationLeft = (w: WarpState) => w.phase === 'forming' ? Math.max(0, 1 - w.formEnergyPaid / WARP.formationEnergy) * WARP.formationTime : Infinity;
+
 /** Inicia la formación del campo. Precondición: formationBlockers vacío. */
 export function beginFormation(w: WarpState, u: Universe, ship: ShipState, t: number) {
   w.phase = 'forming';

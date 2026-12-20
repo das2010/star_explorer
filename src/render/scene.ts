@@ -32,6 +32,8 @@ import { buildDepotModel, setExteriorStarlight } from './depot.ts';
 import { buildPlanet, shineColor } from './planets.ts';
 import { buildStar } from './stars.ts';
 import { WarpTunnel } from './warpTunnel.ts';
+import { WarpFold } from './warpFold.ts';
+import { foldDir } from './foldSpace.ts';
 import { transitProgress } from '../ship/warp.ts';
 import type { StarVisual } from './stars.ts';
 import { SkyBackground, computeStarField, starFieldPoints, StarCorona } from './sky.ts';
@@ -79,6 +81,9 @@ export class CockpitScene {
   private starGlow: THREE.Sprite;
   private starVis = new Map<string, StarVisual>();
   private tunnel = new WarpTunnel();
+  /** Plegado del espacio al formar el campo y despliegue al llegar (warpFold.ts). */
+  readonly fold = new WarpFold();
+  private tmpFoldAxis = new THREE.Vector3(); private tmpFoldDir = new THREE.Vector3();
   private plume: THREE.Mesh | null = null;
   /** Vía Láctea y nebulosas (cubo horneado) y corona/destello de la estrella del sistema (ver sky.ts). */
   private sky = new SkyBackground();
@@ -366,6 +371,7 @@ export class CockpitScene {
     this.scene.add(this.sky.mesh, this.corona.mesh);
     this.scene.add(this.fx.group);
     this.scene.add(this.tunnel.group);
+    this.scene.add(this.fold.group);
     this.exterior = buildShipExterior();
     this.exteriors.set('golondrina', this.exterior);
     this.shipMesh = this.exterior.group;
@@ -803,7 +809,9 @@ export class CockpitScene {
     this.fx.update(sim, Math.min(0.05, dtReal), shipQ);
     // túnel de pliegue: paredes de plasma, partículas, nebulosas, descargas y agujeros negros (sólo en tránsito)
     this.tunnel.update(sim.warp.phase === 'transit' || inTransit, Math.min(0.05, dtReal), shipQ, sim.warp.transit ? transitProgress(sim.warp.transit, sim.t) : 0.5);
-    this.cockpit.warpFlash = this.tunnel.flash;
+    // plegado del espacio: al final de la formación, al entrar al túnel y al llegar (deforma cielo, estrellas y astros)
+    this.fold.update(sim.warp, Math.min(0.05, dtReal), shipQ, this.tmpFoldAxis.set(1, 0, 0).applyQuaternion(shipQ), this.external);
+    this.cockpit.warpFlash = Math.max(this.tunnel.flash, this.fold.flash);
     this.cockpit.warpEnv = this.tunnel.intensity;
     // vista externa: lente de 42° (menos distorsión que el gran angular de la cabina)
     const fovNow = this.external ? 42 : this.fovDeg;
@@ -918,6 +926,12 @@ export class CockpitScene {
         const rPx = Math.max(1e-6, b.radius / d * pxPerRad);
         o.scale.setScalar(b.radius * k * Math.hypot(rPx, STAR_MIN_PX) / rPx);
       } else o.scale.setScalar(Math.max(b.radius * k, (d * k) * 0.0015 / pxPerRad * 2));
+      if (this.fold.k > 0) {
+        // plegado: el astro se corre hacia la esfera de la proa y se achica con la aberración (1/D)
+        const dist = o.position.length();
+        if (dist > 0) { const fd = this.tmpFoldDir.copy(o.position).divideScalar(dist); const D = foldDir(fd); o.position.copy(fd).multiplyScalar(dist); o.scale.multiplyScalar(Math.min(3, Math.max(0.01, 1 / D))); }
+        if (b.kind === 'star') o.scale.multiplyScalar(Math.max(0.02, 1 - this.fold.a));   // el sol se apaga: no encandila dentro de la esfera
+      }
       const pv = this.planetVis.get(b.id);
       if (pv) this.bigBodyPx = Math.max(this.bigBodyPx, angPx);
       if (pv?.far) this.pickPlanetMaterial(pv, angPx);
@@ -985,11 +999,12 @@ export class CockpitScene {
         this.starVis.get(b.id)?.update(t);
         // corona (escala con el disco) y destello (tamaño fijo en pantalla según el brillo aparente; con «resplandor»)
         const flux = ((b.lum ?? 3.828e26) / 3.828e26) / (d / 1.496e11) ** 2;
-        this.corona.update(o.position, o.scale.x, d * k, pxPerRad, flux, blackbodyRGB(b.teff ?? 5000), this.glow, b.id === sys.star.id ? illum : 1);
-        if (b.id === sys.star.id) this.sunGlare(o, flux, illum, blackbodyRGB(b.teff ?? 5000));
+        this.corona.update(o.position, o.scale.x, d * k, pxPerRad, flux, blackbodyRGB(b.teff ?? 5000), this.glow, (b.id === sys.star.id ? illum : 1) * (1 - this.fold.a));
+        if (b.id === sys.star.id) this.sunGlare(o, flux, illum * (1 - this.fold.a), blackbodyRGB(b.teff ?? 5000));
       }
     }
     this.fitStationShadow(sd, focus);
+    if (this.fold.k > 0 && this.sunWorld) foldDir(this.sunWorld);   // el destello del sol sigue al sol deformado
     this.planetShine.intensity = Math.min(1.5, this.sunLight.intensity * shine.k * 3);
     this.planetShine.color.setRGB(...shine.col);
     this.planetShine.target.position.copy(rig.position);
@@ -1089,7 +1104,7 @@ export class CockpitScene {
   async prepareFlightEffects(): Promise<void> {
     const camera = this.camera.clone();
     camera.layers.set(0);
-    await compileSelection(this.renderer, this.scene, camera, [this.fx.group, this.tunnel.group, this.exterior.jets], true);
+    await compileSelection(this.renderer, this.scene, camera, [this.fx.group, this.tunnel.group, this.fold.group, this.exterior.jets], true);
   }
   /** Lo oculto de la cabina (luces del equipo y el HUD): antes de entrar. */
   async prepareCabinEffects(): Promise<void> {

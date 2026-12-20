@@ -114,6 +114,7 @@ const applyPrefs = () => {
   setUltraMaps((P.planetMaps ?? 'normal') === 'max');
   cockpit.night = !!P.night; cockpit.dimLevel = P.screenDim ?? 5;
   cockpit.glassFx = P.glassFx; cockpit.reflections = P.reflections ?? 2; cockpit.particles = P.particles;
+  scene.fold.calm = !!P.foldCalm;
   cockpit.pxH = scene.bufferSize().h;
   fpsEl.style.display = P.showFps ? 'block' : 'none';
   techCanvas.style.display = panels.prefs.technical ? 'block' : 'none';

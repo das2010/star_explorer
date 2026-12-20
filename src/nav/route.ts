@@ -48,6 +48,26 @@ export function planRoute(cat: Catalog, fromId: string, toId: string, maxHop = H
   return { legs, totalLy: total };
 }
 
+/**
+ * El salto más largo que hace falta, como mínimo, para unir dos estrellas por cualquier cadena de escalas (camino
+ * minimax). Explica por qué no hay ruta: si da 14 ly, ninguna cadena de saltos de ≤ 12 ly llega.
+ */
+export function minLongestHopLy(cat: Catalog, fromId: string, toId: string): number {
+  const stars = cat.stars;
+  const iFrom = stars.findIndex(s => s.id === fromId), iTo = stars.findIndex(s => s.id === toId);
+  if (iFrom < 0 || iTo < 0) return Infinity;
+  const n = stars.length, best = new Float64Array(n).fill(Infinity), done = new Uint8Array(n);
+  best[iFrom] = 0;
+  for (;;) {
+    let u = -1, bu = Infinity;
+    for (let i = 0; i < n; i++) if (!done[i] && best[i] < bu) { bu = best[i]; u = i; }
+    if (u < 0) return Infinity;
+    if (u === iTo) return bu;
+    done[u] = 1;
+    for (let v = 0; v < n; v++) if (!done[v]) { const c = Math.max(bu, dist(stars[u], stars[v])); if (c < best[v]) best[v] = c; }
+  }
+}
+
 /** Distancia (ly) entre dos estrellas del catálogo. */
 export function starDistanceLy(cat: Catalog, a: string, b: string): number {
   const sa = cat.stars.find(s => s.id === a), sb = cat.stars.find(s => s.id === b);

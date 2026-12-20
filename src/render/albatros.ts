@@ -23,7 +23,7 @@ import { makeRcsJets, updateRcsJets } from './rcsJet.ts';
 import { mergeStatic } from './merge.ts';
 import { LAMP_K, lampColor, spotLamp, pointLamp, markerLights, lampFlicker, type Marker } from './artificialLight.ts';
 import { tankBoilRate } from '../ship/ship.ts';
-import { applyExteriorFill, setExteriorFill, memoTex, tankSkin, tankQuilt, aoFrame } from './depot.ts';
+import { applyExteriorFill, setExteriorFill, memoTex, tankSkin, tankQuilt, aoFrame, TANK_GRIP_X } from './depot.ts';
 import { microDetail, shieldTextures, carbonTextures, dishTexture, radiatorPBR, foilPBR, nozzleOuterPBR, nozzleHeatProfile, heatGlow, ringPBR, hullPaintPBR } from './exteriorFx.ts';
 import {
   canvas, rng, mliTextures, betaClothTextures, decalTexture, strut, loft, nozzleInnerTextures, decalStrip,
@@ -518,7 +518,7 @@ export function buildAlbatrosExterior(): ShipExterior {
       const m = new THREE.Mesh(body, tankMats[k]); m.rotation.z = Math.PI / 2; t.add(m);
       // raspones alrededor del agarre (un parche cilíndrico pegado a la manta)
       { const th = Math.PI / 2 - a, scuff = new THREE.Mesh(new THREE.CylinderGeometry(TANK_R + 0.012, TANK_R + 0.012, 2.4, 12, 1, true, th - 0.42, 0.84), scuffMat);
-        scuff.rotation.z = Math.PI / 2; scuff.position.x = -5.1; t.add(scuff); }
+        scuff.rotation.z = Math.PI / 2; scuff.position.x = TANK_GRIP_X - t.position.x - 0.4; t.add(scuff); }
       for (const x of FRAMES) {
         const lx = x - t.position.x;
         const b = new THREE.Mesh(band, M.stripe); b.rotation.z = Math.PI / 2; b.position.x = lx; t.add(b);
@@ -543,13 +543,14 @@ export function buildAlbatrosExterior(): ShipExterior {
       { const half = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.2, 16), M.darkAlu); half.rotation.z = Math.PI / 2; half.position.set(TANK_X1 - 0.35, 0, 0).addScaledVector(d, RING_R); add(half);
         add(strut(V3(TANK_X1 - 0.45, 0, 0).addScaledVector(d, RING_R), V3(-15.6, 0, 0).addScaledVector(d, COLL_R), 0.1, M.gold)); }
       // agarre normalizado para el brazo robótico del depósito: placa, perno con leva y blanco de alineación (cruz blanca
-      // sobre fondo negro en un mástil, que la cámara del brazo centra al acercarse)
+      // sobre fondo negro en un mástil, que la cámara del brazo centra al acercarse). Va hacia proa, entre el rótulo y la
+      // banda delantera: acoplada la nave, es el extremo que da al depósito y el único al que llega su brazo
       {
-        const q = new THREE.Quaternion().setFromUnitVectors(V3(0, 1, 0), d), base = V3(-5.5, 0, 0).addScaledVector(d, TANK_R);
+        const q = new THREE.Quaternion().setFromUnitVectors(V3(0, 1, 0), d), base = V3(TANK_GRIP_X - t.position.x, 0, 0).addScaledVector(d, TANK_R);
         const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.46, 0.08, 20), M.darkAlu); plate.position.copy(base).addScaledVector(d, 0.04); plate.quaternion.copy(q); t.add(plate);
         const pin = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.5, 10), M.alu); pin.position.copy(base).addScaledVector(d, 0.3); pin.quaternion.copy(q); t.add(pin);
         const cam = new THREE.Mesh(new THREE.SphereGeometry(0.1, 10, 8), M.alu); cam.position.copy(base).addScaledVector(d, 0.56); t.add(cam);
-        const tb = base.clone().add(V3(0.8, 0, 0));
+        const tb = base.clone().add(V3(-0.8, 0, 0));
         t.add(strut(tb, tb.clone().addScaledVector(d, 0.4), 0.03, M.alu));
         const tgt = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.04, 0.5), M.black); tgt.position.copy(tb).addScaledVector(d, 0.42); tgt.quaternion.copy(q); t.add(tgt);
         const white = new THREE.MeshBasicMaterial({ color: 0xe8e8e8 });
