@@ -1,5 +1,5 @@
-// Especificaciones de las naves: la ECV-7 *Golondrina* (exploración entre estrellas, con motor de pliegue) y la ECL-2
-// *Albatros* (larga distancia dentro del Sistema Solar, con tanques desmontables). Física establecida salvo el motor de
+// Especificaciones de las naves: la ECV-7 *Golondrina* (exploración entre estrellas, con motor de pliegue), la ECL-2
+// *Albatros* (larga distancia dentro del Sistema Solar, con tanques desmontables) y la ECM-4 *Hornero* (carguero mediano). Física establecida salvo el motor de
 // pliegue (ficción). La nave de la partida se elige al empezar: `selectShip` copia su especificación en SHIP (el resto
 // del código lee SHIP y MAIN_VE, que son de la nave activa).
 import { G0 } from '../core/units.ts';
@@ -74,7 +74,7 @@ const GOLONDRINA = {
   probesMax: 2,
 };
 
-export type ShipModel = 'golondrina' | 'albatros';
+export type ShipModel = 'golondrina' | 'albatros' | 'hornero';
 export type ShipSpec = Omit<typeof GOLONDRINA, 'inertiaDry' | 'inertiaPropFull' | 'inertiaTank'> & { inertiaDry: [number, number, number]; inertiaPropFull: [number, number, number]; inertiaTank: [number, number, number] };
 
 /**
@@ -157,7 +157,74 @@ const ALBATROS: ShipSpec = {
   reactorSet0: 0.3,
 };
 
-export const SHIPS: Record<ShipModel, ShipSpec> = { golondrina: GOLONDRINA as ShipSpec, albatros: ALBATROS };
+/**
+ * ECM-4 *Hornero*: carguero mediano de la frontera (docs/DESIGN.md §6.2). Hardware a la vista, sin casco cerrado
+ * alrededor de la carga (32 m): morro romo de cabina con losetas térmicas, módulo habitable cilíndrico y una celosía
+ * abierta de 16 m con el contenedor presurizado de carga (25 t) sobre el eje y cuatro tanques de LH₂ con manta
+ * multicapa alrededor; atrás, cuatro módulos NTR de 35 kN (Isp 900 s). Los radiadores del primario son dos alas en
+ * acordeón (88 m² de planta, dos caras) que viajan plegadas contra la celosía: limitan el reactor a 450 kWe, pero la
+ * burbuja de pliegue queda en ≈ 16,3 m de radio (0,5 veces la de la Golondrina): formarla cuesta 2 GJ. 42 t de LH₂:
+ * ≈ 4,4 km/s vacía y ≈ 3,7 km/s con 15 t de carga. Tres tripulantes con soporte vital para dos años.
+ */
+const HORNERO: ShipSpec = {
+  ...GOLONDRINA,
+  id: 'hornero', title: 'ECM-4 Hornero', name: 'Hornero',
+  dryMass: 64_000,            // kg: morro, habitáculo y cabina 12 t, celosía 6 t, contenedor de carga 3 t, cuatro tanques
+                              // 5 t, esferas 1,5 t, cuatro NTR con sus escudos 16 t, unidad Brayton 3 t, alas de radiadores
+                              // 4 t, bobinas de pliegue 6 t (en los cuadros extremos) y 7,5 t de sistemas y reserva
+  lh2Max: 42_000,             // kg en cuatro tanques de 3,7 × 15 m (≈ 150 m³ cada uno, con manta multicapa)
+  hydrazineMax: 1_200,
+  length: 32,
+  main: { thrust: 140_000, isp: 900, gimbal: 0 },                    // cuatro NTR de 35 kN
+  // RCS: puertos en la nariz (x ≈ 15) y cuatro bloques en el cuadro de empuje (x ≈ −10, a 5 m del eje)
+  rcs: { thrust: 3000, isp: 220, armPitchYaw: 12.5, armRoll: 3, perAxis: 2, perAxisFwd: 4 },
+  // CMG a escala de la inercia (≈ 5,7·10⁶ kg·m² cargada): la misma aceleración angular que la Golondrina
+  wheels: { torque: 1_200, hMax: 35_000, powerBase: 150, powerPerNm: 1.2 },
+  // seca: 64 t a lo largo de 32 m, con los motores y el morro en las puntas (≈ 0,85·m·L²/12 transversal); el rolido,
+  // de los tanques vacíos, la celosía y las alas plegadas a 3–5 m del eje
+  inertiaDry: [6.0e5, 4.6e6, 4.6e6],
+  // LH₂: cuatro cilindros de 1,85 m de radio con el centro a 3,32 m del eje: m·(d² + R²/2) de rolido y
+  // m·(L²/12 + R²/4 + d²/2) transversal
+  inertiaPropFull: [5.3e5, 1.05e6, 1.05e6],
+  // 450 kWe: el calor del reactor (1,35 MW con 25 % de rendimiento) más el de las bombas es lo que rechazan los
+  // 88 m² de paneles del primario a 640 K (≈ 1,47 MW por las dos caras)
+  reactor: { maxElectric: 450_000, efficiency: 0.25, thrustModeElectric: 120_000, thrustThermal: 6.7e8, decayFrac: 0.002, decayTau: 300 },
+  battery: { capacity: 1.2e9, maxRate: 250_000 },
+  // acumulador: formación (2 GJ), salida alternativa y nivelación de ≈ 130 t (2,6 GJ con ΔΦ = 2·10⁴ J/kg)
+  accumulator: { capacity: 6e9, maxCharge: 300_000, chargeEfficiency: 0.92 },
+  thermal: {
+    ...GOLONDRINA.thermal,
+    primaryC: 3.5e6, cabinC: 3.0e6,
+    // bobinas en los dos cuadros octogonales extremos de la celosía: los calores escalan con la burbuja (×0,5), y la
+    // capacidad y la superficie, con los cuadros
+    ringC: 4.5e6, ringToPrimaryK: 2_000, ringArea: 50,
+    radPrimaryArea: 88,         // dos paneles de 2,2 × 10 m por ala
+    radPrimaryEps: 0.88, radPrimaryAlpha: 0.22,
+    // radiadores de cabina: el panel de la raíz de cada ala (2 × 22 m², dos caras) y dos bandas sobre el habitáculo
+    // (≈ 52 m²): 140 m² que irradian, ≈ 54 kW a 295 K
+    radCabinArea: 140,
+    // cuatro tanques a la vista: la manta deja pasar como la de la Golondrina; de costado al Sol se ven ≈ 2 tanques
+    // (110 m²); de punta, el habitáculo tapa adelante y los módulos de motor atrás
+    tankLeakBase: 420,
+    tankAbsorb: 0.04,
+    tankShade: { side: 110, endFwd: 14, endAft: 16 },
+    cryoCooling: 3_000, cryoPower: 21_000,
+  },
+  loads: { lifeSupport: 18_000, avionics: 8_000, pumps: 10_000, comms: 8_000, lab: 2_000 },
+  life: { supplyDays: 720, shelterFactor: 0.25, normalFactor: 0.8 },
+  // de costado contra el flujo: 32 m × ≈ 10 m de tanques, celosía y alas plegadas (Cd ≈ 2,2, en parte abierta)
+  aero: { ...GOLONDRINA.aero, cdA: 420 },
+  // burbuja: con las alas desplegadas (puntas a 9,7 m del eje) lo más lejano es la nariz, a 16 m → ≈ 16,3 m de radio:
+  // (16,3 / 20,5)³ ≈ 0,5
+  warp: true,
+  warpVolume: 0.5,
+  dropTank: { slots: 0, lh2: 0, dry: 0, arm: 0, angles: [] as number[] },
+  crew: 3,
+  reserveFrac: 0.1,
+  reactorSet0: 0.2,
+};
+
+export const SHIPS: Record<ShipModel, ShipSpec> = { golondrina: GOLONDRINA as ShipSpec, albatros: ALBATROS, hornero: HORNERO };
 
 /** Especificación de la nave activa (se reemplaza con `selectShip`). */
 export const SHIP: ShipSpec = structuredClone(GOLONDRINA) as ShipSpec;

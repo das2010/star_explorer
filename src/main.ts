@@ -500,7 +500,31 @@ const STARTS_ALB: Record<string, { h2: string; p1: string; p2: string }> = {
     p2: 'Los depósitos de los puntos de Lagrange reponen tanques y suministros. Sin suministros la tripulación aguanta 60 días; sin LH₂, la nave sigue su trayectoria.',
   },
 };
-let startAt = 'umbral', shipAt: 'golondrina' | 'albatros' = 'golondrina';
+/** Textos de la partida con la Hornero (carguero mediano de pliegue: carga entre estaciones). */
+const STARTS_HOR: Record<string, { h2: string; p1: string; p2: string }> = {
+  umbral: {
+    h2: 'HORNERO · CARGUERO DE LA FRONTERA · HR 7703',
+    p1: 'La <b>Hornero</b> (ECM-4) es un carguero mediano de hardware a la vista: un morro de cabina con losetas térmicas, un habitáculo para tres tripulantes y una celosía abierta con cuatro tanques de LH₂ y el contenedor de carga de 25 t. Cuatro motores nucleares térmicos de 35 kN. Parte acoplada a la estación <b>Umbral</b>, en órbita de Ceniza.',
+    p2: 'Su burbuja de pliegue es chica (la mitad que la de la Golondrina: 2 GJ para formarla), pero el reactor queda en 450 kW. Δv ≈ 4,4 km/s vacía y ≈ 3,7 km/s con 15 t de carga. El tablón de la estación ofrece contratos de transporte.',
+  },
+  selene: {
+    h2: 'HORNERO · ESTACIÓN SELENE · SISTEMA SOLAR',
+    p1: 'La <b>Hornero</b> (ECM-4) parte acoplada a <b>Selene</b>, en órbita de la Luna, con sus cuatro tanques de LH₂ llenos (42 t). Lleva carga entre las estaciones y los depósitos del Sistema Solar y, con su motor de pliegue, hasta Umbral.',
+    p2: 'Las alas de radiadores viajan plegadas contra la celosía: así rechazan poco calor, y hay que desplegarlas antes de desacoplar. La mecánica orbital decide el resto.',
+  },
+  'dep-tierra': {
+    h2: 'HORNERO · DEPÓSITO TIERRA–LUNA L1',
+    p1: 'La <b>Hornero</b> (ECM-4) parte acoplada al <b>depósito Tierra–Luna L1</b>, con los tanques llenos (≈ 4,4 km/s de Δv sin carga). Cuatro motores nucleares térmicos, contenedor de carga de 25 t y tres tripulantes con soporte vital para dos años.',
+    p2: 'Desde acá alcanza la Luna, Venus o el depósito de Marte con carga liviana; volver a las estrellas pide alejarse de la marea de la Tierra y la Luna antes de formar la burbuja.',
+  },
+  cuerpo: {
+    h2: 'HORNERO · VIAJE LIBRE POR EL SISTEMA SOLAR',
+    p1: 'La <b>Hornero</b> empieza en órbita del planeta o la luna que elijas, con los tanques llenos y sin carga (≈ 4,4 km/s de Δv). Vos elegís el destino y el piloto IA planifica el viaje.',
+    p2: 'Un carguero no es una nave de exploración: los destinos lejanos pueden pedir más Δv del que lleva. Los depósitos de los puntos de Lagrange reponen el LH₂.',
+  },
+};
+type StartShip = 'golondrina' | 'albatros' | 'hornero';
+let startAt = 'umbral', shipAt: StartShip = 'golondrina';
 /** Cuerpos del sistema solar desde los que se puede partir: cada planeta seguido de sus lunas; las que no admiten una
  *  órbita estable (esfera de Hill demasiado chica) quedan deshabilitadas, con el motivo. */
 function bodyOptions(): string {
@@ -518,7 +542,7 @@ function bodyOptions(): string {
 }
 intro.innerHTML = `<div class="card">
   <h1>STAR - EXPLORER</h1><h2 id="intro-h2">${STARTS.umbral.h2}</h2>
-  <div class="row"><span class="lbl">Nave</span><button class="on" id="sh-golondrina">Golondrina · entre estrellas (pliegue)</button><button id="sh-albatros">Albatros · larga distancia (depósitos y pliegue)</button></div>
+  <div class="row"><span class="lbl">Nave</span><button class="on" id="sh-golondrina">Golondrina · entre estrellas (pliegue)</button><button id="sh-albatros">Albatros · larga distancia (depósitos y pliegue)</button><button id="sh-hornero">Hornero · carguero mediano (pliegue)</button></div>
   <div class="row"><span class="lbl">Partir de</span><button class="on" id="st-umbral">Estación Umbral · órbita de Ceniza (HR 7703)</button><button id="st-selene">Estación Selene · órbita de la Luna (Sol)</button><button id="st-dep-tierra">Depósito Tierra–Luna L1 (Sol)</button><button id="st-cuerpo">Planeta o luna (Sistema Solar)</button>
     <select id="st-body" style="display:none" title="Cuerpo de partida: la nave empieza en su órbita estándar">${bodyOptions()}</select></div>
   <p id="intro-p1">${STARTS.umbral.p1}</p>
@@ -530,16 +554,16 @@ intro.innerHTML = `<div class="card">
 const pickStart = (id: string) => {
   startAt = id;
   for (const k of Object.keys(STARTS)) document.getElementById(`st-${k}`)!.classList.toggle('on', k === id);
-  const txt = (shipAt === 'albatros' ? STARTS_ALB[id] : undefined) ?? STARTS[id];
+  const txt = (shipAt === 'albatros' ? STARTS_ALB[id] : shipAt === 'hornero' ? STARTS_HOR[id] : undefined) ?? STARTS[id];
   document.getElementById('intro-h2')!.innerHTML = txt.h2;
   document.getElementById('intro-p1')!.innerHTML = txt.p1;
   document.getElementById('intro-p2')!.innerHTML = txt.p2;
   (document.getElementById('st-body') as HTMLSelectElement).style.display = id === 'cuerpo' ? '' : 'none';
 };
 for (const k of Object.keys(STARTS)) document.getElementById(`st-${k}`)!.onclick = () => pickStart(k);
-for (const m of ['golondrina', 'albatros'] as const) document.getElementById(`sh-${m}`)!.onclick = () => {
+for (const m of ['golondrina', 'albatros', 'hornero'] as const) document.getElementById(`sh-${m}`)!.onclick = () => {
   shipAt = m;
-  for (const k of ['golondrina', 'albatros']) document.getElementById(`sh-${k}`)!.classList.toggle('on', k === m);
+  for (const k of ['golondrina', 'albatros', 'hornero']) document.getElementById(`sh-${k}`)!.classList.toggle('on', k === m);
   pickStart(startAt);   // las dos naves parten de cualquier lado (la Albatros tiene pliegue)
 };
 // ── pantalla de carga: texturas, salas y sombreadores se preparan al tomar el mando (no la primera vez que hacen falta) ──
@@ -812,7 +836,7 @@ if (import.meta.env.DEV) Object.assign(window, {
   __dbg: {
     get sim() { return sim; }, get scene() { return scene; }, get cockpit() { return cockpit; }, get panels() { return panels; },
     THREE, STATIONS,
-    start(o: { at?: string; ship?: 'golondrina' | 'albatros'; body?: string; assisted?: boolean } = {}) {
+    start(o: { at?: string; ship?: StartShip; body?: string; assisted?: boolean } = {}) {
       if (started) return;
       shipAt = o.ship ?? 'golondrina';
       if (o.body) { startAt = 'cuerpo'; (document.getElementById('st-body') as HTMLSelectElement).value = o.body; }

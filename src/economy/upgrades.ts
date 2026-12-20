@@ -28,22 +28,22 @@ export const UPGRADES: UpgradeDef[] = [
     },
   },
   {
-    id: 'radiadores', name: 'Radiadores reforzados', stations: ['umbral', 'selene'], ships: ['golondrina', 'albatros'],
+    id: 'radiadores', name: 'Radiadores reforzados', stations: ['umbral', 'selene'], ships: ['golondrina', 'albatros', 'hornero'],
     desc: 'Paneles con una lámina de Whipple delante de los tubos del lazo: de cada cinco impactos de polvo que los alcanzan, sólo dos perforan. 350 kg más.',
     apply: S => { S.radArmor = 0.4; S.dryMass += 350; },
   },
   {
-    id: 'ir', name: 'Detector infrarrojo de bajo ruido', stations: ['selene', 'umbral'], ships: ['golondrina', 'albatros'],
+    id: 'ir', name: 'Detector infrarrojo de bajo ruido', stations: ['selene', 'umbral'], ships: ['golondrina', 'albatros', 'hornero'],
     desc: 'Matriz de HgCdTe enfriada más fría: el ruido de la temperatura medida baja al 60 %. Las series térmicas de Ámbar convergen antes.',
     apply: S => { S.irNoise = 0.6; },
   },
   {
-    id: 'dron', name: 'Dron de repuesto', stations: ['umbral', 'selene'], ships: ['golondrina', 'albatros'],
+    id: 'dron', name: 'Dron de repuesto', stations: ['umbral', 'selene'], ships: ['golondrina', 'albatros', 'hornero'],
     desc: 'Un segundo dron de servicio en la bahía: si el primero se pierde, el de repuesto queda listo. 180 kg con su cuna.',
     apply: S => { S.dryMass += 180; },
   },
   {
-    id: 'sondas', name: 'Bahía de sondas ampliada (+2)', stations: ['umbral', 'selene'], ships: ['golondrina', 'albatros'],
+    id: 'sondas', name: 'Bahía de sondas ampliada (+2)', stations: ['umbral', 'selene'], ships: ['golondrina', 'albatros', 'hornero'],
     desc: 'Dos lanzadores más: entran cuatro sondas de muestreo. Se entrega con las dos sondas nuevas. 60 kg de estructura.',
     apply: S => { S.probesMax = 4; S.dryMass += 60; },
   },

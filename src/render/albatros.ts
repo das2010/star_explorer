@@ -18,6 +18,7 @@
 // antena de alta ganancia (apunta a casa), luces de navegación y chorros del RCS.
 import * as THREE from 'three';
 import { ConvexGeometry } from 'three/addons/geometries/ConvexGeometry.js';
+import { toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
 import { roundedBoxGeometry } from './staticGeometry.ts';
 import { makeRcsJets, updateRcsJets } from './rcsJet.ts';
 import { mergeStatic } from './merge.ts';
@@ -30,6 +31,8 @@ import {
   GLASS_LAYER, type ShipExterior, type Station,
 } from './exterior.ts';
 import type { Simulation } from '../sim/simulation.ts';
+import { CANOPY, xSamples, sectionRow, section, shellF, shellNormal, paneOf, canopyFrames, archPoint, surfAtZ } from './cockpit/albatrosCanopy.ts';
+import { sweepMember, castNode } from './cockpit/structure.ts';
 import { SHIP, SHIPS, WARP } from '../ship/config.ts';
 import { SEPARATION_V } from '../sim/tankRelease.ts';
 
@@ -38,7 +41,6 @@ const V3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 const NOSE = SHIPS.albatros.length / 2;                      // 36 m
 /** Ojos del piloto (scene.ts monta la cabina en SHIP.length / 2 − 2, 1,5 m arriba del eje). */
 const EYE = V3(NOSE - 2, 0, 1.5);
-const fromCockpit = (x: number, y: number, z: number) => V3(x, y, z).add(EYE);
 
 // geometría principal
 // Volúmenes (LH₂ a 20 K: 70,8 kg/m³, con 3 % de vacío): el central, r 4,75 × 34 m con domos elipsoidales ≈ 2.320 m³
@@ -284,65 +286,72 @@ export function buildAlbatrosExterior(): ShipExterior {
   // ══════════════ 1 · Proa: cabina vidriada, módulo habitable y módulo de servicio ══════════════
   // casco de la cabina: nariz roma que se angosta hasta el adaptador de acople; las ventanas quedan por encima de él
   const nose: Station[] = [
-    { x: 31.0, r: 3.4 }, { x: 31.5, r: 3.0, top: 2.45 }, { x: 33.0, r: 2.3, top: 1.6 }, { x: 34.5, r: 1.7, top: 1.15 },
+    { x: 31.0, r: 3.4 }, { x: 31.5, r: 3.0, top: 2.45 }, { x: 33.0, r: 2.3, top: 1.3 }, { x: 34.5, r: 1.7, top: 1.15 },
     { x: 35.4, r: 1.2, top: 0.95 }, { x: 35.62, r: 0.98, top: 0.86 }, { x: 35.66, r: 0.86, kz: 1 },
   ];
   const noseHull = add(new THREE.Mesh(loft(nose, 64, 1), M.hull));
-  // cúpula de la cabina: el poliedro convexo de las ventanas del interior, con pies hundidos en el casco (todos por
-  // dentro de los planos de las ventanas: si no, el casco tapa el vidrio)
-  const W = {
-    baseL: fromCockpit(1.15, 0.92, -0.40), baseR: fromCockpit(1.15, -0.92, -0.40),
-    topL: fromCockpit(0.80, 0.82, 0.33), topR: fromCockpit(0.80, -0.82, 0.33),
-    roofL: fromCockpit(-0.08, 0.70, 0.60), roofR: fromCockpit(-0.08, -0.70, 0.60),
-    sideBL: fromCockpit(-0.22, 1.00, -0.30), sideBR: fromCockpit(-0.22, -1.00, -0.30),
-    sillL: fromCockpit(0.95, 1.00, -0.33), sillR: fromCockpit(0.95, -1.00, -0.33),
-  };
-  const topM = W.topL.clone().add(W.topR).multiplyScalar(0.5), roofM = W.roofL.clone().add(W.roofR).multiplyScalar(0.5);
-  const panes: V[][] = [
-    [W.baseR, W.baseL, W.topL, W.topR],                              // parabrisas
-    [W.topR, topM, roofM, W.roofR], [topM, W.topL, W.roofL, roofM],   // techo (con el nervio central del interior)
-    [W.baseL, W.sillL, W.topL], [W.sillL, W.sideBL, W.roofL, W.topL], // babor
-    [W.sillR, W.baseR, W.topR], [W.sideBR, W.sillR, W.topR, W.roofR], // estribor
-  ];
-  const feet = [
-    V3(35.15, 0.72, 0.5), V3(35.15, -0.72, 0.5), V3(34.95, 0.8, 0.5), V3(34.95, -0.8, 0.5),
-    V3(33.78, 0.8, 0.8), V3(33.78, -0.8, 0.8), V3(32.0, 0.6, 1.9), V3(32.0, -0.6, 1.9), V3(32.0, 0, 2.1),
-    V3(32.0, 0.8, 1.2), V3(32.0, -0.8, 1.2),
-  ];
+  // cúpula de la cabina: la MISMA bóveda del interior (cockpit/albatrosCanopy.ts), así las ventanas coinciden por
+  // construcción. La piel es el casco convexo de muestras de la bóveda y de unos pies hundidos en la nariz y en el módulo
+  // habitable (carenado que la funde con el casco); las caras que caen sobre una ventana pasan a ser el vidrio (por ahí
+  // se ve el interior). Los pies están por debajo del umbral y detrás del arco del techo: no tapan ningún vidrio
   {
-    const pts = [...Object.values(W), ...feet];
-    const hull = new ConvexGeometry(pts);   // (ya viene sin índices)
-    // las caras que caen sobre una ventana pasan a ser el vidrio (por ahí se ve el interior); las ventanas laterales no
-    // son planas (3,6 cm de alabeo), así que el plano de cada una es el de mejor ajuste (normal de Newell)
+    const pts: V[] = [];
+    const xs = xSamples(48, 0.08);
+    for (const x of xs) pts.push(...sectionRow(x, 72));   // (paso ≈ 4 cm: el escalón del borde queda bajo los perfiles)
+    for (const x of xs) for (const s of [1, -1]) pts.push(V3(x, s * section(x).Y, CANOPY.z0 - 0.35));
+    const feet = [V3(-1.9, 0.95, -0.5), V3(-1.9, -0.95, -0.5), V3(-1.9, 0.75, 0.4), V3(-1.9, -0.75, 0.4), V3(-1.9, 0, 0.62)];
+    const hullPts = [...pts.map(p => p.clone().add(EYE)), ...feet.map(p => p.clone().add(EYE))];
+    const hull = new ConvexGeometry(hullPts);   // (ya viene sin índices)
     const pos = hull.attributes.position as THREE.BufferAttribute, keep: number[] = [], glass: number[] = [];
-    const planes = panes.map(p => {
-      const n = new THREE.Vector3();
-      for (let i = 0; i < p.length; i++) { const a = p[i], b = p[(i + 1) % p.length]; n.x += (a.y - b.y) * (a.z + b.z); n.y += (a.z - b.z) * (a.x + b.x); n.z += (a.x - b.x) * (a.y + b.y); }
-      n.normalize();
-      return { p, n, d: p.reduce((acc, q) => acc + n.dot(q), 0) / p.length };
-    });
-    const inPane = (c: V) => planes.some(({ p, n, d }) => {
-      if (Math.abs(n.dot(c) - d) > 0.04) return false;
-      // dentro del polígono (convexo): del mismo lado de todas sus aristas
-      let sgn = 0;
-      for (let i = 0; i < p.length; i++) { const e = p[(i + 1) % p.length].clone().sub(p[i]), s = Math.sign(new THREE.Vector3().crossVectors(e, c.clone().sub(p[i])).dot(n)); if (s === 0) continue; if (sgn && s !== sgn) return false; sgn = s; }
-      return true;
-    });
+    const onShell = (q: V) => Math.abs(shellF(q) - 1) < 0.03;
     for (let i = 0; i < pos.count; i += 3) {
       const tri = [0, 1, 2].map(j => V3(pos.getX(i + j), pos.getY(i + j), pos.getZ(i + j)));
-      (inPane(tri[0].clone().add(tri[1]).add(tri[2]).multiplyScalar(1 / 3)) ? glass : keep).push(...tri.flatMap(v => [v.x, v.y, v.z]));
+      const loc = tri.map(q => q.clone().sub(EYE));
+      const cen = loc[0].clone().add(loc[1]).add(loc[2]).multiplyScalar(1 / 3);
+      (loc.every(onShell) && paneOf(cen) ? glass : keep).push(...tri.flatMap(v => [v.x, v.y, v.z]));
     }
-    const dome = new THREE.BufferGeometry(); dome.setAttribute('position', new THREE.Float32BufferAttribute(keep, 3)); dome.computeVertexNormals();
+    // normales lisas sobre la bóveda (la del gradiente de la superficie); en el carenado, suavizadas salvo en las aristas
+    // de más de 35° (las caras grandes del casco convexo se veían como planos sueltos)
+    const smooth = (arr: number[]) => {
+      const g1 = new THREE.BufferGeometry(); g1.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3));
+      const g0 = toCreasedNormals(g1, 35 * Math.PI / 180);
+      const p = g0.attributes.position as THREE.BufferAttribute, n = g0.attributes.normal as THREE.BufferAttribute;
+      for (let i = 0; i < p.count; i++) { const q = V3(p.getX(i), p.getY(i), p.getZ(i)).sub(EYE); if (Math.abs(shellF(q) - 1) < 0.02 && q.z > CANOPY.z0 + 0.01) { const sn = shellNormal(q); n.setXYZ(i, sn.x, sn.y, sn.z); } }
+      return g0;
+    };
+    const dome = smooth(keep);
     const uv = new Float32Array((keep.length / 3) * 2); for (let i = 0; i < keep.length / 3; i++) { uv[i * 2] = keep[i * 3 + 1] * 0.5; uv[i * 2 + 1] = (keep[i * 3] + keep[i * 3 + 2]) * 0.5; }
     dome.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     const domeMat = M.hull.clone(); domeMat.side = THREE.DoubleSide;
     add(new THREE.Mesh(dome, domeMat));
     // vidrios (capa propia: la escena dibuja el interior de la cabina a través de ellos)
-    const gGeo = new THREE.BufferGeometry(); gGeo.setAttribute('position', new THREE.Float32BufferAttribute(glass, 3)); gGeo.computeVertexNormals();
-    const gm = add(new THREE.Mesh(gGeo, M.glass)); gm.layers.set(GLASS_LAYER); gm.renderOrder = 10;
+    const gm = add(new THREE.Mesh(smooth(glass), M.glass)); gm.layers.set(GLASS_LAYER); gm.renderOrder = 10;
   }
-  // montantes de las ventanas
-  for (const p of panes) for (let i = 0; i < p.length; i++) add(strut(p[i], p[(i + 1) % p.length], 0.045, M.darkAlu, 8));
+  // marcos de las ventanas por fuera: los mismos arcos, rieles, umbrales y nervio del interior, como perfiles
+  // extruidos chatos apoyados sobre la piel (cara ancha contra el vidrio y el casco, cantos biselados), no tubos sueltos.
+  // Cada miembro termina en otro: los rieles y umbrales nacen del arco del techo y mueren en el del parabrisas, el nervio
+  // va de arco a arco y los dos arcos bajan por la pared hasta hundirse en el carenado. En cada encuentro, un nodo
+  // fundido chato tapa la unión (como en el interior). Cubren también el escalón de la grilla en el borde de los vidrios
+  {
+    const F = canopyFrames();
+    const member = (loc: V[], w: number, d: number) => {
+      const path = new THREE.CurvePath<V>(); path.add(new THREE.CatmullRomCurve3(loc.map(q => q.clone().add(EYE)), false, 'centripetal'));
+      const geo = sweepMember(path, { width: () => w, depth: () => d, inward: p => shellNormal(p.clone().sub(EYE)), innerRatio: 0.7 });
+      add(new THREE.Mesh(geo, M.graphite));
+    };
+    const node = (q: V, r: number) => add(new THREE.Mesh(castNode(q.clone().add(EYE), shellNormal(q), r, 0.32), M.graphite));
+    // el arco del parabrisas: de pared a pared por arriba, hasta 25 cm bajo el ecuador (dentro del carenado)
+    const archOut: V[] = []; for (let i = 0; i <= 96; i++) { const psi = -0.6 + (Math.PI + 1.2) * i / 96, q = archPoint(psi); if (q.z > CANOPY.z0 - 0.25) archOut.push(q); }
+    member(archOut, 0.15, 0.05);
+    // el del techo, del mismo modo: sección completa de pared a pared
+    const foot = (sd: number) => [0.25, 0.12].map(dz => surfAtZ(CANOPY.xa, CANOPY.z0 - dz, sd));
+    member([...foot(1), ...sectionRow(CANOPY.xa, 72), ...foot(-1).reverse()], 0.12, 0.045);
+    for (const r of [...F.rails, ...F.sills]) member(r, 0.1, 0.04);
+    member(F.spine, 0.08, 0.035);
+    // nodos: rieles y umbrales en sus dos arcos, el nervio en los suyos
+    for (const r of [...F.rails, ...F.sills]) { node(r[0], 0.1); node(r[r.length - 1], 0.11); }
+    node(F.spine[0], 0.08); node(F.apex, 0.09);
+  }
   // adaptador de acople en la proa (anillo con pétalos guía) y luces de aproximación
   cylX(36.0, 35.6, 0.8, 0.86, M.gold, 40, false);
   ringAt(35.98, 0.72, 0.05, M.alu, 48);

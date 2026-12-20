@@ -1,4 +1,6 @@
-// Cabina de la Golondrina: geometría procedural en el marco de la nave, con origen en los ojos del piloto.
+// Cabina de las naves: geometría procedural en el marco de la nave, con origen en los ojos del piloto. La Golondrina
+// tiene parabrisas facetado y tablero recto; la Albatros, bóveda en arco y tablero envolvente (albatrosShell.ts). Las
+// pantallas, los mandos, las consolas y el asiento son los mismos y están en el mismo lugar en las dos.
 // Ejes: +X adelante, +Y izquierda, +Z arriba (mismo marco que la nave). Unidades: metros, persona sentada.
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
@@ -13,6 +15,8 @@ import { addCabinDetails } from './details.ts';
 import { addCabinLife } from './cabinLife.ts';
 import { lampColor, LAMP_K } from '../artificialLight.ts';
 import type { CabinLife } from './cabinLife.ts';
+import { albatrosTones, albatrosGlass, albatrosFrames, albatrosHull, albatrosHood, octagonBezel, albatrosWindshieldRefs } from './albatrosShell.ts';
+import type { ShellCtx } from './albatrosShell.ts';
 
 type V = THREE.Vector3;
 const V3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
@@ -54,7 +58,7 @@ export interface Control {
   lit: boolean; color: THREE.Color; lever?: THREE.Object3D; cover?: THREE.Object3D; pos: V;
 }
 export interface SunFilm { mat: THREE.MeshBasicMaterial; center: V; r: V; n: V; w: number; k: number }
-export interface Lamp { id: string; mat: THREE.MeshBasicMaterial; color: THREE.Color; on: boolean; blink: boolean; pos: V; /** Brillo apagado (retroiluminación de la leyenda); por omisión 0,1 con energía. */ idle?: number }
+export interface Lamp { id: string; mat: THREE.MeshBasicMaterial; color: THREE.Color; on: boolean; blink: boolean; pos: V; /** Brillo apagado (retroiluminación de la leyenda); por omisión 0,1 con energía. */ idle?: number; /** Brillo apagado con energía (teclas retroiluminadas). */ powIdle?: number }
 export interface ConsoleAnchor { id: string; pos: V; right: V; up: V; normal: V; widthM: number; heightM: number }
 
 export interface CockpitModel {
@@ -103,8 +107,10 @@ function orient(obj: THREE.Object3D, r: V, u: V, n: V, pos: V) {
   obj.position.copy(pos);
 }
 
-export function buildCockpit(): CockpitModel {
+export function buildCockpit(ship = 'golondrina'): CockpitModel {
+  const ALB = ship === 'albatros';
   const M = makeMaterials();
+  if (ALB) albatrosTones(M);
   const g = new THREE.Group();
   g.name = 'cockpit';
   const screens = new Map<string, Screen>();
@@ -357,45 +363,50 @@ export function buildCockpit(): CockpitModel {
     sideBL: V3(-0.22, 1.00, -0.30), sideBR: V3(-0.22, -1.00, -0.30),
     sillL: V3(0.95, 1.00, -0.33), sillR: V3(0.95, -1.00, -0.33),
   };
-  // cristal
-  glassQuad(W.baseR, W.baseL, W.topL, W.topR);
-  glassQuad(W.topR, W.topL, W.roofL, W.roofR);
-  glassQuad(W.baseL, W.sillL, W.topL, W.topL);
-  glassQuad(W.sillL, W.sideBL, W.roofL, W.topL);
-  glassQuad(W.sillR, W.baseR, W.topR, W.topR);
-  glassQuad(W.sideBR, W.sillR, W.topR, W.roofR);
-  // polvo, marcas y bordes oscurecidos: casi invisibles, se encienden a contraluz (opacidad según el sol)
+  // capas del vidrio: polvo, marcas y bordes oscurecidos (casi invisibles, se encienden a contraluz), escarcha (en la
+  // cara interior si la cabina se enfría: calefacción de los vidrios sin energía, falla térmica) y manchas (huellas,
+  // roces, gotas secas y vetas de limpieza; cada vidrio usa otra zona de la textura)
   const dustMat = new THREE.MeshBasicMaterial({ map: glassDustTexture(), transparent: true, opacity: 0.02, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
-  glassLayer(W.baseR, W.baseL, W.topL, W.topR, dustMat);
-  glassLayer(W.sillR, W.baseR, W.topR, W.topR, dustMat);
-  glassLayer(W.baseL, W.sillL, W.topL, W.topL, dustMat);
-  // escarcha: aparece en la cara interior si la cabina se enfría (calefacción de los vidrios sin energía, falla térmica)
   const frostMat = new THREE.MeshStandardMaterial({ map: glassFrostTexture(), transparent: true, opacity: 0, depthWrite: false, roughness: 0.9, metalness: 0, side: THREE.DoubleSide });
-  for (const q of [[W.baseR, W.baseL, W.topL, W.topR], [W.topR, W.topL, W.roofL, W.roofR], [W.baseL, W.sillL, W.topL, W.topL], [W.sillL, W.sideBL, W.roofL, W.topL], [W.sillR, W.baseR, W.topR, W.topR], [W.sideBR, W.sillR, W.topR, W.roofR]]) glassLayer(q[0], q[1], q[2], q[3], frostMat, 0.008);
-  const edgeMat = new THREE.MeshBasicMaterial({ map: glassEdgeTexture(), transparent: true, opacity: 0.55, depthWrite: false, side: THREE.DoubleSide });
-  glassLayer(W.baseR, W.baseL, W.topL, W.topR, edgeMat, 0.006);
-  // reflejo de las pantallas en la parte baja del parabrisas (sigue a su encendido)
-
-
-  // manchas: huellas, roces, gotas secas y vetas de limpieza; cada vidrio usa otra zona de la textura
   const smudgeTex = glassSmudgeTexture();
   const smudgeMat = new THREE.MeshBasicMaterial({ map: smudgeTex, transparent: true, opacity: 0.05, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
   const UV_FRONT: [number, number, number, number] = [0, 0, 0.62, 0.62];
-  const UV_SIDE_R: [number, number, number, number] = [0.62, 0, 1, 0.5], UV_SIDE_L: [number, number, number, number] = [0.62, 0.5, 1, 1];
-  glassLayer(W.baseR, W.baseL, W.topL, W.topR, smudgeMat, 0.0045, UV_FRONT);
-  glassLayer(W.sillR, W.baseR, W.topR, W.topR, smudgeMat, 0.0045, UV_SIDE_R);
-  glassLayer(W.baseL, W.sillL, W.topL, W.topL, smudgeMat, 0.0045, UV_SIDE_L);
-  glassLayer(W.sideBL, W.roofL, W.topL, W.sillL, smudgeMat, 0.0045, [0, 0.62, 0.31, 1]);
-  glassLayer(W.sillR, W.topR, W.roofR, W.sideBR, smudgeMat, 0.0045, [0.31, 0.62, 0.62, 1]);
-  glassLayer(W.topR, W.topL, W.roofL, W.roofR, smudgeMat, 0.0045, [0.15, 0.3, 0.55, 0.62]);
-  // reflejos reales del tablero: espejos planares en el parabrisas y en los vidrios laterales delanteros
-  // (con su plano real: los marcos, las lámparas y la cabina iluminada por el sol se reflejan con su paralaje correcto)
-  // el reflejo es tenue y algo difuso: 768×384 en el parabrisas y 384² en los laterales alcanzan
-  const mirrorFront = paneReflector([W.baseR, W.baseL, W.topL, W.topR], [768, 384], smudgeTex, UV_FRONT);
-  const mirrorL = paneReflector([W.baseL, W.sillL, W.topL], [384, 384], smudgeTex, UV_SIDE_L);
-  const mirrorR = paneReflector([W.sillR, W.baseR, W.topR], [384, 384], smudgeTex, UV_SIDE_R);
-  const mirrors = [mirrorFront, mirrorL, mirrorR];
-  for (const m of mirrors) g.add(m);
+  // marcos: miembros continuos barridos (structure.ts) en lugar de vigas apoyadas
+  // cada miembro lleva su sello de caucho del lado del vidrio (asoma unos milímetros a cada lado del marco)
+  const member = (path: THREE.CurvePath<V>, o: SweepOpts, mat: THREE.Material = M.frame, seal = true) => { if (seal) add(new THREE.Mesh(sealMember(path, o), M.seal), false, true); return add(new THREE.Mesh(sweepMember(path, o), mat)); };
+  const shell: ShellCtx = { g, M, bolts, add, ao, lamps, member };
+  let mirrorFront: Reflector, mirrors: Reflector[];
+  if (ALB) ({ mirrorFront, mirrors } = albatrosGlass(shell, { dust: dustMat, frost: frostMat, smudge: smudgeMat, smudgeTex }, UV_FRONT));
+  else {
+    // cristal
+    glassQuad(W.baseR, W.baseL, W.topL, W.topR);
+    glassQuad(W.topR, W.topL, W.roofL, W.roofR);
+    glassQuad(W.baseL, W.sillL, W.topL, W.topL);
+    glassQuad(W.sillL, W.sideBL, W.roofL, W.topL);
+    glassQuad(W.sillR, W.baseR, W.topR, W.topR);
+    glassQuad(W.sideBR, W.sillR, W.topR, W.roofR);
+    glassLayer(W.baseR, W.baseL, W.topL, W.topR, dustMat);
+    glassLayer(W.sillR, W.baseR, W.topR, W.topR, dustMat);
+    glassLayer(W.baseL, W.sillL, W.topL, W.topL, dustMat);
+    for (const q of [[W.baseR, W.baseL, W.topL, W.topR], [W.topR, W.topL, W.roofL, W.roofR], [W.baseL, W.sillL, W.topL, W.topL], [W.sillL, W.sideBL, W.roofL, W.topL], [W.sillR, W.baseR, W.topR, W.topR], [W.sideBR, W.sillR, W.topR, W.roofR]]) glassLayer(q[0], q[1], q[2], q[3], frostMat, 0.008);
+    const edgeMat = new THREE.MeshBasicMaterial({ map: glassEdgeTexture(), transparent: true, opacity: 0.55, depthWrite: false, side: THREE.DoubleSide });
+    glassLayer(W.baseR, W.baseL, W.topL, W.topR, edgeMat, 0.006);
+    const UV_SIDE_R: [number, number, number, number] = [0.62, 0, 1, 0.5], UV_SIDE_L: [number, number, number, number] = [0.62, 0.5, 1, 1];
+    glassLayer(W.baseR, W.baseL, W.topL, W.topR, smudgeMat, 0.0045, UV_FRONT);
+    glassLayer(W.sillR, W.baseR, W.topR, W.topR, smudgeMat, 0.0045, UV_SIDE_R);
+    glassLayer(W.baseL, W.sillL, W.topL, W.topL, smudgeMat, 0.0045, UV_SIDE_L);
+    glassLayer(W.sideBL, W.roofL, W.topL, W.sillL, smudgeMat, 0.0045, [0, 0.62, 0.31, 1]);
+    glassLayer(W.sillR, W.topR, W.roofR, W.sideBR, smudgeMat, 0.0045, [0.31, 0.62, 0.62, 1]);
+    glassLayer(W.topR, W.topL, W.roofL, W.roofR, smudgeMat, 0.0045, [0.15, 0.3, 0.55, 0.62]);
+    // reflejos reales del tablero: espejos planares en el parabrisas y en los vidrios laterales delanteros
+    // (con su plano real: los marcos, las lámparas y la cabina iluminada por el sol se reflejan con su paralaje correcto)
+    // el reflejo es tenue y algo difuso: 768×384 en el parabrisas y 384² en los laterales alcanzan
+    mirrorFront = paneReflector([W.baseR, W.baseL, W.topL, W.topR], [768, 384], smudgeTex, UV_FRONT);
+    const mirrorL = paneReflector([W.baseL, W.sillL, W.topL], [384, 384], smudgeTex, UV_SIDE_L);
+    const mirrorR = paneReflector([W.sillR, W.baseR, W.topR], [384, 384], smudgeTex, UV_SIDE_R);
+    mirrors = [mirrorFront, mirrorL, mirrorR];
+    for (const m of mirrors) g.add(m);
+  }
   // un espejo no debe verse dentro de otro (evita la recursión de reflejos enfrentados)
   // los laterales se renuevan cuadro por medio (conservan la imagen anterior): el parabrisas, en cada cuadro
   // rendimiento: el parabrisas se renueva cada 3 cuadros y los laterales cada 6, intercalados (a lo sumo un reflejo
@@ -415,16 +426,15 @@ export function buildCockpit(): CockpitModel {
       mirrors.forEach((o, i) => { if (o !== m) o.visible = was[i]; });
     };
   });
-  // marcos: miembros continuos barridos (structure.ts) en lugar de vigas apoyadas
   const towardEye = (p: V) => p.clone().multiplyScalar(-1).normalize();
   const taper = (p: V, base: number, top: number) => top + (base - top) * THREE.MathUtils.clamp((0.33 - p.z) / 0.73, 0, 1);
-  // cada miembro lleva su sello de caucho del lado del vidrio (asoma unos milímetros a cada lado del marco)
-  const member = (path: THREE.CurvePath<V>, o: SweepOpts, mat: THREE.Material = M.frame, seal = true) => { if (seal) add(new THREE.Mesh(sealMember(path, o), M.seal), false, true); return add(new THREE.Mesh(sweepMember(path, o), mat)); };
   // anillo frontal: parante A → arco superior → parante A, una sola pieza con radios de acuerdo y ahusamiento
-  const frontRing = filletPath([W.baseL, W.topL, V3(0.83, 0, 0.385), W.topR, W.baseR], [0, 0.15, 0.7, 0.15, 0]);
+  // (en la Albatros, el arco del parabrisas, que sigue la bóveda)
   // perfil extruido con canal central y tramos de chapa atornillados cada 30 cm (no un tubo liso)
-  const frontOpts: SweepOpts = { width: p => taper(p, 0.13, 0.088), depth: p => taper(p, 0.09, 0.068), inward: towardEye, innerRatio: 0.66, groove: true, seams: { every: 0.3, bolts } };
-  member(frontRing, frontOpts);
+  const albFrames = ALB ? albatrosFrames(shell) : null;
+  const frontRing = albFrames ? albFrames.arch : filletPath([W.baseL, W.topL, V3(0.83, 0, 0.385), W.topR, W.baseR], [0, 0.15, 0.7, 0.15, 0]);
+  const frontOpts: SweepOpts = albFrames ? albFrames.archOpts : { width: p => taper(p, 0.13, 0.088), depth: p => taper(p, 0.09, 0.068), inward: towardEye, innerRatio: 0.66, groove: true, seams: { every: 0.3, bolts } };
+  if (!albFrames) member(frontRing, frontOpts);
   const arcMid = frontRing.getPointAt(0.5);
   // luces de posición ámbar en los parantes A (como en las cabinas de carga): cápsula atornillada sobre el canal
   for (const u0 of [0.13, 0.87]) {
@@ -485,44 +495,50 @@ export function buildCockpit(): CockpitModel {
       }
     }
   }
-  // anillo del techo: rieles → arco trasero → rieles
-  const roofRing = filletPath([W.topL, W.roofL, V3(-0.07, 0, 0.67), W.roofR, W.topR], [0, 0.13, 0.55, 0.13, 0]);
-  const roofInward = (p: V) => V3(0.15, 0, -0.1).sub(p).normalize();
-  member(roofRing, { width: () => 0.084, depth: () => 0.07, inward: roofInward, innerRatio: 0.66, groove: true, seams: { every: 0.34, bolts } });
-  const roofMid = roofRing.getPointAt(0.5);
-  // marcos laterales: base del parante → umbral → parante B → techo
-  for (const s of [1, -1]) {
-    const base = s > 0 ? W.baseL : W.baseR, sill = s > 0 ? W.sillL : W.sillR, sideB = s > 0 ? W.sideBL : W.sideBR, roof = s > 0 ? W.roofL : W.roofR;
-    member(filletPath([base, sill, sideB, roof], [0, 0.1, 0.16, 0]), { width: p => taper(p, 0.12, 0.09), depth: () => 0.08, inward: p => V3(p.x * 0.6, 0, 0.05).sub(p).normalize(), innerRatio: 0.66, groove: true, seams: { every: 0.32, bolts } });
+  if (!ALB) {
+    // anillo del techo: rieles → arco trasero → rieles
+    const roofRing = filletPath([W.topL, W.roofL, V3(-0.07, 0, 0.67), W.roofR, W.topR], [0, 0.13, 0.55, 0.13, 0]);
+    const roofInward = (p: V) => V3(0.15, 0, -0.1).sub(p).normalize();
+    member(roofRing, { width: () => 0.084, depth: () => 0.07, inward: roofInward, innerRatio: 0.66, groove: true, seams: { every: 0.34, bolts } });
+    const roofMid = roofRing.getPointAt(0.5);
+    // marcos laterales: base del parante → umbral → parante B → techo
+    for (const s of [1, -1]) {
+      const base = s > 0 ? W.baseL : W.baseR, sill = s > 0 ? W.sillL : W.sillR, sideB = s > 0 ? W.sideBL : W.sideBR, roof = s > 0 ? W.roofL : W.roofR;
+      member(filletPath([base, sill, sideB, roof], [0, 0.1, 0.16, 0]), { width: p => taper(p, 0.12, 0.09), depth: () => 0.08, inward: p => V3(p.x * 0.6, 0, 0.05).sub(p).normalize(), innerRatio: 0.66, groove: true, seams: { every: 0.32, bolts } });
+    }
+    // nervio central del techo, entre los dos arcos
+    member(filletPath([arcMid, roofMid], [0, 0]), { width: () => 0.046, depth: () => 0.042, inward: roofInward }, M.metalDark, false);
+    // nodos fundidos donde se encuentran tres miembros
+    for (const [p, r] of [[W.topL, 0.1], [W.topR, 0.1], [W.roofL, 0.092], [W.roofR, 0.092], [arcMid, 0.058], [roofMid, 0.058]] as [V, number][]) {
+      add(new THREE.Mesh(castNode(p, towardEye(p), r, 0.5), M.metal));
+    }
+    // cartelas de refuerzo con borde curvo y remaches agrupados (en lugar de filas de tornillos)
+    const gus = (c: V, a: V, b: V, len: number, off: number) => {
+      const inw = towardEye(c);
+      const { geo, rivets } = gusset(c, a.clone().sub(c), b.clone().sub(c), inw, len, off);
+      add(new THREE.Mesh(geo, M.metal));
+      for (const rv of rivets) bolts.push({ p: rv, n: inw });
+    };
+    for (const s of [1, -1]) {
+      const top = s > 0 ? W.topL : W.topR, base = s > 0 ? W.baseL : W.baseR, roof = s > 0 ? W.roofL : W.roofR, sideB = s > 0 ? W.sideBL : W.sideBR;
+      gus(top, base, arcMid, 0.22, 0.066);     // parante A ↔ arco superior (plano del parabrisas)
+      gus(top, roof, arcMid, 0.16, 0.06);    // riel ↔ arco superior (plano del techo)
+      gus(roof, sideB, top, 0.2, 0.066);      // parante B ↔ riel (plano lateral)
+    }
+    // contramarco interior del parabrisas (sombra visible y grosor)
+    beam(W.baseL.clone().add(V3(-0.04, -0.02, 0.02)), W.baseR.clone().add(V3(-0.04, 0.02, 0.02)), 0.05, 0.03, M.metalDark);
   }
-  // nervio central del techo, entre los dos arcos
-  member(filletPath([arcMid, roofMid], [0, 0]), { width: () => 0.046, depth: () => 0.042, inward: roofInward }, M.metalDark, false);
-  // nodos fundidos donde se encuentran tres miembros
-  for (const [p, r] of [[W.topL, 0.1], [W.topR, 0.1], [W.roofL, 0.092], [W.roofR, 0.092], [arcMid, 0.058], [roofMid, 0.058]] as [V, number][]) {
-    add(new THREE.Mesh(castNode(p, towardEye(p), r, 0.5), M.metal));
-  }
-  // cartelas de refuerzo con borde curvo y remaches agrupados (en lugar de filas de tornillos)
-  const gus = (c: V, a: V, b: V, len: number, off: number) => {
-    const inw = towardEye(c);
-    const { geo, rivets } = gusset(c, a.clone().sub(c), b.clone().sub(c), inw, len, off);
-    add(new THREE.Mesh(geo, M.metal));
-    for (const rv of rivets) bolts.push({ p: rv, n: inw });
-  };
-  for (const s of [1, -1]) {
-    const top = s > 0 ? W.topL : W.topR, base = s > 0 ? W.baseL : W.baseR, roof = s > 0 ? W.roofL : W.roofR, sideB = s > 0 ? W.sideBL : W.sideBR;
-    gus(top, base, arcMid, 0.22, 0.066);     // parante A ↔ arco superior (plano del parabrisas)
-    gus(top, roof, arcMid, 0.16, 0.06);    // riel ↔ arco superior (plano del techo)
-    gus(roof, sideB, top, 0.2, 0.066);      // parante B ↔ riel (plano lateral)
-  }
-  // contramarco interior del parabrisas (sombra visible y grosor)
-  beam(W.baseL.clone().add(V3(-0.04, -0.02, 0.02)), W.baseR.clone().add(V3(-0.04, 0.02, 0.02)), 0.05, 0.03, M.metalDark);
 
   // Casco interior: paredes laterales bajo los umbrales, techo trasero, mamparo y piso.
+  // (la Albatros: piel de la bóveda y paredes que siguen su planta)
+  if (ALB) albatrosHull(shell);
   for (const s of [1, -1]) {
-    const wall = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.03, 0.75), M.panel);
-    wall.position.set(0.35, s * 1.04, -0.68); add(wall);
-    const rearWall = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.03, 1.5), M.panel);
-    rearWall.position.set(-0.6, s * 0.98, -0.2); rearWall.rotation.z = s * 0.06; add(rearWall);
+    if (!ALB) {
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.03, 0.75), M.panel);
+      wall.position.set(0.35, s * 1.04, -0.68); add(wall);
+      const rearWall = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.03, 1.5), M.panel);
+      rearWall.position.set(-0.6, s * 0.98, -0.2); rearWall.rotation.z = s * 0.06; add(rearWall);
+    }
     // conductos y mazos de cables a lo largo de la pared
     for (let k = 0; k < 3; k++) {
       const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.012 + k * 0.004, 0.012 + k * 0.004, 0.9, 12), k === 1 ? M.aluminum : M.cable);
@@ -533,8 +549,7 @@ export function buildCockpit(): CockpitModel {
     gr.position.set(-0.45, s * 0.955, -0.05); gr.rotation.x = Math.PI / 2; gr.rotation.y = 0; gr.rotateY(s > 0 ? 0 : Math.PI); add(gr);
   }
   { // techo trasero con luminarias
-    const ceil = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.9, 0.04), M.panel);
-    ceil.position.set(-0.55, 0, 0.68); add(ceil);
+    if (!ALB) { const ceil = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.9, 0.04), M.panel); ceil.position.set(-0.55, 0, 0.68); add(ceil); }
     const bulk = new THREE.Mesh(new THREE.BoxGeometry(0.04, 1.95, 1.8), M.metalDark);
     bulk.position.set(-1.0, 0, -0.15); add(bulk);
     // escotilla con volante en el mamparo trasero
@@ -591,7 +606,7 @@ export function buildCockpit(): CockpitModel {
       const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.0135, 0.0135, 0.12, 12), M.rubber);
       grip.rotation.z = Math.PI / 2; grip.position.y = 0.11;
       hh.add(bar, grip);
-      hh.position.set(0.22, sd * 0.97, -0.2); hh.rotation.set(sd > 0 ? Math.PI / 2 : -Math.PI / 2, 0, 0);
+      hh.position.set(ALB ? -0.5 : 0.22, sd * (ALB ? 0.94 : 0.97), ALB ? 0.26 : -0.2); hh.rotation.set(sd > 0 ? Math.PI / 2 : -Math.PI / 2, 0, 0);
       add(hh);
     }
     // rotulación de seguridad en las paredes
@@ -618,12 +633,18 @@ export function buildCockpit(): CockpitModel {
   const hoodTop = (t: number, y: number) => lip.clone().lerp(hoodFront, t).setY(y).addScaledVector(hoodN, 0.03);
   {
     const d = new THREE.Vector3().subVectors(hoodFront, lip);
+    const x = d.clone().normalize(), zz = new THREE.Vector3().crossVectors(x, V3(0, 1, 0)).multiplyScalar(-1).normalize();
+    hoodN.copy(zz).negate(); hoodX.copy(x);
+  }
+  // la Albatros: visera en medialuna que llega al vidrio curvo, con alas sobre las consolas laterales
+  if (ALB) albatrosHood(shell);
+  else {
+    const d = new THREE.Vector3().subVectors(hoodFront, lip);
     const L = d.length();
     const hood = new THREE.Mesh(rbox(L + 0.02, 1.18, 0.03, 2, 0.012), M.matteBlack);
-    const x = d.clone().normalize(), zz = new THREE.Vector3().crossVectors(x, V3(0, 1, 0)).multiplyScalar(-1).normalize();
-    orient(hood, x, new THREE.Vector3().crossVectors(zz, x), zz, lip.clone().add(hoodFront).multiplyScalar(0.5).add(zz.clone().multiplyScalar(-0.015)));
+    const zz = hoodN.clone().negate();
+    orient(hood, hoodX, new THREE.Vector3().crossVectors(zz, hoodX), zz, lip.clone().add(hoodFront).multiplyScalar(0.5).add(zz.clone().multiplyScalar(-0.015)));
     add(hood);
-    hoodN.copy(zz).negate(); hoodX.copy(x);
     // borde acolchado de la visera: rollo forrado en cuero con costura, donde termina el flocado (capta la luz del tablero)
     const roll = new THREE.Mesh(new THREE.CapsuleGeometry(0.013, 1.12, 6, 16), M.leather);
     roll.position.set(0.626, 0, -0.276); roll.scale.set(1, 1, 0.8); add(roll);
@@ -668,12 +689,15 @@ export function buildCockpit(): CockpitModel {
     for (const sy of [-1, 1]) for (const sx of [-1, 1]) bolts.push({ p: ap.clone().addScaledVector(Y, sy * (AH / 2 + 0.002)).addScaledVector(hoodX, sx * (AW / 2 + 0.002)).addScaledVector(hoodN, 0.001), n: hoodN.clone() });
     ao(ap, PR, hoodX, hoodN, AH + 0.06, AW + 0.05, 0.55, 0.0003);
     // rejilla del desempañador: ranuras a lo largo del pie del parabrisas
-    const vent = new THREE.Mesh(new THREE.PlaneGeometry(1.02, 0.034), M.withEnv(new THREE.MeshStandardMaterial({ map: ventTexture(), roughness: 0.7, metalness: 0.4 }), 0.6));
-    orient(vent, PR, hoodX, hoodN, hoodTop(0.88, 0).addScaledVector(hoodN, 0.0012)); add(vent, false, true);
+    const vent = new THREE.Mesh(new THREE.PlaneGeometry(ALB ? 0.62 : 1.02, 0.034), M.withEnv(new THREE.MeshStandardMaterial({ map: ventTexture(), roughness: 0.7, metalness: 0.4 }), 0.6));
+    orient(vent, PR, hoodX, hoodN, hoodTop(ALB ? 0.8 : 0.88, 0).addScaledVector(hoodN, 0.0012)); add(vent, false, true);
     // rincón entre la visera y el pie del parabrisas (la luz no entra): sombra de contacto a todo lo ancho y más
     // honda en las esquinas, donde además llegan los parantes
-    ao(hoodTop(0.965, 0), PR, hoodX, hoodN, 1.16, 0.07, 0.7, 0.0016);
-    for (const sy of [-1, 1]) ao(hoodTop(0.9, sy * 0.53), PR, hoodX, hoodN, 0.2, 0.2, 0.6, 0.0018);
+    if (ALB) ao(hoodTop(0.9, 0), PR, hoodX, hoodN, 0.72, 0.07, 0.7, 0.0016);
+    else {
+      ao(hoodTop(0.965, 0), PR, hoodX, hoodN, 1.16, 0.07, 0.7, 0.0016);
+      for (const sy of [-1, 1]) ao(hoodTop(0.9, sy * 0.53), PR, hoodX, hoodN, 0.2, 0.2, 0.6, 0.0018);
+    }
   }
   // Fascia (anunciadores + franja de propulsión), cara de pantallas y panel inferior de asistentes.
   const faces = {
@@ -710,6 +734,12 @@ export function buildCockpit(): CockpitModel {
     const rr = new THREE.Vector3().crossVectors(Z, n).normalize();
     const u = new THREE.Vector3().crossVectors(n, rr).normalize();
     slab(c, rr, u, n, 0.235, 0.15, 0.035, M.metalDark, 0.01);
+    if (ALB) {
+      // zócalo que nace de la visera (el módulo queda integrado al ala del tablero)
+      const pl = new THREE.Mesh(rbox(0.07, 0.21, 0.05, 2, 0.012), M.metalDark);
+      orient(pl, V3(1, 0, 0), rr.clone().multiplyScalar(-1), V3(0, 0, 1), c.clone().add(V3(0.035, 0, -0.088))); add(pl);
+      ao(V3(0.79, s * 0.6, -0.322), V3(0, -1, 0), V3(1, 0, 0), V3(0, 0, 1), 0.27, 0.12, 0.7, 0.003);
+    } else {
     // soporte hasta la visera
     beam(c.clone().add(u.clone().multiplyScalar(-0.07)).add(n.clone().multiplyScalar(-0.02)), V3(0.80, s * 0.60, -0.335), 0.03, 0.02, M.metal, n);
     { const hp = hoodTop((0.79 - lip.x) / (hoodFront.x - lip.x), s * 0.6); ao(hp, V3(0, -1, 0), hoodX, hoodN, 0.3, 0.16, 0.7, 0.002); }
@@ -720,6 +750,7 @@ export function buildCockpit(): CockpitModel {
       const mid = a0.clone().lerp(a1, 0.5).add(V3(-0.02, 0, -0.012));
       add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([a0, mid, a1]), 16, rad, 8), k ? M.cable : M.rubber), false, true);
       if (k === 0) { const gr = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.011, 0.008, 14), M.rubber); gr.position.copy(a1).addScaledVector(hoodN, 0.003); gr.quaternion.setFromUnitVectors(V3(0, 1, 0), hoodN); add(gr); }
+    }
     }
     // anunciadores: celdas en un panel de vidrio (estilo CAS), el texto sólo se enciende con el estado
     const cells = s > 0
@@ -733,6 +764,7 @@ export function buildCockpit(): CockpitModel {
   // Pantallas principales (de izquierda a derecha según el piloto: objetivo, táctica, nave)
   screen('target', at(FM, -0.27, 0.002), FM.r, FM.u, FM.n, 0.215, 0.118, 768, true);
   screen('tactical', at(FM, 0, 0.002), FM.r, FM.u, FM.n, 0.25, 0.118, 896, true);
+  if (ALB) octagonBezel(shell, at(FM, 0, 0.002), FM.r, FM.u, FM.n, 0.25, 0.118);
   screen('status', at(FM, 0.27, 0.002), FM.r, FM.u, FM.n, 0.215, 0.118, 768, true);
   // Fascia: franja de propulsión y pliegue al centro, mensajes, misión, cronómetro, avisos maestros
   screen('strip', at(FF, -0.02, 0), FF.r, FF.u, FF.n, 0.46, 0.03, 1536);
@@ -1028,7 +1060,8 @@ export function buildCockpit(): CockpitModel {
   // integrada mataba el contexto. Las pantallas comparten el resplandor único, teñido con el color medio de las tres.)
   // el parabrisas como emisor: la luz del cuerpo que lo llena (planeta, luna) entra por todo el vidrio
   const winLight = (() => {
-    const base = W.baseL.clone().add(W.baseR).multiplyScalar(0.5), top = W.topL.clone().add(W.topR).multiplyScalar(0.5);
+    const ref = ALB ? albatrosWindshieldRefs() : null;
+    const base = ref ? ref.base : W.baseL.clone().add(W.baseR).multiplyScalar(0.5), top = ref ? ref.top : W.topL.clone().add(W.topR).multiplyScalar(0.5);
     const Yw = top.clone().sub(base).normalize();
     const nIn = new THREE.Vector3().crossVectors(V3(0, 1, 0), Yw).normalize();
     if (nIn.dot(base.clone().add(top).multiplyScalar(-0.5)) < 0) nIn.negate();
@@ -1041,14 +1074,15 @@ export function buildCockpit(): CockpitModel {
   })();
   // luz de lectura en el nervio del techo, por delante de los ojos: cono cálido sobre la visera y el tablero
   const map = new THREE.SpotLight(lampColor(LAMP_K.task), 0, 1.9, 0.78, 0.85, 2);
-  map.position.set(0.42, 0, 0.455); map.target.position.set(0.74, 0, -0.38);
+  const mapZ = albFrames ? albFrames.spineZ(0.42) - 0.045 : 0.472;   // bajo el nervio del techo
+  map.position.set(0.42, 0, mapZ - 0.017); map.target.position.set(0.74, 0, -0.38);
   g.add(map, map.target);
   {
     const puck = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.03, 0.014, 24).rotateX(Math.PI / 2), M.metalDark);
-    puck.position.set(0.42, 0, 0.472); add(puck);
+    puck.position.set(0.42, 0, mapZ); add(puck);
     const lensM = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffe8cc).multiplyScalar(0.9), toneMapped: false });
     const lensP = new THREE.Mesh(new THREE.CircleGeometry(0.018, 20), lensM);
-    lensP.position.set(0.42, 0, 0.4645); lensP.rotation.x = Math.PI; g.add(lensP);
+    lensP.position.set(0.42, 0, mapZ - 0.0075); lensP.rotation.x = Math.PI; g.add(lensP);
   }
 
   // Tornillos (instanciados)
@@ -1066,11 +1100,13 @@ export function buildCockpit(): CockpitModel {
   const courtesyMat = new THREE.MeshBasicMaterial({ color: 0xffe6cc, toneMapped: false });
   const courtesyHalo = new THREE.MeshBasicMaterial({ map: stripGlowTexture(), color: 0xffd8b0, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
   const visor = (() => {
-    const top0 = W.topL.clone().add(W.topR).multiplyScalar(0.5), base0 = W.baseL.clone().add(W.baseR).multiplyScalar(0.5);
+    // (en la Albatros cuelga del ápice del arco: la bóveda se angosta arriba y la lámina es más angosta y más vertical)
+    const ref = ALB ? albatrosWindshieldRefs() : null;
+    const top0 = ref ? ref.top : W.topL.clone().add(W.topR).multiplyScalar(0.5), base0 = ref ? V3(1.12, 0, -0.38) : W.baseL.clone().add(W.baseR).multiplyScalar(0.5);
     const down = base0.clone().sub(top0).normalize();
     const nIn = new THREE.Vector3().crossVectors(V3(0, -1, 0), down.clone().negate()).normalize(); // hacia el piloto
     const top = top0.clone().addScaledVector(down, 0.035).addScaledVector(nIn, 0.03);
-    const width = 1.22, length = 0.42;
+    const width = ALB ? 0.62 : 1.22, length = 0.42;
     const rr = V3(0, -1, 0), uu = down.clone().negate();
     // casete: carcasa extruida (no un tubo) con frente inclinado hacia el piloto, aristas biseladas que captan la luz,
     // ranura de salida de la lámina, tira de luz de cortesía hacia el tablero, ménsulas atornilladas y rótulo
@@ -1091,16 +1127,16 @@ export function buildCockpit(): CockpitModel {
       const faceR = new THREE.Vector3().crossVectors(faceU, faceN).normalize();   // base derecha (a la derecha del piloto)
       const trim = new THREE.Mesh(rbox(L - 0.08, 0.009, 0.0016, 2, 0.0007), M.aluminum);
       orient(trim, faceR, faceU, faceN, P(0.0045, 0.0322)); add(trim);
-      for (let c = -0.55; c <= 0.551; c += 0.275) bolts.push({ p: P(0.0045, 0.0335, c + 0.012), n: faceN.clone() });
-      label('PARASOL  ▼  TIRAR · P', P(0.0046, 0.0332, -0.2), faceR, faceU, faceN, 0.13, 0.0072, '#c8d0d8', 0.8);
+      for (let c = -L / 2 + 0.085; c <= L / 2 - 0.08; c += ALB ? 0.25 : 0.275) bolts.push({ p: P(0.0045, 0.0335, c + 0.012), n: faceN.clone() });
+      label('PARASOL  ▼  TIRAR · P', P(0.0046, 0.0332, ALB ? -0.1 : -0.2), faceR, faceU, faceN, 0.13, 0.0072, '#c8d0d8', 0.8);
       // chaflán inferior: tira de luz de cortesía (difusor lechoso) que baña la visera y el tablero
       const chU = P(-0.016, 0.027).sub(P(-0.02, 0.016)).normalize();
       const chN = new THREE.Vector3().crossVectors(Cw, chU).normalize();
       if (chN.dot(Bn) < 0) chN.negate();
       const chR = new THREE.Vector3().crossVectors(chU, chN).normalize();
-      const strip = new THREE.Mesh(new THREE.PlaneGeometry(L - 0.24, 0.0042), courtesyMat);
+      const strip = new THREE.Mesh(new THREE.PlaneGeometry(L - (ALB ? 0.12 : 0.24), 0.0042), courtesyMat);
       orient(strip, chR, chU, chN, P(-0.018, 0.0218).addScaledVector(chN, 0.0021)); g.add(strip);
-      const glow = new THREE.Mesh(new THREE.PlaneGeometry(L - 0.2, 0.03), courtesyHalo);   // difusión del difusor y luz que rebota en la carcasa
+      const glow = new THREE.Mesh(new THREE.PlaneGeometry(L - (ALB ? 0.1 : 0.2), 0.03), courtesyHalo);   // difusión del difusor y luz que rebota en la carcasa
       orient(glow, chR, chU, chN, P(-0.018, 0.0218).addScaledVector(chN, 0.0026)); glow.renderOrder = 6; glow.raycast = () => {}; g.add(glow);
       // ranura de salida de la lámina (sombra profunda bajo la carcasa)
       const slot = new THREE.Mesh(new THREE.PlaneGeometry(L - 0.04, 0.006), new THREE.MeshBasicMaterial({ color: 0x020203 }));

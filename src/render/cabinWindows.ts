@@ -1,0 +1,75 @@
+// Ventanas de la cabina compartida, en el marco de los ojos del piloto (origen en los ojos, +X adelante, +Y babor,
+// +Z arriba, metros). Es la copia de las esquinas de `cockpit/model.ts` (objeto W de la estructura) para que un
+// exterior tome las ventanas de un único lugar: el casco por fuera tiene que abrir exactamente estas ventanas, porque
+// por ellas la escena dibuja el interior (capa GLASS_LAYER). Si la cabina cambia sus ventanas, hay que cambiarlas acá
+// (y, cuando la cabina deje de estar en obra, que `cockpit/model.ts` las importe de este archivo).
+import * as THREE from 'three';
+
+type V = THREE.Vector3;
+const V3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+
+/** Esquinas de las ventanas (marco de los ojos). */
+export function cabinWindowCorners() {
+  return {
+    baseL: V3(1.15, 0.92, -0.40), baseR: V3(1.15, -0.92, -0.40),
+    topL: V3(0.80, 0.82, 0.33), topR: V3(0.80, -0.82, 0.33),
+    roofL: V3(-0.08, 0.70, 0.60), roofR: V3(-0.08, -0.70, 0.60),
+    sideBL: V3(-0.22, 1.00, -0.30), sideBR: V3(-0.22, -1.00, -0.30),
+    sillL: V3(0.95, 1.00, -0.33), sillR: V3(0.95, -1.00, -0.33),
+  };
+}
+export type CabinWindows = ReturnType<typeof cabinWindowCorners>;
+
+/** Las esquinas llevadas al marco de la nave: los ojos están en `eye` (en la nave, (largo/2 − 2, 0, 1,5)). */
+export function cabinWindowsAt(eye: V): CabinWindows {
+  const w = cabinWindowCorners();
+  for (const k of Object.keys(w) as (keyof CabinWindows)[]) w[k].add(eye);
+  return w;
+}
+
+/** Los vidrios como polígonos (los mismos seis de la cabina): parabrisas, techo, y dos por costado. Los triángulos
+ *  laterales delanteros van con su tercer vértice repetido en la cabina; acá quedan como triángulos. */
+export function cabinPanes(W: CabinWindows): V[][] {
+  return [
+    [W.baseR, W.baseL, W.topL, W.topR],                 // parabrisas
+    [W.topR, W.topL, W.roofL, W.roofR],                 // techo
+    [W.baseL, W.sillL, W.topL], [W.sillL, W.sideBL, W.roofL, W.topL],   // babor
+    [W.sillR, W.baseR, W.topR], [W.sideBR, W.sillR, W.topR, W.roofR],   // estribor
+  ];
+}
+
+// ── Hornero (ECM-4): cubierta de vuelo de inspiración orbitador ──
+// Seis ventanas en fila al frente (par central, dos en diagonal y dos laterales), facetas de un tronco de pirámide: el
+// borde de abajo (a 12 cm bajo los ojos) y el de arriba (34 cm sobre los ojos) son homotéticos respecto de un punto
+// 0,8 m detrás de los ojos (factor 0,82), así cada faceta es plana y el conjunto convexo. Entre ventana y ventana, un
+// parante de 10 cm. Arriba, dos ventanas cenitales, cada una en su plano (techo a dos aguas apenas marcado). Todas
+// son caras del poliedro convexo del morro: cualquier punto del casco tiene que quedar del lado de adentro.
+const HORN_Q: [number, number][] = [[1.02, 0], [0.99, 0.56], [0.60, 1.06], [-0.10, 1.20]];
+const HORN_C: [number, number] = [-0.8, 0], HORN_K = 0.82, HORN_Z0 = -0.12, HORN_H = 0.46, HORN_MULLION = 0.05;
+/** Plano de la ventana cenital de babor: z = 0,36 + 0,27·(0,69 − x) − 0,08·(y − 0,38) (estribor, espejado). */
+const hornRoofZ = (x: number, y: number) => 0.36 + 0.27 * (0.69 - x) - 0.08 * (y - 0.38);
+
+/** Ventanas de la Hornero en el marco de los ojos: ocho polígonos (cuatro esquinas cada uno, en orden). */
+export function horneroWindowCorners(): V[][] {
+  const top = (q: [number, number]): [number, number] => [HORN_C[0] + HORN_K * (q[0] - HORN_C[0]), HORN_C[1] + HORN_K * (q[1] - HORN_C[1])];
+  const out: V[][] = [];
+  for (const s of [1, -1]) {
+    for (let i = 0; i < 3; i++) {
+      const q0 = HORN_Q[i], q1 = HORN_Q[i + 1], t0 = top(q0), t1 = top(q1);
+      const b0 = V3(q0[0], s * q0[1], HORN_Z0), b1 = V3(q1[0], s * q1[1], HORN_Z0), u0 = V3(t0[0], s * t0[1], HORN_Z0 + HORN_H), u1 = V3(t1[0], s * t1[1], HORN_Z0 + HORN_H);
+      const L = Math.hypot(q1[0] - q0[0], q1[1] - q0[1]), a = HORN_MULLION / L, b = 1 - a;
+      const at = (u: number, v: number) => b0.clone().lerp(b1, u).lerp(u0.clone().lerp(u1, u), v);
+      const w = [at(a, 0), at(b, 0), at(b, 1), at(a, 1)];
+      out.push(s > 0 ? w : [w[1], w[0], w[3], w[2]]);
+    }
+    // cenital
+    const c = (x: number, y: number) => V3(x, s * y, hornRoofZ(x, y));
+    const w = [c(0.44, 0.14), c(0.44, 0.58), c(-0.34, 0.58), c(-0.34, 0.14)];
+    out.push(s > 0 ? w : [w[1], w[0], w[3], w[2]]);
+  }
+  return out;
+}
+/** Las ventanas de la Hornero llevadas al marco de la nave (ojos en `eye`). */
+export function horneroWindowsAt(eye: V): V[][] {
+  return horneroWindowCorners().map(p => p.map(q => q.add(eye)));
+}

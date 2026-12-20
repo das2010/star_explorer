@@ -218,6 +218,8 @@ const CLIENTS: Record<string, string[]> = {
 const CARGO_STOPS: Record<ShipModel, string[]> = {
   golondrina: ['umbral', 'selene', 'dep-tierra'],
   albatros: ['umbral', 'selene', 'dep-tierra', 'dep-marte', 'dep-jupiter', 'dep-saturno', 'dep-urano', 'dep-neptuno'],
+  // el Hornero: carguero de pliegue entre estaciones, con Δv para llegar hasta el depósito de Marte
+  hornero: ['umbral', 'selene', 'dep-tierra', 'dep-marte'],
 };
 
 export const boardPeriod = (t: number) => Math.floor(t / (ECON.board.periodDays * DAY));
@@ -396,7 +398,7 @@ function cargoOffer(sim: Simulation, stationId: string, k: number, i: number, tk
   const legs = routeLegs(sim, here.starId, dest.starId);
   if (!Number.isFinite(legs)) return null;
   const D = 0.6 * legs + (legs === 0 ? 0.3 : 0);
-  const kg = model === 'albatros' ? 4_000 + 500 * Math.floor(r.next() * 33) : 400 + 100 * Math.floor(r.next() * 21);
+  const kg = model === 'albatros' ? 4_000 + 500 * Math.floor(r.next() * 33) : model === 'hornero' ? 2_000 + 500 * Math.floor(r.next() * 27) : 400 + 100 * Math.floor(r.next() * 21);
   const total = round500(kg * B.base.transporte * (1 + D));
   const client = CLIENTS.transporte[Math.floor(r.next() * CLIENTS.transporte.length)];
   const cm = common(stationId, k, i, 'transporte', client, total, D, tk + (45 + 30 * legs) * DAY);

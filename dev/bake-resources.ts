@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { buildShipExterior } from '../src/render/exterior.ts';
 import { buildAlbatrosExterior } from '../src/render/albatros.ts';
+import { buildHorneroExterior } from '../src/render/hornero.ts';
 import { buildDepotModel } from '../src/render/depot.ts';
 import { buildStationModel } from '../src/render/station.ts';
 import { buildStationRoom } from '../src/render/stationRoom.ts';
@@ -19,7 +20,7 @@ const api = {
   async run() {
     await document.fonts.ready;
     for (const [name, build] of [
-      ['golondrina', buildShipExterior], ['albatros', buildAlbatrosExterior], ['depósito', buildDepotModel],
+      ['golondrina', buildShipExterior], ['albatros', buildAlbatrosExterior], ['hornero', buildHorneroExterior], ['depósito', buildDepotModel],
       ['estación umbral', () => buildStationModel('umbral')], ['estación selene', () => buildStationModel('selene')],
       ['sala umbral', () => buildStationRoom('umbral')], ['sala selene', () => buildStationRoom('selene')],
       ['cabina', buildCockpitMaterials],

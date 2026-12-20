@@ -27,6 +27,7 @@ const AMB_DAY = new THREE.Color(0x26303f), AMB_NIGHT = new THREE.Color(0x3a0c08)
 import { ShipEffects, PostFX } from './effects.ts';
 import { buildShipExterior, GLASS_LAYER } from './exterior.ts';
 import { buildAlbatrosExterior } from './albatros.ts';
+import { buildHorneroExterior } from './hornero.ts';
 import { buildStationModel } from './station.ts';
 import { buildDepotModel, setExteriorStarlight } from './depot.ts';
 import { buildPlanet, shineColor } from './planets.ts';
@@ -379,13 +380,13 @@ export class CockpitScene {
     this.scene.add(this.exterior.jets);
   }
 
-  /** Distancia inicial de la cámara externa (la Albatros mide 72 m y despliega 94 m de radiadores). */
-  get extHome() { return this.exteriorModel === 'albatros' ? 120 : 52; }
+  /** Distancia inicial de la cámara externa (la Albatros mide 72 m y despliega 94 m de radiadores; la Hornero, 32 m). */
+  get extHome() { return this.exteriorModel === 'albatros' ? 120 : this.exteriorModel === 'hornero' ? 46 : 52; }
 
   /** Cambia el modelo exterior al de la nave elegida (y olvida lo que dependía del anterior). */
   private useExterior(model: string) {
     if (model === this.exteriorModel) return;
-    const ext = this.exteriors.get(model) ?? (model === 'albatros' ? buildAlbatrosExterior() : buildShipExterior());
+    const ext = this.exteriors.get(model) ?? (model === 'albatros' ? buildAlbatrosExterior() : model === 'hornero' ? buildHorneroExterior() : buildShipExterior());
     this.exteriors.set(model, ext);
     this.scene.remove(this.shipMesh, this.exterior.jets);
     const oldHome = this.extHome;
@@ -395,6 +396,15 @@ export class CockpitScene {
     this.scene.add(this.shipMesh, ext.jets);
     this.glassMeshes = null; this.shadowCasters = null; this.shadowDirty = true;
     if (this.envRT) ext.setEnv(this.envRT.texture, 1);
+    this.useCockpit(model);
+  }
+  /** Cabina de la nave elegida (la Albatros tiene la suya): lo guardado de la anterior se olvida. */
+  private useCockpit(model: string) {
+    const v = this.cockpit.version;
+    this.cockpit.useModel(model);
+    if (this.cockpit.version === v) return;
+    this.interiorMats = null; this.interiorHide = null; this.shadowCasters = null; this.shadowDirty = true;
+    this.eventView = '';
   }
 
   /** Activa o apaga la resolución dinámica, fija la meta (el límite de cuadros elegido, o 60) y el piso de la escala. */

@@ -217,8 +217,40 @@ export class Cockpit {
     for (const scr of this.model.screens.values()) if (scr.kind === 'touch') { const h = scr.id === screenId ? keyId : null; if (scr.hover !== h) { scr.hover = h; scr.lastDraw = -1; } }
   }
 
+  /** Nave para la que está armada la cabina, y las ya armadas (cada nave tiene su arquitectura: la Albatros, su bóveda). */
+  private variant = 'golondrina';
+  private built = new Map<string, CockpitModel>();
+  /** Sube cada vez que cambia la cabina armada: la escena olvida lo que guardaba de la anterior. */
+  version = 0;
+  /**
+   * Arma (o retoma) la cabina de la nave elegida. Las pantallas, los mandos y las consolas HTML están en el mismo lugar
+   * en todas las variantes: las anclas de las consolas se copian en los mapas que ya tiene la capa HTML.
+   */
+  useModel(model: string) {
+    if (model === this.variant) return;
+    const old = this.model;
+    let next = this.built.get(model);
+    if (!next) { next = buildCockpit(model); this.built.set(model, next); }
+    this.rig.remove(old.group);
+    old.group.remove(this.guideRing, this.dust.points);
+    for (const [a, b] of [[old.anchors, next.anchors], [old.deployed, next.deployed]] as const) {
+      if (a === b) continue;
+      const entries = [...b]; a.clear(); for (const [k, v] of entries) a.set(k, v);
+    }
+    next.anchors = old.anchors; next.deployed = old.deployed;
+    // el encendido sigue donde estaba (no se repite la autoprueba por cambiar de cabina)
+    for (const [id, scr] of next.screens) { const o = old.screens.get(id); if (o) { scr.power = o.power; scr.bootAt = o.bootAt; scr.lastDraw = -1; scr.contentKey = undefined; } }
+    this.model = next; this.variant = model;
+    this.rig.add(next.group);
+    next.group.add(this.guideRing, this.dust.points);
+    this.rig.traverse(o => o.layers.set(COCKPIT_LAYER));
+    this.occluders = null; this.labelModel = undefined;
+    this.version++;
+  }
+
   constructor() {
-    this.model = buildCockpit();
+    this.model = buildCockpit('golondrina');
+    this.built.set('golondrina', this.model);
     this.rig.add(this.model.group);
     // anillo pulsante que señala un control físico (guía del modo Asistido)
     this.guideRing = new THREE.Mesh(new THREE.TorusGeometry(0.036, 0.0022, 8, 40), new THREE.MeshBasicMaterial({ color: 0x59d8ff, transparent: true, opacity: 0.8, depthTest: false, toneMapped: false }));
@@ -322,7 +354,7 @@ export class Cockpit {
     const blinkOn = this.blinkOn;
     for (const l of M.lamps.values()) {
       const lit = l.on && (!l.blink || blinkOn);
-      const goal = lit ? 1 : l.idle ?? (powered ? 0.1 : 0);
+      const goal = lit ? 1 : l.idle ?? (powered ? l.powIdle ?? 0.1 : 0);
       const cur = l.mat.userData.k ?? 0;
       const k = cur + (goal - cur) * Math.min(1, dt * 18);
       l.mat.userData.k = k;
