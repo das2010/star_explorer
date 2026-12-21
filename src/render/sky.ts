@@ -551,7 +551,7 @@ export class SkyBackground {
    *  Media y Baja (≈ 11 px/°, la mitad de memoria y de horneado para una GPU integrada); y otra
    *  vez si el observador se movió más de 2 años luz (paralaje de las nubes cercanas). Mientras tanto sigue a la vista
    *  el cubo anterior (o nada, la primera vez: son unos pocos cuadros). */
-  prepare(renderer: THREE.WebGLRenderer, renderScale = 1, here: { x: number; y: number; z: number } = { x: 0, y: 0, z: 0 }, parallel = false) {
+  prepare(renderer: THREE.WebGLRenderer, renderScale = 1, here: { x: number; y: number; z: number } = { x: 0, y: 0, z: 0 }) {
     const size = renderScale >= 0.95 ? 2048 : 1024;
     // el polvo de estrellas procedural cuesta 9 celdas por píxel del cielo: apagado en calidad baja
     this.mat.uniforms.uMicro.value = renderScale < 0.7 ? 0 : 1;
@@ -573,16 +573,13 @@ export class SkyBackground {
       this.job = { rt, scene, box, mat, cam, step: 0, compiling: [] };
       // el mapa de densidad lo necesita el campo de estrellas enseguida: ése va de una vez (es chico)
       const dens = this.densMap ? null : densityMaterial(mat);
-      if (parallel) {
-        // Precarga: el programa de horneado es enorme (≈ 26 s de compilación en una Iris Xe con D3D11). Compilarlo en el
-        // primer dibujo congelaba la página; se compila en paralelo (KHR_parallel_shader_compile) y se hornea al estar.
-        // Cada destino con su formato de salida: el programa depende del destino al que se dibuja.
-        startCompile(renderer, scene, cam.children[0] as THREE.Camera, rt);
-        this.job.compiling.push(mat);
-        if (dens) { this.densPending = dens; startCompile(renderer, dens.scene, dens.cam, dens.rt); this.job.compiling.push(dens.mat); }
-        return;
-      }
-      if (dens) this.densMap = bakeDensity(renderer, dens);
+      // El programa de horneado es enorme (≈ 26 s de compilación en una Iris Xe con D3D11). Compilarlo en el primer
+      // dibujo congelaba la página, en la carga y también al llegar al primer sistema lejano (el de partida suele venir
+      // horneado y no lo usa); se compila en paralelo (KHR_parallel_shader_compile) y se hornea al estar.
+      // Cada destino con su formato de salida: el programa depende del destino al que se dibuja.
+      startCompile(renderer, scene, cam.children[0] as THREE.Camera, rt);
+      this.job.compiling.push(mat);
+      if (dens) { this.densPending = dens; startCompile(renderer, dens.scene, dens.cam, dens.rt); this.job.compiling.push(dens.mat); }
       return;
     }
     if (this.job?.compiling.length) {
@@ -595,6 +592,17 @@ export class SkyBackground {
     if (this.job) this.bakeStep(renderer);
   }
   private densPending: DensityBake | null = null;
+  private warmed: THREE.ShaderMaterial | null = null;
+  /** Pide de fondo el programa del horneado (al empezar un salto), así el cielo del destino se rehace apenas se llega. El
+   *  material queda guardado: mientras exista, three conserva el programa y el horneado lo encuentra hecho. */
+  warmBake(renderer: THREE.WebGLRenderer) {
+    if (this.warmed || this.job) return;
+    const rt = new THREE.WebGLCubeRenderTarget(16, { type: THREE.UnsignedByteType }); rt.texture.colorSpace = THREE.SRGBColorSpace;
+    this.warmed = new THREE.ShaderMaterial({ uniforms: { uGain: { value: SKY_GAIN }, uEq: { value: 0 }, uHere: { value: this.here.clone() } }, vertexShader: BAKE_VERT, fragmentShader: BAKE_FRAG, side: THREE.BackSide, depthTest: false, depthWrite: false });
+    const box = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), this.warmed), scene = new THREE.Scene(); scene.add(box);
+    const tone = renderer.toneMapping; renderer.toneMapping = THREE.NoToneMapping;   // como bakeStep
+    try { startCompile(renderer, scene, new THREE.PerspectiveCamera(), rt); } finally { renderer.toneMapping = tone; rt.dispose(); box.geometry.dispose(); }
+  }
 
   private bakeStep(renderer: THREE.WebGLRenderer) {
     const j = this.job!, B = Math.max(1, this.size / SkyBackground.BAND_PX), total = 6 * B;

@@ -15,7 +15,7 @@ import * as THREE from 'three';
 import { NOISE } from './planets.ts';
 import { FOLD_GLSL, FOLD_U } from './foldSpace.ts';
 import { WARP, SHIP } from '../ship/config.ts';
-import { formationLeft, FOLD_VISUAL_S } from '../ship/warp.ts';
+import { formationLeft, FOLD_VISUAL_S, EXIT_VISUAL_S } from '../ship/warp.ts';
 import type { WarpPhase, WarpState } from '../ship/warp.ts';
 
 const SCREEN = { blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcColorFactor } as const;
@@ -140,6 +140,8 @@ export class WarpFold {
   /** Cuánto envolvió la esfera a la nave (0 = adelante, 1 = cerrada detrás de la popa). */
   engulf = 0;
   private flow = 0; private phase = 0; private run = 0;
+  /** Cuánto aflojó el campo antes de salir (0…1, los últimos EXIT_VISUAL_S del tránsito). */
+  private slack = 0;
   private shellU = { uA: { value: 0 }, uTime: { value: 0 } };
   private dome: THREE.Mesh; private shell: THREE.Mesh;
   private t = 0; private prev: WarpPhase = 'idle'; private tEnter = -1; private tExit = -1;
@@ -189,21 +191,25 @@ export class WarpFold {
   /**
    * Actualiza los uniformes de la deformación (foldSpace.ts), la esfera y la burbuja.
    * axisWorld: proa en el marco de la escena · camExt: posición de la cámara en la vista externa (la nave está en el
-   * origen), o null desde adentro · env: intensidad del tramo del viaje (0 en las puntas, 1 a mitad) · storm: tormenta.
+   * origen), o null desde adentro · env: intensidad del tramo del viaje (0 en las puntas, 1 a mitad) · storm: tormenta ·
+   * left: segundos hasta la salida.
    */
-  update(w: WarpState, dt: number, shipQ: THREE.Quaternion, axisWorld: THREE.Vector3, camExt: THREE.Vector3 | null, env = 1, storm = 0) {
+  update(w: WarpState, dt: number, shipQ: THREE.Quaternion, axisWorld: THREE.Vector3, camExt: THREE.Vector3 | null, env = 1, storm = 0, left = Infinity) {
     const k = this.progress(w, dt), m = this.engulf, U = FOLD_U, calm = this.calm;
     const a = this.a = k * k * (3 - 2 * k), transit = w.phase === 'transit', mix = (x: number, y: number, u: number) => x + (y - x) * u;
     if (k <= 1e-4 && this.flash <= 0) {
       this.group.visible = false; U.uFoldOn.value = 0; U.uFoldExt.value = 0; U.uFoldDim.value = 0; U.uFoldSlide.value = 0;
-      this.flow = this.phase = this.run = 0; return;
+      this.flow = this.phase = this.run = this.slack = 0; return;
     }
     // flujo hacia popa: se acelera a mitad del viaje y con la tormenta (en el modo suave, lento y parejo). Todo da la
     // vuelta en períodos exactos: no se acumula nada, por largo que sea el viaje
+    // antes de salir, la nave frena: el flujo baja a un cuarto, los pliegues se calman y las sombras de los polos se cierran
+    if (transit) { const u = Math.min(1, Math.max(0, 1 - left / EXIT_VISUAL_S)); this.slack = u * u * (3 - 2 * u); }
+    const sl = this.slack;
     if (transit) {
-      const v = m * (calm ? 0.02 : (0.05 + 0.13 * env) * (1 + 0.6 * storm));
+      const v = (1 - 0.75 * sl) * m * (calm ? 0.02 : (0.05 + 0.13 * env) * (1 + 0.6 * storm));
       this.flow = (this.flow + dt * v) % 1; this.phase = (this.phase + dt * v * 2 / SLIDE) % 1;
-      this.run = (this.run + dt * m * (calm ? 0.4 : (1.4 + 3.4 * env) * (1 + 0.6 * storm))) % 51200;
+      this.run = (this.run + dt * (1 - 0.75 * sl) * m * (calm ? 0.4 : (1.4 + 3.4 * env) * (1 + 0.6 * storm))) % 51200;
     } else this.flow = this.phase = 0;   // (al llegar, el cielo ya es el del destino)
     // vista externa: el contorno de la burbuja es el radio de Einstein de su lente. Con la cámara dentro, se ve desde adentro
     const R = WarpFold.bubbleRadius(), dist = camExt ? camExt.length() : 0, ext = dist > R * 1.15;
@@ -217,9 +223,9 @@ export class WarpFold {
     U.uFoldTwist.value = calm || ext ? 0 : 1.5 * a * Math.sin(this.t * 0.45) * (1 - m);
     // ondas: un temblor leve en el anticipo, más fuertes a mitad del plegado
     U.uFoldRipple.value = calm || ext ? 0 : (0.03 * Math.sin(Math.PI * Math.min(1, k)) + (k > 0 && k < 0.07 ? 0.006 : 0)) * (1 - m);
-    U.uFoldWave.value = (calm ? 0.35 : 1) * a * (ext ? 0.05 : mix(0.02, 0.1 * (1 + 0.3 * storm), m));
-    U.uFoldFore.value = ext ? 0 : Math.tan(FORE / 2) * m * a;
-    U.uFoldAft.value = ext ? 0 : Math.tan(AFT / 2) * m * a;
+    U.uFoldWave.value = (1 - 0.45 * sl) * (calm ? 0.35 : 1) * a * (ext ? 0.05 : mix(0.02, 0.1 * (1 + 0.3 * storm), m));
+    U.uFoldFore.value = ext ? 0 : Math.tan(FORE / 2) * m * a * (1 - 0.6 * sl);
+    U.uFoldAft.value = ext ? 0 : Math.tan(AFT / 2) * m * a * (1 - 0.5 * sl);
     U.uFoldFlow.value = this.flow; U.uFoldPhase.value = this.phase; U.uFoldSlide.value = transit ? SLIDE * m : 0;
     // el borde de la esfera pasa por los costados y se cierra a popa; adentro el cielo se aclara a medida que envuelve
     U.uFoldLimb.value = ext || m >= 1 ? 100 : 2 * Math.atan(Math.tan(mix(1.0, RING, a) / 2) * Math.exp(7 * m));

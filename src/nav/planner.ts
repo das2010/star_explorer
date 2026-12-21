@@ -15,7 +15,8 @@ export interface ModelBody { id: string; name: string; mu: number; muSig: number
 export interface NavSystemInfo { id: string; galPos: Vec3; name: string }
 
 /** Cuerpos masivos del modelo en t (estrella + pistas con masa estimada). */
-export function modelBodies(kb: KnowledgeBase, sid: string, t: number): ModelBody[] {
+/** `sigma` = false: sin la incertidumbre (sigma = 0), con las mismas posiciones y siete veces menos cuentas. */
+export function modelBodies(kb: KnowledgeBase, sid: string, t: number, sigma = true): ModelBody[] {
   const out: ModelBody[] = [];
   for (const tr of kb.tracks.values()) {
     if (tr.systemId !== sid) continue;
@@ -23,9 +24,9 @@ export function modelBodies(kb: KnowledgeBase, sid: string, t: number): ModelBod
     if (tr.kind === 'star') { const m = kb.starMass.get(sid); if (!m) continue; mu = G * m.v; muSig = G * m.s; }
     else if (tr.mass && tr.mass.v > 1e18) { mu = G * tr.mass.v; muSig = G * tr.mass.s; }
     else continue;
-    const p = kb.predict(tr.id, t);
+    const p = sigma ? kb.predict(tr.id, t) : kb.predictRV(tr.id, t);
     if (!p) continue;
-    out.push({ id: tr.id, name: tr.name, mu, muSig, p: p.r, v: p.v, r: tr.radius?.v ?? 1e3, sigma: p.sigma, kind: tr.kind });
+    out.push({ id: tr.id, name: tr.name, mu, muSig, p: p.r, v: p.v, r: tr.radius?.v ?? 1e3, sigma: 'sigma' in p ? p.sigma as number : 0, kind: tr.kind });
   }
   return out;
 }
@@ -124,7 +125,7 @@ export function predictTrajectory(kb: KnowledgeBase, sid: string, r0: Vec3, v0: 
   const getBodies = (tt: number) => {
     // (escrito como «no está cerca» para que el NaN inicial también cargue los cuerpos: con «> umbral» el caché no se
     // llenaba nunca y el pronóstico salía sin gravedad, en línea recta)
-    if (!(Math.abs(tt - bodiesCache.t) <= Math.max(30, dtS * 0.25))) bodiesCache = { t: tt, b: modelBodies(kb, sid, tt) };
+    if (!(Math.abs(tt - bodiesCache.t) <= Math.max(30, dtS * 0.25))) bodiesCache = { t: tt, b: modelBodies(kb, sid, tt, false) };   // el pronóstico no usa la σ
     return bodiesCache.b;
   };
   // entre dos lecturas del modelo (hasta 30 s), cada cuerpo avanza con su velocidad: sin eso, la Tierra saltaba ≈ 900 km

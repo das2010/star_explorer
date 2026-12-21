@@ -36,7 +36,7 @@ import { buildStar } from './stars.ts';
 import { WarpTunnel } from './warpTunnel.ts';
 import { WarpFold } from './warpFold.ts';
 import { foldDir, FOLD_U } from './foldSpace.ts';
-import { transitProgress } from '../ship/warp.ts';
+import { transitProgress, transitEnd } from '../ship/warp.ts';
 import type { StarVisual } from './stars.ts';
 import { SkyBackground, computeStarField, starFieldPoints, StarCorona } from './sky.ts';
 import type { PlanetVisual } from './planets.ts';
@@ -53,6 +53,7 @@ function compress(d: number) { return d <= NEAR_LIMIT ? d : COMPRESS * (1 + Math
 
 /** Diámetro en pantalla (px) hasta el que un cuerpo puede seguir con la variante lejana mientras compila su programa. */
 const FAR_MAX_PX = 24;
+type Prog = { isReady(): boolean };
 
 export class CockpitScene {
   renderer: THREE.WebGLRenderer;
@@ -578,7 +579,7 @@ export class CockpitScene {
     const sid = sim.ship.systemId === 'transito' ? sim.warp.transit?.fromSystem ?? 'hr7703' : sim.ship.systemId;
     // hornea la Vía Láctea la primera vez (y si cambia la calidad o se pasa a otro sistema: paralaje de las nubes cercanas)
     // (en la precarga, el programa de horneado se compila en paralelo: ver sky.ts)
-    if (!prepareOnly) this.sky.prepare(this.renderer, this.renderScale, sim.u.sys(sid).def.galPos, this.preloading);
+    if (!prepareOnly) this.sky.prepare(this.renderer, this.renderScale, sim.u.sys(sid).def.galPos);
     if (this.starsSys === sid || this.starsJob === sid || !sim.u.catalog || !this.sky.densityReady) return;
     // estrellas puntuales con su magnitud aparente desde este sistema (catálogo + campo sintético), ver starField.ts
     // (en Media y Baja, la mitad de las estrellas débiles: el grano lo completa el polvo procedural del fondo).
@@ -630,15 +631,69 @@ export class CockpitScene {
    * ve al entrar): se pide en el primer cuadro del juego. Si el cuerpo crece mucho antes de que esté, se usa el completo.
    */
   private pickPlanetMaterial(pv: PlanetVisual, angPx: number) {
+    // (ya jugando, mientras se compila sigue la lejana aunque el cuerpo crezca: unos segundos de una esfera lisa, no un
+    // cuadro trabado hasta que termine)
     const { full, far, mesh } = pv;
     const r = this.renderer;
     const prog = (r.properties.get(full) as { currentProgram?: { isReady(): boolean } }).currentProgram;
-    if ((prog && prog.isReady()) || angPx > FAR_MAX_PX) { if (mesh.material !== full) mesh.material = full; return; }
+    if ((prog && prog.isReady()) || (angPx > FAR_MAX_PX && !(prog && mesh.material === far && !this.preloading))) { if (mesh.material !== full) mesh.material = full; return; }
     if (mesh.material !== far) mesh.material = far!;
     if (prog || this.preloading || r.getRenderTarget() !== null) return;
     const camera = this.camera.clone(); camera.layers.set(0);
     mesh.material = full;
     try { kickSelection(r, this.scene, camera, [mesh]); } finally { mesh.material = far!; }
+  }
+
+  // ── llegada de un salto ──
+  private arrival: { sid: string; queue: BodyDef[]; progs: Map<string, Prog[]>; wait: number } | null = null;
+  /**
+   * Prepara el sistema de destino mientras se forma el campo y durante el tránsito: arma sus astros y pide de fondo (en
+   * paralelo, KHR_parallel_shader_compile) sus programas y el del horneado del cielo. Se sale del salto cerca de un
+   * planeta y su programa completo tarda 4–10 s en una placa integrada: antes se compilaba en el primer cuadro de la
+   * llegada, con el juego trabado. De a un astro cada tanto, para no cargar un cuadro. Se compila con las luces de la
+   * escena real: son las mismas al llegar (cambian de intensidad, no de número).
+   */
+  private prepareArrival(sim: Simulation) {
+    const w = sim.warp, dest = w.phase === 'forming' ? w.plan?.destSystem : w.phase === 'transit' ? w.transit?.plan.destSystem : undefined;
+    if (!dest) { if (this.arrival && this.fold.k <= 0) this.arrival = null; return; }
+    if (this.arrival?.sid !== dest) {
+      if (!sim.u.systems.has(dest) && !sim.u.sys(dest)) return;
+      this.sky.warmBake(this.renderer);
+      // primero la estrella y los que más grandes se van a ver desde la salida prevista. Las estaciones y sondas no: sólo
+      // se ven a menos de 250 km
+      const sys = sim.u.sys(dest), exit = (w.transit?.plan ?? w.plan)!.exit;
+      const size = (b: BodyDef) => b.kind === 'star' ? Infinity : b.radius / len(sub(sys.posOf(b.id, w.transit?.tArrive ?? sim.t), exit));
+      const queue = sys.order.filter(b => b.kind !== 'station' && b.kind !== 'probe').map(b => ({ b, s: size(b) })).sort((x, y) => y.s === x.s ? 0 : y.s - x.s).map(x => x.b);
+      this.arrival = { sid: dest, queue, progs: new Map(), wait: 0 };
+    }
+    const A = this.arrival!;
+    if (!A.queue.length || A.wait-- > 0) return;
+    A.wait = 3;
+    const b = A.queue.shift()!, had = this.bodies.has(b.id), o = this.bodyMesh(b), pv = this.planetVis.get(b.id);
+    if (!had) o.visible = false;
+    const r = this.renderer, camera = this.camera.clone(); camera.layers.set(0);
+    const progs = new Set<Prog>(), was = pv?.mesh.material;
+    const add = (ms: Set<THREE.Material>) => { for (const m of ms) { const p = (r.properties.get(m) as { currentProgram?: Prog }).currentProgram; if (p) progs.add(p); } };
+    const target = r.getRenderTarget(), face = r.getActiveCubeFace(), mip = r.getActiveMipmapLevel();
+    try {
+      for (const mat of pv?.far ? [pv.far, pv.full] : [null]) {
+        if (mat) pv!.mesh.material = mat;
+        if (this.external) {   // los reflejos del casco dibujan el sistema en un cubo lineal: otra variante
+          this.eventRT ??= new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType });
+          r.setRenderTarget(this.eventRT); add(kickSelection(r, this.scene, camera, [o], true)); r.setRenderTarget(target, face, mip);
+        }
+        add(kickSelection(r, this.scene, camera, [o], true));
+      }
+    } finally { r.setRenderTarget(target, face, mip); if (pv && was) pv.mesh.material = was as THREE.ShaderMaterial; }
+    A.progs.set(b.id, [...progs]);
+  }
+  /** ¿Falta compilar algo de ese astro del destino? (o de cualquiera, sin argumento) */
+  private arrivalPending(id?: string): boolean {
+    const A = this.arrival; if (!A) return false;
+    if (id === undefined) return A.queue.length > 0 || [...A.progs.keys()].some(k => this.arrivalPending(k));
+    const ps = A.progs.get(id); if (!ps) return A.queue.some(b => b.id === id);
+    if (ps.every(p => p.isReady())) { A.progs.set(id, []); return false; }
+    return true;
   }
 
   /** Tormenta de plasma en curso (0…1) y sacudón pendiente, para la cabina y el sonido. */
@@ -691,6 +746,10 @@ export class CockpitScene {
         if (this.cabinStd) add([], COCKPIT_LAYER, [this.cockpit.model.group], false, true);
         const ev = this.exterior.eventLights;
         for (let i = 1; i <= ev.length; i++) { add(ev.slice(0, i), 0); add(ev.slice(0, i), 0, [this.shipMesh]); }
+        // y esa misma cabina con la alarma y el pliegue encendidos (1 y 2 luces): el sensor de tensión enciende la alarma
+        // en cada salto, y desde afuera trababa el juego ≈ 2,7 s
+        const L = this.cockpit.model.interiorLights;
+        for (const lights of [[L.warn], [L.warn, L.warp]]) add(lights, COCKPIT_LAYER, [this.cockpit.model.group], false, true);
       }
     }
     const job = this.eventQueue[0];
@@ -825,7 +884,8 @@ export class CockpitScene {
     this.tunnel.update(sim.warp.phase === 'transit' || inTransit, Math.min(0.05, dtReal), shipQ, sim.warp.transit ? transitProgress(sim.warp.transit, sim.t) : 0.5);
     // plegado del espacio: al final de la formación, todo el tránsito (con la lente) y al llegar (deforma cielo, estrellas y astros)
     const inWarp = sim.warp.phase === 'transit' || inTransit;
-    this.fold.update(sim.warp, Math.min(0.05, dtReal), shipQ, this.tmpFoldAxis.set(1, 0, 0).applyQuaternion(shipQ), this.external ? this.camera.position : null, inWarp ? this.tunnel.intensity : 1, inWarp ? this.tunnel.storm : 0);
+    this.fold.update(sim.warp, Math.min(0.05, dtReal), shipQ, this.tmpFoldAxis.set(1, 0, 0).applyQuaternion(shipQ), this.external ? this.camera.position : null, inWarp ? this.tunnel.intensity : 1, inWarp ? this.tunnel.storm : 0, sim.warp.transit ? transitEnd(sim.warp.transit) - sim.t : Infinity);
+    if (!prepareOnly && !this.preloading) this.prepareArrival(sim);
     if (this.stars) this.stars.children[0].visible = FOLD_U.uFoldExt.value > 0;   // imagen secundaria en la burbuja
     this.cockpit.warpFlash = Math.max(this.tunnel.flash, this.fold.flash);
     this.cockpit.warpEnv = this.tunnel.intensity;
@@ -949,6 +1009,8 @@ export class CockpitScene {
         if (dist > 0) { const fd = this.tmpFoldDir.copy(o.position).divideScalar(dist); const D = foldDir(fd); o.position.copy(fd).multiplyScalar(dist); o.scale.multiplyScalar(Math.min(3, Math.max(0.01, 1 / D))); }
         if (b.kind === 'star') o.scale.multiplyScalar(Math.max(0.02, 1 - this.fold.a));   // el sol se apaga: no encandila dentro de la esfera
       }
+      // recién llegada de un salto: lo que todavía se está compilando aparece cuando está, con el espacio desplegándose
+      if (this.fold.k > 0 && this.arrivalPending(b.id)) { o.visible = false; continue; }
       const pv = this.planetVis.get(b.id);
       if (pv) this.bigBodyPx = Math.max(this.bigBodyPx, angPx);
       if (pv?.far) this.pickPlanetMaterial(pv, angPx);
@@ -1431,6 +1493,7 @@ export class CockpitScene {
    *  (o 20 m), el sol giró más de 0,5° o pasó a otro sistema; si no, cada 30 s (cada pasada son 6 caras de toda la escena). */
   private starLightColor = new THREE.Color();
   private updateEnv(sim: Simulation) {
+    if (this.envRT && this.fold.k > 0 && this.arrivalPending()) return;   // el cubo dibuja los astros: se espera a que estén
     const now = performance.now() / 1000;
     // la estrella tiñe el relleno de todas las naves y depósitos; en eclipse se apaga como la luz directa
     const sys = sim.u.systems.get(sim.ship.systemId), rgb = blackbodyRGB(sys?.star.teff ?? 5778);
@@ -1465,7 +1528,10 @@ export class CockpitScene {
   }
 
   private environmentHidden(): THREE.Object3D[] {
-    return [this.shipMesh, this.exterior.jets, this.fx.group, this.sunHalo, this.cockpit.hud.group,
+    // los planetas y lunas de menos de medio píxel del cubo (≈ 0,35° de diámetro) no suman nada al reflejo, y dibujarlos
+    // subía de golpe los mapas de un sistema entero (≈ 4 s en el Sistema Solar, al llegar de un salto)
+    const dots = [...this.planetVis.keys()].map(id => this.bodies.get(id)!).filter(o => o.scale.x < 0.003 * o.position.length());
+    return [...dots, this.fold.group, this.shipMesh, this.exterior.jets, this.fx.group, this.sunHalo, this.cockpit.hud.group,
       ...this.flare.map(f => f.s), ...(this.stars ? [this.stars] : [])];
   }
 

@@ -29,6 +29,8 @@ function rgba(hex: string, a: number) {
   const n = parseInt(hex.slice(1), 16);
   return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
 }
+/** Negro del vidrio continuo del tablero de la Hornero (las pantallas al ras se funden con él). */
+const GLASS = '#040607';
 /** Mezcla de dos colores hexadecimales (k = peso del segundo) con opacidad. */
 function mix(a: string, b: string, k: number, alpha = 1) {
   const p = parseInt(a.slice(1), 16), q = parseInt(b.slice(1), 16);
@@ -45,7 +47,7 @@ function frame(scr: Screen, title: string, titleCol: string = COL.amber, right =
   x.globalAlpha = 1; x.globalCompositeOperation = 'source-over'; x.setLineDash([]); x.letterSpacing = '0px';
   const g = x.createLinearGradient(0, 0, 0, H);
   g.addColorStop(0, '#0a0c0d'); g.addColorStop(1, '#030404');
-  x.fillStyle = g; x.fillRect(0, 0, W, H);
+  x.fillStyle = scr.flush && !title ? GLASS : g; x.fillRect(0, 0, W, H);
   const rg = x.createRadialGradient(W * 0.5, H * 0.42, 0, W * 0.5, H * 0.42, Math.max(W, H) * 0.65);
   rg.addColorStop(0, rgba(titleCol, 0.05)); rg.addColorStop(1, rgba(titleCol, 0));
   x.fillStyle = rg; x.fillRect(0, 0, W, H);
@@ -555,7 +557,7 @@ export function warnings(sim: Simulation): { text: string; level: 'red' | 'amber
 
 export function drawStatus(scr: Screen, sim: Simulation) {
   const s = sim.ship, t = s.tel;
-  const x = frame(scr, 'NAVE', COL.amber, (s.model ?? 'golondrina').toUpperCase(), COL.grey);
+  const x = frame(scr, scr.flush ? 'SISTEMAS NAVE' : 'NAVE', COL.amber, (s.model ?? 'golondrina').toUpperCase(), COL.grey);
   const W = scr.w, H = scr.h;
   // Δv por etapas (los tanques desmontables se sueltan al vaciarse), sin la reserva
   const dv = fsDv(fuelState(s), 0);
@@ -608,6 +610,7 @@ export function warpReadiness(sim: Simulation) {
   ];
 }
 
+const POINT_LABEL: Record<string, string> = { off: 'MANUAL', hold: 'MANTENER', killrot: 'ANULAR ROT', prograde: 'PRÓGRADO', retrograde: 'RETRÓGRADO', normal: 'NORMAL', antinormal: 'ANTINORMAL', radialout: 'RADIAL +', radialin: 'RADIAL −', target: 'OBJETIVO', antitarget: 'OPUESTO OBJ', node: 'NODO', custom: 'DIRECCIÓN', sombra: 'SOMBRA LH₂' };
 export function drawStrip(scr: Screen, sim: Simulation) {
   const x = frame(scr, '');
   const W = scr.w, H = scr.h;
@@ -629,7 +632,7 @@ export function drawStrip(scr: Screen, sim: Simulation) {
   txt(x, mode, W * 0.228, H * 0.68, fs * 0.78, applied > 0 ? COL.white : rcs ? COL.cyan : s.docked ? COL.cyan : COL.grey, 'center', SANS, 600);
   // asistentes
   const ap = sim.ap;
-  const ptLabel: Record<string, string> = { off: 'MANUAL', hold: 'MANTENER', killrot: 'ANULAR ROT', prograde: 'PRÓGRADO', retrograde: 'RETRÓGRADO', normal: 'NORMAL', antinormal: 'ANTINORMAL', radialout: 'RADIAL +', radialin: 'RADIAL −', target: 'OBJETIVO', antitarget: 'OPUESTO OBJ', node: 'NODO', custom: 'DIRECCIÓN', sombra: 'SOMBRA LH₂' };
+  const ptLabel = POINT_LABEL;
   let asst = ptLabel[ap.point] ?? ap.point.toUpperCase();
   if (sim.ai.active) asst = 'IA ' + PHASE_LABEL[sim.ai.phase];
   if (ap.trans !== 'off') asst += ` · ${ap.trans === 'approach' ? 'APROX' : ap.trans === 'matchvel' ? 'IGUALAR' : 'ESTACIÓN'}`;
@@ -665,6 +668,121 @@ export function drawStrip(scr: Screen, sim: Simulation) {
   txt(x, `×${wl.toLocaleString('es-AR')}`, W * 0.995, H * 0.68, fs, wl > 1 ? COL.amber : COL.grey, 'right', MONO, 600);
 }
 
+// ── Tablero de la Hornero: franja compacta, condiciones del pliegue, indicadores verticales y tendencia ──
+/** Nombre corto del asistente de actitud o traslación en curso. */
+function assistLabel(sim: Simulation): string {
+  const ap = sim.ap;
+  if (sim.ai.active) return 'IA ' + PHASE_LABEL[sim.ai.phase];
+  if (ap.burn?.active) return sim.t < ap.burn.tStart ? `ENC. ${fmtDuration(ap.burn.tStart - sim.t)}` : `Δv ${fmt(len(ap.burn.dvRemaining), 1)}`;
+  if (ap.trans !== 'off') return ap.trans === 'approach' ? 'APROX' : ap.trans === 'matchvel' ? 'IGUALAR' : 'ESTACIÓN';
+  return POINT_LABEL[ap.point] ?? ap.point.toUpperCase();
+}
+
+/** Modo de propulsión y asistente en un recuadro, empuje solicitado y aplicado, y aceleración temporal. */
+export function drawStripCompact(scr: Screen, sim: Simulation) {
+  const x = frame(scr, ''), W = scr.w, H = scr.h, act = sim.lastAct, s = sim.ship;
+  const applied = act ? act.thrustMain / SHIP.main.thrust : 0, rcs = act ? act.mdotRcs > 1e-5 : false;
+  const mode = applied > 0 ? 'PRINCIPAL' : rcs ? 'RCS' : s.docked ? 'ACOPLADA' : 'INERCIAL';
+  const col = applied > 0 ? COL.amber : COL.cyan;
+  x.fillStyle = rgba(col, 0.1); x.beginPath(); x.roundRect(W * 0.01, H * 0.12, W * 0.55, H * 0.76, H * 0.1); x.fill();
+  x.strokeStyle = rgba(col, 0.75); x.lineWidth = 2.5; x.stroke();
+  let fs = H * 0.44; const t = `${mode} · ${assistLabel(sim)}`;
+  x.font = `600 ${Math.round(fs)}px ${SANS}`;
+  while (fs > H * 0.3 && x.measureText(t).width > W * 0.52) { fs -= 1; x.font = `600 ${Math.round(fs)}px ${SANS}`; }
+  txt(x, fitText(x, t, W * 0.52), W * 0.285, H * 0.5 + fs * 0.35, fs, '#dff6ff', 'center', SANS, 600);
+  label(x, 'EMPUJE', W * 0.595, H * 0.5, H * 0.3, '#c3ccd4');
+  txt(x, `${fmt(applied * 100, 0)} %`, W * 0.84, H * 0.52, H * 0.42, applied > 0 ? COL.white : COL.grey, 'right', MONO, 600);
+  bar(x, W * 0.595, H * 0.64, W * 0.245, H * 0.1, sim.pilot.throttle, COL.amberDim);
+  bar(x, W * 0.595, H * 0.78, W * 0.245, H * 0.1, applied, COL.white);
+  const wl = WARP_LEVELS[sim.warpIdx];
+  txt(x, `×${wl >= 1e6 ? fmt(wl / 1e6, 0) + ' M' : wl.toLocaleString('es-AR')}`, W * 0.99, H * 0.66, H * (wl >= 1e4 ? 0.34 : 0.44), wl > 1 ? COL.amber : COL.grey, 'right', MONO, 600);
+}
+
+/** Condiciones del pliegue (o avance de la formación y del tránsito). */
+export function drawFold(scr: Screen, sim: Simulation) {
+  const x = frame(scr, ''), W = scr.w, H = scr.h;
+  const forming = sim.warp.phase === 'forming', tr = sim.warp.phase === 'transit' ? sim.warp.transit : null;
+  if (forming || tr) {
+    const f = tr ? transitProgress(tr, sim.t) : sim.warp.formEnergyPaid / WARP.formationEnergy;
+    txt(x, `${tr ? 'TRÁNSITO' : 'FORMANDO CAMPO'} ${fmt(f * 100, tr ? 1 : 0)} %`, W * 0.02, H * 0.66, H * 0.42, COL.violet, 'left', SANS, 600);
+    bar(x, W * 0.45, H * 0.32, W * 0.53, H * 0.36, f, COL.violet);
+    return;
+  }
+  const rd = warpReadiness(sim), all = rd.every(r => r.ok);
+  label(x, all ? 'PLIEGUE LISTO' : 'PLIEGUE', W * 0.015, H * 0.63, H * 0.34, all ? COL.violet : COL.grey);
+  const x0 = W * (all ? 0.27 : 0.17), w = (W * 0.99 - x0) / rd.length;
+  rd.forEach((r, i) => {
+    x.beginPath(); x.roundRect(x0 + i * w + 4, H * 0.17, w - 8, H * 0.66, H * 0.1);
+    x.fillStyle = r.ok ? 'rgba(182,155,255,0.2)' : 'rgba(200,210,220,0.04)'; x.fill();
+    x.lineWidth = 2; x.strokeStyle = r.ok ? 'rgba(182,155,255,0.7)' : 'rgba(200,210,220,0.16)'; x.stroke();
+    txt(x, r.k, x0 + (i + 0.5) * w, H * 0.63, H * 0.36, r.ok ? '#dccfff' : COL.grey, 'center', SANS, 600);
+  });
+}
+
+/** Escala vertical graduada con números a la izquierda. */
+function vScale(x: Ctx, sx: number, y0: number, y1: number, n: number, text: (i: number) => string, size: number) {
+  x.strokeStyle = 'rgba(200,210,220,0.55)'; x.lineWidth = 2; x.beginPath();
+  for (let i = 0; i <= n; i++) { const y = y0 + (y1 - y0) * i / n, big = i % 2 === 0; x.moveTo(sx - (big ? 16 : 9), y); x.lineTo(sx, y); }
+  x.stroke();
+  for (let i = 0; i <= n; i += 2) txt(x, text(i), sx - 22, y0 + (y1 - y0) * i / n + size * 0.36, size, COL.grey, 'right', SANS, 500);
+}
+
+/** Alineación con el objetivo: cuánto se aparta de la proa en altura y de costado (±20°), para apuntar y acoplar. */
+export function drawGaugeDock(scr: Screen, sim: Simulation) {
+  const x = frame(scr, ''), W = scr.w, H = scr.h, s = sim.ship, t = sim.navCtx?.target;
+  txt(x, 'ACOPLE', W * 0.52, H * 0.07, H * 0.055, '#c3ccd4', 'center', SANS, 600);
+  const y0 = H * 0.12, y1 = H * 0.88, cy = (y0 + y1) / 2, cx = W * 0.62, hw = W * 0.26;
+  x.strokeStyle = 'rgba(200,210,220,0.25)'; x.lineWidth = 2; x.strokeRect(cx - hw, y0, hw * 2, y1 - y0);
+  vScale(x, cx - hw, y0, y1, 8, i => String(20 - i * 5), H * 0.042);
+  x.strokeStyle = 'rgba(200,210,220,0.3)'; x.beginPath(); x.moveTo(cx - hw, cy); x.lineTo(cx + hw, cy); x.moveTo(cx, y0); x.lineTo(cx, y1); x.stroke();
+  if (s.docked) {
+    x.strokeStyle = COL.amber; x.lineWidth = 3; x.beginPath(); x.moveTo(cx - hw * 0.8, cy); x.lineTo(cx + hw * 0.8, cy); x.moveTo(cx, cy - hw * 0.8); x.lineTo(cx, cy + hw * 0.8); x.stroke();
+    txt(x, 'FIJADA', W * 0.52, H * 0.965, H * 0.055, COL.cyan, 'center', SANS, 700);
+    return;
+  }
+  if (!t || s.systemId === 'transito') { txt(x, 'SIN OBJ.', W * 0.52, H * 0.965, H * 0.055, COL.grey, 'center', SANS, 600); return; }
+  const d = qRotateInv(s.q, norm(t.rRel)), el = Math.asin(Math.max(-1, Math.min(1, d.z))) * 57.3, az = Math.atan2(-d.y, d.x) * 57.3;
+  const k = (v: number) => Math.max(-1, Math.min(1, v / 20)), px = cx + k(az) * hw, py = cy - k(el) * (y1 - y0) / 2, ok = Math.abs(az) < 2 && Math.abs(el) < 2;
+  x.strokeStyle = ok ? COL.cyan : COL.amber; x.fillStyle = x.strokeStyle; x.lineWidth = 3;
+  x.beginPath(); x.moveTo(cx - hw, py); x.lineTo(cx + hw, py); x.moveTo(px, y0); x.lineTo(px, y1); x.stroke();
+  x.beginPath(); x.moveTo(px, py - 8); x.lineTo(px + 8, py); x.lineTo(px, py + 8); x.lineTo(px - 8, py); x.fill();
+  txt(x, d.x < 0 ? 'ATRÁS' : ok ? 'EN EJE' : 'DESVÍO', W * 0.52, H * 0.965, H * 0.055, ok ? COL.cyan : COL.grey, 'center', SANS, 600);
+}
+
+/** Propelente: hidrógeno líquido (columna ancha) e hidracina (columna fina), en fracción de la capacidad. */
+export function drawGaugeProp(scr: Screen, sim: Simulation) {
+  const x = frame(scr, ''), W = scr.w, H = scr.h, s = sim.ship;
+  txt(x, 'LH₂', W * 0.54, H * 0.07, H * 0.055, '#c3ccd4', 'center', SANS, 600);
+  const y0 = H * 0.12, y1 = H * 0.88, f = Math.max(0, Math.min(1, lh2Total(s) / lh2Capacity())), h = Math.max(0, Math.min(1, s.n2h4 / SHIP.hydrazineMax));
+  vScale(x, W * 0.4, y0, y1, 10, i => String(100 - i * 10), H * 0.042);
+  const col = (px: number, w: number, k: number, c: string) => {
+    x.strokeStyle = 'rgba(200,210,220,0.3)'; x.lineWidth = 2; x.strokeRect(px, y0, w, y1 - y0);
+    const g = x.createLinearGradient(px, 0, px + w, 0); g.addColorStop(0, rgba(c, 0.55)); g.addColorStop(0.5, rgba(c, 0.95)); g.addColorStop(1, rgba(c, 0.55));
+    x.fillStyle = g; x.fillRect(px + 3, y1 - (y1 - y0 - 6) * k - 3, w - 6, (y1 - y0 - 6) * k);
+  };
+  col(W * 0.45, W * 0.24, f, f < 0.07 ? COL.red : f < 0.2 ? COL.amber : '#9fe6cf');
+  col(W * 0.77, W * 0.11, h, h < 0.1 ? COL.red : COL.amber);
+  txt(x, 'RCS', W * 0.825, H * 0.07, H * 0.045, COL.grey, 'center', SANS, 600);
+  txt(x, 'PROPELENTE', W * 0.52, H * 0.965, H * 0.055, '#c3ccd4', 'center', SANS, 600);
+}
+
+/** Tendencia de temperaturas: últimos ~2 min de pantalla del primario, el anillo y la cabina, cada uno en su rango. */
+const TREND = new WeakMap<Screen, { t: number; v: number[][] }>();
+export function drawTrend(scr: Screen, sim: Simulation, now: number) {
+  const x = frame(scr, ''), W = scr.w, H = scr.h, s = sim.ship;
+  let h = TREND.get(scr); if (!h) { h = { t: -1e9, v: [[], [], []] }; TREND.set(scr, h); }
+  if (now - h.t > 1) { h.t = now; [s.tPrimary / 760, s.tRing / WARP.ringFailT, (s.tCabin - 270) / 60].forEach((q, i) => { h.v[i].push(Math.max(0, Math.min(1, q))); if (h.v[i].length > 120) h.v[i].shift(); }); }
+  txt(x, 'TEMP.', W * 0.06, H * 0.14, H * 0.12, '#c3ccd4', 'left', SANS, 600);
+  const x0 = W * 0.08, y0 = H * 0.2, y1 = H * 0.92;
+  x.strokeStyle = 'rgba(200,210,220,0.45)'; x.lineWidth = 2; x.beginPath(); x.moveTo(x0, y0); x.lineTo(x0, y1); x.lineTo(W * 0.96, y1); x.stroke();
+  [COL.amber, COL.violet, COL.cyan].forEach((c, i) => {
+    const v = h.v[i]; x.strokeStyle = c; x.lineWidth = 3; x.beginPath();
+    if (v.length < 2) { const y = y1 - (v[0] ?? 0) * (y1 - y0); x.moveTo(x0, y); x.lineTo(W * 0.96, y); }
+    else v.forEach((q, j) => { const px = x0 + (W * 0.96 - x0) * (j + 120 - v.length) / 119, y = y1 - q * (y1 - y0); if (j) x.lineTo(px, y); else x.moveTo(px, y); });
+    x.stroke();
+  });
+}
+
 // ── MISIÓN / MENSAJES y CRONÓMETRO (fascia) ─────────────────────────────────────
 export function drawMission(scr: Screen, sim: Simulation, nowReal: number, lastMsg: { text: string; level: string; at: number } | null, guideText: string | null = null) {
   const x = frame(scr, '');
@@ -685,7 +803,7 @@ export function drawMission(scr: Screen, sim: Simulation, nowReal: number, lastM
   const step = STEPS[m.idx];
   // una espera larga del piloto IA se anuncia en la fascia: el salto es la acción obvia y no hace falta abrir NAV
   const wait = skipHint(sim);
-  if (wait && (sim.ai.active || sim.ap.burn?.active)) {
+  if (wait && (sim.ai.active || sim.ap.burn?.active || sim.warp.phase === 'transit')) {
     x.fillStyle = wait.startsWith('⏩') ? COL.cyan : COL.red;
     x.fillRect(0, H * 0.18, Math.max(4, W * 0.006), H * 0.64);
     marquee(x, wait, W * 0.02, W * 0.86, H * 0.68, H * 0.44, wait.startsWith('⏩') ? COL.cyan : COL.red, nowReal, W);
@@ -831,7 +949,7 @@ function keyGlass(x: Ctx, px: number, py: number, w: number, h: number, r: numbe
 export function drawTouch(scr: Screen, lit: (act: string, v: string) => boolean, avail: (act: string) => boolean, guideId: string | null = null, pulse = 0, now = 0) {
   const x = scr.ctx, W = scr.w, H = scr.h;
   x.globalAlpha = 1; x.globalCompositeOperation = 'source-over'; x.letterSpacing = '0px';
-  x.fillStyle = platePattern(x); x.fillRect(0, 0, W, H);
+  x.fillStyle = scr.flush ? GLASS : platePattern(x); x.fillRect(0, 0, W, H);
   const keys = scr.keys ?? [];
   // encabezados de grupo: a la izquierda de la primera tecla del grupo, alineados a la derecha (serigrafía)
   const seen = new Set<string>();
@@ -910,7 +1028,7 @@ export function drawTouch(scr: Screen, lit: (act: string, v: string) => boolean,
 export function drawAnn(scr: Screen, title: string, state: (id: string) => { on: boolean; blink: boolean }, blinkOn: boolean) {
   const x = scr.ctx, W = scr.w, H = scr.h;
   x.globalAlpha = 1; x.globalCompositeOperation = 'source-over';
-  x.fillStyle = platePattern(x); x.fillRect(0, 0, W, H);
+  x.fillStyle = scr.flush ? GLASS : platePattern(x); x.fillRect(0, 0, W, H);
   // serigrafía del título con su acento
   x.fillStyle = 'rgba(255,179,71,0.85)'; x.fillRect(22, 40, 5, 28);
   x.font = `700 30px ${SANS}`; x.letterSpacing = '4px'; x.textAlign = 'left'; x.textBaseline = 'alphabetic';
@@ -923,7 +1041,11 @@ export function drawAnn(scr: Screen, title: string, state: (id: string) => { on:
     const lit = st.on && (!st.blink || blinkOn);
     keyWell(x, k.x, k.y, k.w, k.h, 10, 6);
     roundRect(x, k.x, k.y, k.w, k.h, 10);
-    if (lit) {
+    if (lit && scr.flush) {
+      // vidrio continuo: celda teñida con su contorno encendido (no un bloque pleno, que encandila en el ala)
+      const g = x.createLinearGradient(0, k.y, 0, k.y + k.h); g.addColorStop(0, rgba(k.color, 0.36)); g.addColorStop(1, rgba(k.color, 0.16));
+      x.fillStyle = g; x.save(); x.shadowColor = rgba(k.color, 0.7); x.shadowBlur = 16; x.fill(); x.restore();
+    } else if (lit) {
       const g = x.createRadialGradient(k.x + k.w / 2, k.y + k.h * 0.45, k.h * 0.1, k.x + k.w / 2, k.y + k.h / 2, k.w * 0.62);
       g.addColorStop(0, rgba(k.color, 1)); g.addColorStop(1, rgba(k.color, 0.72));
       x.fillStyle = g; x.save(); x.shadowColor = rgba(k.color, 0.8); x.shadowBlur = 22; x.fill(); x.restore();
@@ -933,12 +1055,15 @@ export function drawAnn(scr: Screen, title: string, state: (id: string) => { on:
       x.fillStyle = g; x.fill();
       x.fillStyle = rgba(k.color, 0.05); x.fill();
     }
-    x.lineWidth = 2; x.strokeStyle = lit ? 'rgba(255,255,255,0.6)' : 'rgba(210,218,226,0.13)'; x.stroke();
+    x.lineWidth = 2; x.strokeStyle = lit ? (scr.flush ? k.color : 'rgba(255,255,255,0.6)') : 'rgba(210,218,226,0.13)'; x.stroke();
     keyGlass(x, k.x, k.y, k.w, k.h, 10, lit);
     x.font = `700 ${k.label.length > 9 ? 30 : 36}px ${SANS}`;
     x.textAlign = 'center'; x.textBaseline = 'middle';
     const cx = k.x + k.w / 2, cy = k.y + k.h / 2 + 2;
-    if (lit) { x.fillStyle = 'rgba(255,255,255,0.35)'; x.fillText(k.label, cx, cy + 1.5); x.fillStyle = '#0a0806'; x.fillText(k.label, cx, cy); }
+    if (lit && scr.flush) {
+      x.fillStyle = 'rgba(0,0,0,0.6)'; x.fillText(k.label, cx + 1, cy + 2); x.fillStyle = '#ffffff'; x.fillText(k.label, cx, cy);
+      x.fillStyle = k.color; x.fillRect(k.x + k.w * 0.2, k.y + k.h - 11, k.w * 0.6, 5);
+    } else if (lit) { x.fillStyle = 'rgba(255,255,255,0.35)'; x.fillText(k.label, cx, cy + 1.5); x.fillStyle = '#0a0806'; x.fillText(k.label, cx, cy); }
     else {
       // leyenda apagada: grabada en la lente con su color aclarado hacia el blanco (el rojo puro sobre el negro
       // ahumado quedaba casi ilegible tras el tonemapping) y una barra fina del color de la alarma debajo

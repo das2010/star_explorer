@@ -21,7 +21,7 @@ import type { ShipState, Controls, Actuation, InstrumentId } from '../ship/ship.
 import { newShip, actuate, stepAttitude, stepSystems, shipMass, zeroControls, thrustAccelInertial, lh2Total, drawLH2, inertia, inertiaMul, gravityGradientTorque, desatOnRails, holdOnRails, attitudeAuthority } from '../ship/ship.ts';
 import type { TidalSource } from '../ship/ship.ts';
 import type { WarpState, WarpPlan } from '../ship/warp.ts';
-import { newWarpState, formationBlockers, beginFormation, stepFormation, resolveExit, transitLoads, tensionReading, transitProgress, holdPower, formationLeft, FOLD_VISUAL_S } from '../ship/warp.ts';
+import { newWarpState, formationBlockers, beginFormation, stepFormation, resolveExit, transitLoads, tensionReading, transitProgress, holdPower, formationLeft, FOLD_VISUAL_S, EXIT_VISUAL_S, transitEnd } from '../ship/warp.ts';
 import { WARP, SHIP, selectShip } from '../ship/config.ts';
 import type { ShipModel } from '../ship/config.ts';
 import type { AutopilotState, NavContext } from '../ship/autopilot.ts';
@@ -443,6 +443,7 @@ export class Simulation {
     const manual = len(this.pilot.trans) > 0.01 || len(this.pilot.rot) > 0.01;
     const burnSoon = this.ap.burn && this.ap.burn.active && this.t > this.ap.burn.tStart - 120;
     if (this.warp.phase === 'forming') return formationLeft(this.warp) <= FOLD_VISUAL_S + 0.5 ? { idx: 0, why: 'el espacio se está plegando alrededor de la nave' } : { idx: X10, why: 'se está formando el campo de pliegue' };
+    if (this.warp.phase === 'transit' && this.warp.transit && transitEnd(this.warp.transit) - this.t <= EXIT_VISUAL_S + 0.5) return { idx: 0, why: 'la nave está por salir del pliegue' };
     if (manual) return { idx: X10, why: 'estás pilotando a mano (rotación o RCS)' };
     if (this.ap.trans !== 'off') return { idx: X10, why: 'el asistente está maniobrando con el RCS (aproximación o estación)' };
     if (this.ship.systemId !== 'transito' && !this.ship.docked) {
@@ -467,6 +468,7 @@ export class Simulation {
    */
   skipBlocker(tEnd: number): string | null {
     const s = this.ship;
+    if (this.warp.phase === 'transit') return this.flags.crashed ? 'la nave se estrelló' : tEnd > this.t ? null : 'la nave está por salir del pliegue';
     if (!(tEnd > this.t + 3600)) return 'falta poco: alcanza con la aceleración temporal';
     if (s.systemId === 'transito' || this.warp.phase !== 'idle') return 'el motor de pliegue está activo';
     if (this.flags.crashed) return 'la nave se estrelló';
@@ -519,6 +521,7 @@ export class Simulation {
   timeSkip(tEnd: number, what: string): boolean {
     const why = this.skipBlocker(tEnd);
     if (why) { this.say('aviso', `No se puede saltar el tiempo: ${why}.`); return false; }
+    if (this.warp.phase === 'transit') return this.skipTransit(tEnd, what);
     const s = this.ship, tA = this.t;
     const warn = this.skipWarning(tEnd);
     this.warpIdx = 0;
@@ -628,6 +631,35 @@ export class Simulation {
   }
 
   /**
+   * Adelanto dentro de un tránsito de pliegue: el viaje se simula entero, con los pasos de la aceleración máxima (nada se
+   * extrapola: energía, calor, suministros y dosis son los de siempre). Una alarma lo detiene, como a la aceleración
+   * temporal, con dos salvedades: la lectura del sensor de tensión si la salida está dentro de tolerancia (no hay nada
+   * que decidir) y la misma alarma que ya lo detuvo (el piloto la vio y eligió seguir).
+   */
+  private skipTransit(tEnd: number, what: string): boolean {
+    const tA = this.t, tr = this.warp.transit;
+    let stop = '';
+    this.warpIdx = 0;
+    while (this.t < tEnd - 1e-3) {
+      this.stopRequested = false;
+      this.step(Math.min(300, tEnd - this.t));
+      if (this.warp.phase !== 'transit' || this.warp.transit !== tr) { stop = 'el campo colapsó'; break; }
+      if (!this.stopRequested) continue;
+      const text = [...this.log].reverse().find(l => l.level === 'alarma')?.text ?? '', key = text.split(':')[0].replace(/[\d.,]+/g, '#');   // (la misma con otro detalle no vuelve a detenerlo)
+      const calm = text.startsWith('Sensor de tensión') && Math.abs(Number(this.flags.tensionDPhi)) <= WARP.phiTolerance && Number(this.flags.tensionTau) < WARP.tauMax;
+      if (calm || key === this.skipAlarm) continue;
+      this.skipAlarm = key; stop = 'saltó una alarma'; break;
+    }
+    this.stopRequested = false;
+    this.navCtx = this.computeNav();
+    updateMission(this.mission, this);
+    econTick(this);
+    this.say(stop ? 'aviso' : 'info', stop ? `Adelanto detenido a ${fmtDuration(Math.max(0, tEnd - this.t))} de la salida: ${stop}.` : `Tránsito adelantado ${fmtDuration(this.t - tA)}, hasta ${what}.`);
+    return !stop;
+  }
+  private skipAlarm = '';
+
+  /**
    * Giro libre durante el tramo del salto de tiempo que va sobre rieles (nave sin asistente de actitud): la misma
    * partición de Lie–Poisson de 4.º orden que a gran aceleración temporal, con el gradiente gravitatorio de los cuerpos
    * cercanos sobre la trayectoria del tramo. Entre dos muestras del control de esferas (`hist`), la posición respecto del
@@ -689,6 +721,8 @@ export class Simulation {
     if (this.warp.phase === 'forming' && formationLeft(this.warp) <= FOLD_VISUAL_S + 0.5) this.foldWarpIdx = Math.max(this.foldWarpIdx, this.warpIdx);
     if (this.warpIdx > this.maxWarpIdx()) this.warpIdx = this.maxWarpIdx();
     let remaining = realDt * this.warpLevel;
+    // un cuadro muy acelerado no se pasa de largo la salida del pliegue: frena donde empiezan los segundos en tiempo real
+    if (this.warp.phase === 'transit' && this.warp.transit && this.warpIdx > 0) remaining = Math.min(remaining, Math.max(realDt, transitEnd(this.warp.transit) - EXIT_VISUAL_S - this.t));
     this.navCtx = this.computeNav();
     this.stopRequested = false;
     let guard = 0;

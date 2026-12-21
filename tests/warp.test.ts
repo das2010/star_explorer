@@ -100,7 +100,8 @@ test('Pliegue: la deriva isopotencial revela la masa real de la estrella', () =>
   const rPred = muPrior / Math.abs(phiDep + 3.17e7); // aproximación de planificación
   sim.armWarp({ destSystem: 'gj784', exit: v3(rPred, 0, 0), vEffC: 400 }, v3(rPred, 0, 0), 1e9);
   assert.equal(sim.formWarp(), true);
-  for (let k = 0; k < 400 && sim.ship.systemId !== 'gj784'; k++) { sim.warpIdx = k < 20 ? 3 : 8; sim.advance(0.1); }
+  // (los últimos 15 s del tránsito van a ×1: 150 cuadros más)
+  for (let k = 0; k < 600 && sim.ship.systemId !== 'gj784'; k++) { sim.warpIdx = k < 20 ? 3 : 8; sim.advance(0.1); }
   assert.equal(sim.ship.systemId, 'gj784');
   const m = sim.kb.starMass.get('gj784')!;
   assert.ok(Math.abs(m.v / DEST_STAR_MASS - 1) < 0.01, `masa medida ${(m.v / M_SUN).toFixed(4)} vs verdadera ${(DEST_STAR_MASS / M_SUN).toFixed(4)}`);

@@ -6,6 +6,7 @@ import { Simulation, WARP_LEVELS } from '../src/sim/simulation.ts';
 import { WARP } from '../src/ship/config.ts';
 import { formationLeft, FOLD_VISUAL_S } from '../src/ship/warp.ts';
 import { FOLD_U, foldDir } from '../src/render/foldSpace.ts';
+import { skipHint, skipTarget } from '../src/sim/timeskip.ts';
 import type { Catalog } from '../src/universe/universe.ts';
 
 const catalog = JSON.parse(readFileSync(new URL('../src/data/catalog.json', import.meta.url), 'utf8')) as Catalog;
@@ -65,4 +66,28 @@ test('Plegado: en el tránsito la deformación envuelve la nave (sombras a proa 
   const d = new THREE.Vector3(0.01, 0, 1).normalize(); foldDir(d);
   assert.ok(Math.acos(d.z) >= 2 * Math.atan(0.2) - 1e-9);
   set({ uFoldOn: 0, uFoldExt: 0, uFoldTime: 0 });
+});
+
+test('Tránsito: el adelanto llega a 15 s de la salida, con sus consumos, y esos segundos van a ×1', () => {
+  const sim = new Simulation(catalog, 5);
+  sim.ship.docked = null; sim.ship.accumulator = 8e9; sim.ship.reactorSet = 1; sim.ship.radDeployed = true;
+  const DAY = 86400, t0 = sim.t;
+  const exit = { x: 3e11, y: 1e11, z: 2e10 };
+  sim.warp.plan = { destSystem: 'gj784', exit, vEffC: 400 };
+  sim.warp.transit = { fromSystem: sim.ship.systemId, fromPos: { ...sim.ship.r }, plan: sim.warp.plan, usingAlt: false, phiEntry: 0, vRelEntry: { x: 0, y: 0, z: 0 }, entryRef: 'ceniza',
+    tFormStart: t0 - 90, tStart: t0, tArrive: t0 + 3 * DAY, distance: 3e16, sigma: 1e6, dispersion: { x: 0, y: 0, z: 0 }, aborted: false };
+  sim.warp.phase = 'transit'; sim.ship.systemId = 'transito';
+  const sup = sim.ship.supplies, wall = performance.now();
+  assert.match(skipHint(sim) ?? '', /⏩ Saltar .*15 s antes de salir del pliegue.*PLIEGUE \[1\]/);
+  // las alarmas que piden decidir lo detienen una vez cada una; otro clic sigue
+  for (let i = 0; i < 8 && skipTarget(sim); i++) { const tg = skipTarget(sim)!; sim.timeSkip(tg.t, tg.what); }
+  assert.ok(performance.now() - wall < 5000, 'el adelanto es corto');
+  assert.equal(sim.warp.phase, 'transit', sim.log.slice(-3).map(l => l.text).join(' | '));
+  assert.ok(Math.abs(t0 + 3 * DAY - sim.t - 15) < 0.01, `faltan ${t0 + 3 * DAY - sim.t} s: ${sim.log.slice(-6).map(l => l.text).join(" | ")}`);
+  assert.ok(sup - sim.ship.supplies > 2.5, 'consumió los suministros del viaje');
+  sim.setWarp(8); assert.equal(sim.warpLevel, 1); assert.match(sim.warpLimit().why, /por salir del pliegue/);
+  // acelerando sin adelantar, un cuadro largo tampoco se pasa de largo
+  sim.warp.transit!.tArrive = sim.t + 500; sim.warpIdx = 8; sim.advance(0.1);
+  assert.ok(Math.abs(sim.warp.transit!.tArrive - sim.t - 15) < 0.2, `faltan ${sim.warp.transit!.tArrive - sim.t} s`);
+  sim.advance(0.1); assert.equal(sim.warpLevel, 1);
 });

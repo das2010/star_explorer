@@ -29,6 +29,7 @@ import type { AiPhase } from '../sim/aipilot.ts';
 import { dvAvailable, fuelPlan } from '../sim/orbiter.ts';
 import { tripEstimate } from '../nav/tripEstimate.ts';
 import { skipTarget, SKIP_MIN } from '../sim/timeskip.ts';
+import { EXIT_VISUAL_S } from '../ship/warp.ts';
 import { engageVoyage, confirmVoyageWarp, voyageRoute, voyagePreview } from '../sim/voyage.ts';
 import type { VoyagePreview } from '../sim/voyage.ts';
 import { planetOf, levelReaches } from '../sim/carry.ts';
@@ -383,6 +384,8 @@ export class Panels {
     const s = this.sim, tg = skipTarget(s);
     if (!tg) return '';
     const why = s.skipBlocker(tg.t), warn = why ? null : s.skipWarning(tg.t);
+    if (s.warp.phase === 'transit') return `<div class="row"><button data-act="skip" class="warn big" ${why ? `disabled data-why="${esc(why)}"` : ''}>⏩ Adelantar ${fmtDuration(tg.t - s.t)}</button><span class="note">hasta ${esc(tg.what)} · Mayús + .</span></div>
+      <p class="note">El viaje se simula entero, con sus consumos. Los últimos ${EXIT_VISUAL_S} s van en tiempo real, para ver la salida. Se detiene antes si salta una alarma que te pide decidir.</p>`;
     return `<div class="row"><button data-act="skip" class="warn big" ${why ? `disabled data-why="${esc(why)}"` : ''}>⏩ Saltar ${fmtDuration(tg.t - s.t)}</button><span class="note">hasta ${esc(tg.what)} · Mayús + .${s.ship.docked ? ' · acoplada, los suministros se reponen' : ''}</span></div>
       ${why ? `<p class="note">No se puede saltar: ${esc(why)}.</p>` : warn ? `<p class="note warnc">⚠ ${esc(warn)}.</p>` : ''}
       <p class="note">El piloto IA elige la fecha de partida; el salto no la cambia, omite la espera. Saltás una etapa por vez: otro clic ofrece la siguiente.</p>`;
@@ -621,7 +624,7 @@ export class Panels {
       // relativa al cuerpo de referencia: en el marco del sistema, una órbita baja de la Tierra se dibujaba como una recta
       // de cientos de miles de kilómetros (la Tierra avanza ≈ 30 km/s mientras tanto). Se guarda el desplazamiento
       // respecto de la referencia en cada instante y se dibuja alrededor de su posición actual
-      const refAt = (t: number) => orb.ref.id && s.kb.tracks.get(orb.ref.id)?.kind !== 'star' ? s.kb.predict(orb.ref.id, t)?.r ?? orb.ref.p : orb.ref.p;
+      const refAt = (t: number) => orb.ref.id && s.kb.tracks.get(orb.ref.id)?.kind !== 'star' ? s.kb.predictRV(orb.ref.id, t)?.r ?? orb.ref.p : orb.ref.p;
       for (const pt of tj.pts) pt.r = sub(pt.r, refAt(pt.t));
       for (const ev of tj.events) ev.r = sub(ev.r, refAt(ev.t));
       this.nav.traj = tj; this.nav.trajRef = orb.ref.id;
@@ -708,6 +711,7 @@ export class Panels {
         ${tens ? `<div class="box alarm"><b>Sensor de tensión</b> <span class="tag ficcion">ficción</span><br>ΔΦ en la salida respecto de la partida: <b>${fmt(Number(s.flags.tensionDPhi) / 1e6, 2)} MJ/kg</b> (tolerancia ±${WARP.phiTolerance / 1e6} MJ/kg).<br>
           τ en la salida: ${Number(s.flags.tensionTau).toExponential(1)} s⁻² ${Number(s.flags.tensionTau) > WARP.tauMax ? '<b class="bad">¡ZONA DE MAREA!</b>' : ''}<br>
           <span class="note">Una ΔΦ grande significa que el modelo del destino está mal: la salida se deslizará a lo largo del gradiente hasta el nivel de partida.</span></div>` : '<p class="note">El sensor de tensión se activa en el último 15 % del tramo.</p>'}
+        ${this.skipHtml()}
         <div class="row"><button data-act="abort" class="danger" ${tr.aborted ? 'disabled' : ''}>ABORTAR (${WARP.formationEnergy / 1e9} GJ)</button>
         <button data-act="altexit" class="warn" ${!tr.plan.altExit || tr.usingAlt ? 'disabled' : ''}>Salida alternativa (${WARP.altExitEnergy / 1e9} GJ)</button></div>
         <p class="note">Acumulador: ${fmtEnergy(s.ship.accumulator)}. Dentro de la burbuja no hay maniobras: la trayectoria es recta en el Marco de Tránsito.</p>`;

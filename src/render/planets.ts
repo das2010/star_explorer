@@ -7,6 +7,7 @@ import { BODY_MAPS } from './bodyMaps.ts';
 import type { BodyDef } from '../universe/system.ts';
 import { atmosphereOf } from '../universe/atmosphere.ts';
 import { streamUltraMap } from './texStream.ts';
+import { sleep } from './loadClock.ts';
 
 type Kind = 0 | 1 | 2;   // 0 rocoso · 1 helado · 2 gaseoso
 interface Look {
@@ -1560,13 +1561,17 @@ function slopeTexture(file: string, rKm: number, span: number, W: number, H: num
   slopeCache.set(file, t);
   t.wrapS = THREE.RepeatWrapping; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.anisotropy = 8;
   const img = new Image();
-  img.onload = () => {
+  img.onload = async () => {
     const c = document.createElement('canvas'); c.width = W; c.height = H;
     const x = c.getContext('2d', { willReadFrequently: true })!; x.drawImage(img, 0, 0, W, H);
     const px = x.getImageData(0, 0, W, H).data;
     const h = (i: number, j: number) => px[((Math.min(H - 1, Math.max(0, j))) * W + ((i + W) % W)) * 4] / 255 * span;   // km
     const dLon = 2 * (2 * Math.PI / W), dLat = 2 * (Math.PI / H);
+    // de a tramos de unos milisegundos: de corrido traba el juego casi un segundo por mapa (los del Sistema Solar se piden
+    // al empezar un salto hacia allá). Hasta que termina, la superficie se ve sin relieve
+    let t0 = performance.now();
     for (let j = 0; j < H; j++) {
+      if (performance.now() - t0 > 6) { await sleep(0); t0 = performance.now(); }
       const lat = Math.PI / 2 - (j + 0.5) * Math.PI / H, cl = Math.max(0.05, Math.cos(lat));
       const row = (H - 1 - j) * W;   // la fila 0 de la imagen es el norte; en la textura (sin voltear), v = 1
       for (let i = 0; i < W; i++) {

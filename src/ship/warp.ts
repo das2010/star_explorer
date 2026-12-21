@@ -172,6 +172,11 @@ function randomUnit(rng: Rng): Vec3 {
 /** Últimos segundos de la formación en que se ve cómo se pliega el espacio (render/warpFold.ts): la aceleración
  *  temporal queda en ×1, así el plegado dura lo mismo en tiempo real a cualquier aceleración. */
 export const FOLD_VISUAL_S = 15;
+/** Últimos segundos del tránsito, siempre en tiempo real: la secuencia de salida se ve entera a cualquier aceleración, y
+ *  hasta ahí llega el adelanto (Simulation.timeSkip). */
+export const EXIT_VISUAL_S = 15;
+/** Hora en que termina el tránsito: la llegada o, si se abortó, el regreso a la superficie de partida. */
+export const transitEnd = (tr: Transit) => tr.aborted && tr.tAbort !== undefined ? 2 * tr.tAbort - tr.tStart : tr.tArrive;
 /** Segundos de simulación que faltan para completar la formación (Infinity si no se está formando). */
 export const formationLeft = (w: WarpState) => w.phase === 'forming' ? Math.max(0, 1 - w.formEnergyPaid / WARP.formationEnergy) * WARP.formationTime : Infinity;
 

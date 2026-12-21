@@ -5,6 +5,7 @@
 import type { Simulation } from './simulation.ts';
 import { DOCK_LEAD } from './orbiter.ts';
 import { fmtDuration } from '../core/units.ts';
+import { EXIT_VISUAL_S, transitEnd } from '../ship/warp.ts';
 
 export interface SkipTarget { t: number; what: string }
 
@@ -18,6 +19,11 @@ export const SKIP_MIN = 6 * 3600;
  * la maniobra se vea en tiempo normal, y se ofrece una etapa por vez (otro clic da el siguiente).
  */
 export function skipTarget(sim: Simulation): SkipTarget | null {
+  // en un tránsito de pliegue, hasta los últimos segundos: la salida se ve en tiempo real
+  if (sim.warp.phase === 'transit' && sim.warp.transit) {
+    const t = transitEnd(sim.warp.transit) - EXIT_VISUAL_S;
+    return t - sim.t > 60 ? { t, what: `${EXIT_VISUAL_S} s antes de salir del pliegue` } : null;
+  }
   const ai = sim.ai, o = ai.orbit, burn = sim.ap.burn;
   // acoplada, hasta el desacople previsto (DOCK_LEAD antes del final de la espera); en órbita, hasta el final
   if (ai.active && o?.waitUntil) {
@@ -34,5 +40,5 @@ export function skipHint(sim: Simulation): string | null {
   const t = skipTarget(sim);
   if (!t) return null;
   const why = sim.skipBlocker(t.t);
-  return why ? `SALTO BLOQUEADO: ${why}` : `⏩ Saltar ${fmtDuration(t.t - sim.t)} hasta ${t.what} · Mayús + . o NAV [1]`;
+  return why ? `SALTO BLOQUEADO: ${why}` : `⏩ Saltar ${fmtDuration(t.t - sim.t)} hasta ${t.what} · Mayús + . o ${sim.warp.phase === 'transit' ? 'PLIEGUE' : 'NAV'} [1]`;
 }
