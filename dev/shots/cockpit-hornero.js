@@ -1,5 +1,5 @@
-// Cabina de la Hornero mirando al frente, en vuelo libre cerca de Ceniza con la estrella de costado (las seis ventanas
-// del frente, los marcos crema, la visera y el tablero)
+// Cabina de la Hornero mirando al frente, en vuelo libre cerca de Ceniza con la estrella de costado (el parabrisas
+// central, las alas de NAVEGACIÓN y SISTEMAS y el tablero envolvente)
 D.start({ at: 'umbral', ship: 'hornero' });
 const sim = D.sim, T = D.THREE;
 if (sim.ship.docked) { D.panels.runAction('raddeploy'); sim.undock(); }
@@ -13,5 +13,4 @@ const yv = new T.Vector3().crossVectors(up0, f).normalize(), zv = new T.Vector3(
 const q = new T.Quaternion().setFromRotationMatrix(new T.Matrix4().makeBasis(f, yv, zv));
 sim.ship.q = { x: q.x, y: q.y, z: q.z, w: q.w }; sim.ship.w = { x: 0, y: 0, z: 0 }; sim.ap.point = 'hold'; sim.ap.holdQ = null;
 D.cockpit.masterActive = false; D.cockpit.view.recenter();
-D.cockpit.view.look(0, -40);
 D.frames(40, 50);

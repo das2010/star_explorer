@@ -1,7 +1,7 @@
 // Cabina de las naves: geometría procedural en el marco de la nave, con origen en los ojos del piloto. La Golondrina
 // tiene parabrisas facetado y tablero recto; la Albatros, bóveda en arco y tablero envolvente (albatrosShell.ts); la
-// Hornero, cubierta de vuelo de ocho ventanas planas con marcos crema (horneroShell.ts). Las pantallas, los mandos, las
-// consolas y el asiento son los mismos y están en el mismo lugar en las tres.
+// Hornero, cubierta de vuelo de vidrios planos (horneroShell.ts) y tablero propio (horneroDeck.ts). Las pantallas, los
+// mandos y las consolas son los mismos en las tres; en la Hornero cambian de lugar y de forma.
 // Ejes: +X adelante, +Y izquierda, +Z arriba (mismo marco que la nave). Unidades: metros, persona sentada.
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
@@ -19,6 +19,8 @@ import type { CabinLife } from './cabinLife.ts';
 import { albatrosTones, albatrosGlass, albatrosFrames, albatrosHull, albatrosHood, octagonBezel, albatrosWindshieldRefs } from './albatrosShell.ts';
 import type { ShellCtx } from './albatrosShell.ts';
 import { horneroTones, horneroGlass, horneroFrames, horneroHull, horneroWindshieldRefs, horneroRoofZ } from './horneroShell.ts';
+import { horneroDeck, horneroOverhead } from './horneroDeck.ts';
+import type { DeckKit, HorneroDeck, Plane } from './horneroDeck.ts';
 
 type V = THREE.Vector3;
 const V3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
@@ -53,6 +55,8 @@ export interface Screen {
   pressed?: { id: string; t: number };
   /** Firma del contenido dibujado la última vez (paneles táctiles y anunciadores): igual → no se redibuja ni se sube. */
   contentKey?: string;
+  /** Al ras de un vidrio negro continuo: el contenido se dibuja sobre su mismo negro, sin placa ni marco propios. */
+  flush?: boolean;
 }
 export interface Control {
   id: string; act: string; v: string; label: string; mesh: THREE.Object3D; cap: THREE.Mesh | null;
@@ -60,7 +64,7 @@ export interface Control {
   lit: boolean; color: THREE.Color; lever?: THREE.Object3D; cover?: THREE.Object3D; pos: V;
 }
 export interface SunFilm { mat: THREE.MeshBasicMaterial; center: V; r: V; n: V; w: number; k: number }
-export interface Lamp { id: string; mat: THREE.MeshBasicMaterial; color: THREE.Color; on: boolean; blink: boolean; pos: V; /** Brillo apagado (retroiluminación de la leyenda); por omisión 0,1 con energía. */ idle?: number; /** Brillo apagado con energía (teclas retroiluminadas). */ powIdle?: number }
+export interface Lamp { id: string; mat: THREE.MeshBasicMaterial; color: THREE.Color; on: boolean; blink: boolean; pos: V; /** Brillo apagado (retroiluminación de la leyenda); por omisión 0,1 con energía. */ idle?: number; /** Brillo apagado con energía (teclas retroiluminadas). */ powIdle?: number; /** Luz de cabina: de noche, roja y tenue. */ cabin?: boolean }
 export interface ConsoleAnchor { id: string; pos: V; right: V; up: V; normal: V; widthM: number; heightM: number }
 
 export interface CockpitModel {
@@ -101,6 +105,8 @@ export interface CockpitModel {
   spills: { id: string; mats: THREE.MeshBasicMaterial[] }[];
   /** Tira de luz de cortesía bajo el casete del parasol: [difusor, resplandor]. */
   courtesy: THREE.MeshBasicMaterial[];
+  /** Perilla de brillo de las pantallas (Hornero): cada clic pasa al nivel siguiente. */
+  knob: Control | null;
 }
 
 function orient(obj: THREE.Object3D, r: V, u: V, n: V, pos: V) {
@@ -116,6 +122,7 @@ export function buildCockpit(ship = 'golondrina'): CockpitModel {
   if (HOR) horneroTones(M);
   const g = new THREE.Group();
   g.name = 'cockpit';
+  let deck: HorneroDeck | null = null;
   const screens = new Map<string, Screen>();
   const controls: Control[] = [];
   const lamps = new Map<string, Lamp>();
@@ -222,12 +229,14 @@ export function buildCockpit(ship = 'golondrina'): CockpitModel {
     films.push({ mat, center: center.clone().addScaledVector(n, off + 0.004), r: r.clone(), n: n.clone(), w: wm, k: 0 });
   };
   const spills: { id: string; mats: THREE.MeshBasicMaterial[] }[] = [];
-  const screen = (id: string, center: V, r: V, u: V, n: V, wm: number, hm: number, pxW: number, spill = false) => {
-    slab(center.clone().add(n.clone().multiplyScalar(0.004)), r, u, n, wm + 0.026, hm + 0.026, 0.02, M.bezel, 0.006);
-    // marco mecanizado: bisel real (chaflán redondeado) que sobresale 1 cm y deja el vidrio hundido
-    const fr = new THREE.Mesh(bevelFrame(wm, hm, 0.0125, 0.007), M.bezel);
-    orient(fr, r, u, n, center.clone().addScaledVector(n, 0.0035)); add(fr);
-    ao(center, r, u, n, wm + 0.07, hm + 0.06, 0.6);   // sombra de contacto del marco sobre la consola
+  const screen = (id: string, center: V, r: V, u: V, n: V, wm: number, hm: number, pxW: number, spill = false, flush = false) => {
+    if (!flush) {
+      slab(center.clone().add(n.clone().multiplyScalar(0.004)), r, u, n, wm + 0.026, hm + 0.026, 0.02, M.bezel, 0.006);
+      // marco mecanizado: bisel real (chaflán redondeado) que sobresale 1 cm y deja el vidrio hundido
+      const fr = new THREE.Mesh(bevelFrame(wm, hm, 0.0125, 0.007), M.bezel);
+      orient(fr, r, u, n, center.clone().addScaledVector(n, 0.0035)); add(fr);
+      ao(center, r, u, n, wm + 0.07, hm + 0.06, 0.6);   // sombra de contacto del marco sobre la consola
+    }
     // sombra interior del marco sobre el vidrio (más marcada arriba) y viñeta del panel
     const inner = new THREE.Mesh(new THREE.PlaneGeometry(wm, hm), innerShadowMat());
     orient(inner, r, u, n, center.clone().addScaledVector(n, 0.0051)); inner.renderOrder = 3; inner.raycast = () => {}; g.add(inner);
@@ -246,7 +255,7 @@ export function buildCockpit(ship = 'golondrina'): CockpitModel {
     mesh.userData.screen = id;
     g.add(mesh);
     pickables.push(mesh);
-    screens.set(id, { id, canvas, ctx, tex, mesh, mat, w: pxW, h: pxH, power: 0, bootAt: 0, lastDraw: -1, center: center.clone(), normal: n.clone() });
+    screens.set(id, { id, canvas, ctx, tex, mesh, mat, w: pxW, h: pxH, power: 0, bootAt: 0, lastDraw: -1, center: center.clone(), normal: n.clone(), flush });
     // vidrio frontal de la pantalla: casi transparente, capta reflejos especulares de la luz (no es una calcomanía)
     const glassFront = new THREE.Mesh(new THREE.PlaneGeometry(wm + 0.004, hm + 0.004), screenGlass);
     orient(glassFront, r, u, n, center.clone().add(n.clone().multiplyScalar(0.0062)));
@@ -255,7 +264,8 @@ export function buildCockpit(ship = 'golondrina'): CockpitModel {
     // luz de la propia pantalla sobre su marco y la consola: el bisel interior se tiñe del color de lo que muestra y un
     // velo tenue se derrama sobre la cara de la consola (debajo del marco, que lo tapa donde corresponde). Su color y
     // brillo los fija la cabina con el color medio medido de la pantalla.
-    if (spill) {
+    if (spill && flush) spills.push({ id, mats: [] });   // vidrio continuo: no hay marco que teñir
+    else if (spill) {
       const mk = (tex: THREE.Texture) => new THREE.MeshBasicMaterial({ map: tex, color: 0x000000, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
       const mb = mk(spillTexture(wm, hm, 0.03, 0.0065, 0.5)), mc = mk(spillTexture(wm, hm, 0.1, 0.042, 0.9));
       const cb = new THREE.Mesh(new THREE.PlaneGeometry(wm + 0.06, hm + 0.06), mb);
@@ -265,13 +275,13 @@ export function buildCockpit(ship = 'golondrina'): CockpitModel {
       spills.push({ id, mats: [mb, mc] });
     }
     // tornillos del marco
-    for (const [su, sv] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) bolts.push({ p: center.clone().add(r.clone().multiplyScalar(su * (wm / 2 + 0.008))).add(u.clone().multiplyScalar(sv * (hm / 2 + 0.008))).add(n.clone().multiplyScalar(0.0045)), n: n.clone() });
+    if (!flush) for (const [su, sv] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) bolts.push({ p: center.clone().add(r.clone().multiplyScalar(su * (wm / 2 + 0.008))).add(u.clone().multiplyScalar(sv * (hm / 2 + 0.008))).add(n.clone().multiplyScalar(0.0045)), n: n.clone() });
   };
 
   /** Panel táctil de vidrio a ras de la consola: teclas virtuales dibujadas en una textura dinámica. */
-  const touch = (id: string, kind: 'touch' | 'ann', center: V, r: V, u: V, n: V, wm: number, hm: number, pxW: number, keys: TouchKey[]) => {
+  const touch = (id: string, kind: 'touch' | 'ann', center: V, r: V, u: V, n: V, wm: number, hm: number, pxW: number, keys: TouchKey[], flush = false) => {
     // marco fino de aluminio anodizado oscuro, casi al ras
-    slab(center.clone().add(n.clone().multiplyScalar(0.0025)), r, u, n, wm + 0.008, hm + 0.008, 0.006, M.bezel, 0.003);
+    if (!flush) slab(center.clone().add(n.clone().multiplyScalar(0.0025)), r, u, n, wm + 0.008, hm + 0.008, 0.006, M.bezel, 0.003);
     const pxH = Math.round(pxW * hm / wm);
     const canvas = document.createElement('canvas'); canvas.width = pxW; canvas.height = pxH;
     const ctx = canvas.getContext('2d')!;
@@ -285,7 +295,7 @@ export function buildCockpit(ship = 'golondrina'): CockpitModel {
     g.add(mesh);
     if (kind === 'touch') pickables.push(mesh);
     sunFilm(center, r, u, n, wm, hm, 0.0038);
-    screens.set(id, { id, canvas, ctx, tex, mesh, mat, w: pxW, h: pxH, power: 0, bootAt: 0, lastDraw: -1, center: center.clone(), normal: n.clone(), keys, kind, hover: null, r: r.clone(), u: u.clone() });
+    screens.set(id, { id, canvas, ctx, tex, mesh, mat, w: pxW, h: pxH, power: 0, bootAt: 0, lastDraw: -1, center: center.clone(), normal: n.clone(), keys, kind, hover: null, r: r.clone(), u: u.clone(), flush });
   };
 
   /** Pulsador físico moderno: tapa de vidrio negro casi al ras, leyenda retroiluminada sólo en la cara frontal. */
@@ -320,7 +330,7 @@ export function buildCockpit(ship = 'golondrina'): CockpitModel {
   /** Pulsador protegido por tapa de policarbonato (desacople, formación del campo, aborto). */
   const guarded = (id: string, act: string, v: string, text: string, center: V, r: V, u: V, n: V, color: number) => {
     // marco con franja de advertencia fina (no un bloque pintado)
-    slab(center.clone().add(n.clone().multiplyScalar(0.0008)), r, u, n, 0.062, 0.05, 0.0016, M.stripeYellow, 0.003);
+    slab(center.clone().add(n.clone().multiplyScalar(0.0008)), r, u, n, 0.062, 0.05, 0.0016, HOR ? M.aluminum : M.stripeYellow, 0.003);
     slab(center.clone().add(n.clone().multiplyScalar(0.0012)), r, u, n, 0.054, 0.042, 0.0016, M.bezel, 0.003);
     button(id, act, v, text, center, r, u, n, 0.046, 0.032, color);
     const ctl = controls[controls.length - 1];
@@ -436,14 +446,14 @@ export function buildCockpit(ship = 'golondrina'): CockpitModel {
   // (en la Albatros, el arco del parabrisas, que sigue la bóveda)
   // perfil extruido con canal central y tramos de chapa atornillados cada 30 cm (no un tubo liso)
   const albFrames = ALB ? albatrosFrames(shell) : null;
-  // (en la Hornero, el anillo que sube por los parantes centrales y cruza sobre el par central)
-  const horFrames = HOR ? horneroFrames(shell) : null;
-  const frontRing = albFrames ? albFrames.arch : horFrames ? horFrames.arch : filletPath([W.baseL, W.topL, V3(0.83, 0, 0.385), W.topR, W.baseR], [0, 0.15, 0.7, 0.15, 0]);
-  const frontOpts: SweepOpts = albFrames ? albFrames.archOpts : horFrames ? horFrames.archOpts : { width: p => taper(p, 0.13, 0.088), depth: p => taper(p, 0.09, 0.068), inward: towardEye, innerRatio: 0.66, groove: true, seams: { every: 0.3, bolts } };
-  if (!albFrames && !horFrames) member(frontRing, frontOpts);
+  // (la Hornero no lleva anillo: cada vidrio tiene su marco)
+  if (HOR) horneroFrames(shell);
+  const frontRing = albFrames ? albFrames.arch : filletPath([W.baseL, W.topL, V3(0.83, 0, 0.385), W.topR, W.baseR], [0, 0.15, 0.7, 0.15, 0]);
+  const frontOpts: SweepOpts = albFrames ? albFrames.archOpts : { width: p => taper(p, 0.13, 0.088), depth: p => taper(p, 0.09, 0.068), inward: towardEye, innerRatio: 0.66, groove: true, seams: { every: 0.3, bolts } };
+  if (!albFrames && !HOR) member(frontRing, frontOpts);
   const arcMid = frontRing.getPointAt(0.5);
   // luces de posición ámbar en los parantes A (como en las cabinas de carga): cápsula atornillada sobre el canal
-  for (const u0 of [0.13, 0.87]) {
+  if (!HOR) for (const u0 of [0.13, 0.87]) {
     const f = memberFrame(frontRing, frontOpts, u0);
     const at0 = f.p.clone().addScaledVector(f.N, f.d);
     const pod = new THREE.Mesh(rbox(0.024, 0.046, 0.012, 2, 0.004), M.metalDark);
@@ -457,7 +467,7 @@ export function buildCockpit(ship = 'golondrina'): CockpitModel {
   }
   // tapas de servicio en los parantes A: chapa perforada hexagonal (rejilla acústica del intercomunicador y acceso al
   // mazo) sobre un marco biselado, atornillada; al lado, el mazo de cables sujeto con abrazaderas que sube al techo
-  {
+  if (!HOR) {
     const plate = (u0: number, u1: number) => {
       const fa = memberFrame(frontRing, frontOpts, u0), fb = memberFrame(frontRing, frontOpts, u1), fm = memberFrame(frontRing, frontOpts, (u0 + u1) / 2);
       const len = fa.p.distanceTo(fb.p), w = Math.min(fa.inner, fb.inner) * 0.66;
@@ -539,16 +549,10 @@ export function buildCockpit(ship = 'golondrina'): CockpitModel {
   // (la Albatros: piel de la bóveda y paredes que siguen su planta)
   if (ALB) albatrosHull(shell);
   // (la Hornero: la cáscara del morro vista desde adentro)
-  if (HOR) {
-    // techo de paneles de interruptores alrededor de las cenitales (la textura del panel de disyuntores, en teselas de
-    // 0,5 m sobre las caras del techo, con su retroiluminación)
-    const t = overheadPanelTexture('hornero'); t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    horneroHull(shell, new THREE.MeshStandardMaterial({ color: 0xd8d4ca, map: t, emissive: 0xffffff, emissiveMap: t, emissiveIntensity: 0.28, roughness: 0.7, metalness: 0.25 }));
-  }
+  if (HOR) horneroHull(shell);
   for (const s of [1, -1]) {
     if (!ALB) {
-      const wall = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.03, 0.75), M.panel);
-      wall.position.set(0.35, s * 1.04, -0.68); add(wall);
+      if (!HOR) { const wall = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.03, 0.75), M.panel); wall.position.set(0.35, s * 1.04, -0.68); add(wall); }
       const rearWall = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.03, 1.5), M.panel);
       rearWall.position.set(-0.6, s * 0.98, -0.2); rearWall.rotation.z = s * 0.06; add(rearWall);
     }
@@ -574,7 +578,7 @@ export function buildCockpit(ship = 'golondrina'): CockpitModel {
     for (let k = 0; k < 3; k++) { const sp = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.24, 6), M.aluminum); sp.position.set(-0.93, 0, -0.1); sp.rotation.x = k * Math.PI / 3; add(sp); }
     const extinguisher = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.32, 16), new THREE.MeshStandardMaterial({ color: 0x7a1d18, roughness: 0.5, metalness: 0.2 }));
     extinguisher.position.set(-0.8, -0.82, -0.35); add(extinguisher);
-    const floor = new THREE.Mesh(new THREE.BoxGeometry(2.4, 2.0, 0.04), M.metalDark);
+    const floor = new THREE.Mesh(new THREE.BoxGeometry(2.4, 2.0, 0.04), HOR ? M.matteBlack : M.metalDark);
     floor.position.set(0.1, 0, -1.05); add(floor);
     const floorGrate = new THREE.Mesh(new THREE.PlaneGeometry(0.7, 0.5), M.grille);
     floorGrate.position.set(0.2, 0, -1.025); add(floorGrate);
@@ -584,12 +588,12 @@ export function buildCockpit(ship = 'golondrina'): CockpitModel {
     // panel superior de disyuntores (mirando hacia abajo; se lee al inclinar la cabeza hacia atrás)
     const panelTex = overheadPanelTexture();
     const ov = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.5), new THREE.MeshStandardMaterial({ map: panelTex, emissive: 0xffffff, emissiveMap: panelTex, emissiveIntensity: 0.35, roughness: 0.7, metalness: 0.3 }));
-    // (en la Hornero, detrás de las ventanas cenitales, bajo el techo que sube hacia el mamparo)
-    const OVX = HOR ? -0.74 : -0.38, OVZ = HOR ? 0.628 : 0.655;
+    const OVX = -0.38, OVZ = 0.655;
     orient(ov, V3(0, -1, 0), V3(-1, 0, 0), V3(0, 0, -1), V3(OVX, 0, OVZ));
-    g.add(ov);
-    slab(V3(OVX, 0, OVZ + 0.004), V3(0, -1, 0), V3(-1, 0, 0), V3(0, 0, -1), 0.66, 0.54, 0.02, M.bezel, 0.006);
-    for (const [su, sv] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) bolts.push({ p: V3(OVX - sv * 0.255, -su * 0.315, OVZ - 0.0012), n: V3(0, 0, -1) });
+    // (la Hornero lleva su consola entre las ventanas cenitales: horneroOverhead)
+    if (!HOR) g.add(ov);
+    if (!HOR) slab(V3(OVX, 0, OVZ + 0.004), V3(0, -1, 0), V3(-1, 0, 0), V3(0, 0, -1), 0.66, 0.54, 0.02, M.bezel, 0.006);
+    if (!HOR) for (const [su, sv] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) bolts.push({ p: V3(OVX - sv * 0.255, -su * 0.315, OVZ - 0.0012), n: V3(0, 0, -1) });
     overheadTex = panelTex;
     // sección de los tanques desmontables (Albatros): una lámpara por par, ARMAR y SOLTAR PAR bajo tapa (dos pasos, como
     // toda separación real). Las piezas se arman con los mismos pulsadores del tablero y se pasan a un grupo propio
@@ -616,7 +620,7 @@ export function buildCockpit(ship = 'golondrina'): CockpitModel {
     tankGroup.visible = false;
     g.add(tankGroup);
     // asideros sobre los umbrales laterales (aluminio con agarre de goma)
-    for (const sd of [1, -1]) {
+    if (!HOR) for (const sd of [1, -1]) {
       const hh = new THREE.Group();
       const bar = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.011, 10, 24, Math.PI), M.aluminum);
       const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.0135, 0.0135, 0.12, 12), M.rubber);
@@ -641,6 +645,51 @@ export function buildCockpit(ship = 'golondrina'): CockpitModel {
     label('OK · 101 kPa', V3(-0.958, -0.5, -0.085), V3(0, 1, 0), V3(0, 0, 1), V3(1, 0, 0), 0.09, 0.014, '#8fffb8');
   }
 
+  // ════════════════════════════ TECLAS Y CELDAS (comunes a todas las naves) ════════════════════════════
+  const annCells = (s: number): [string, string, string][] => s > 0
+      ? [['docked', 'ACOPLADA', '#59d8ff'], ['tidal', 'MAREA', '#ffb347'], ['obs', 'OBSERVANDO', '#b69bff'], ['free', 'LIBRE', '#eef6ff'], ['nav', 'POSICIÓN ±', '#59d8ff'], ['burn', 'NODO', '#ffb347']]
+      : [['thermal', 'TÉRMICO', '#ff4a3d'], ['rad', 'RADIACIÓN', '#ffb347'], ['dust', 'POLVO', '#ffb347'], ['power', 'ENERGÍA', '#ff4a3d'], ['leak', 'FUGA', '#ff4a3d'], ['fault', 'AVERÍA', '#ff4a3d']];
+  /** Asistentes de actitud y traslación, objetivo, piloto IA y aceleración temporal: dos filas de teclas. */
+  const flightKeys = (PW: number, PH: number): TouchKey[] => {
+    const keys: TouchKey[] = [];
+    const L0 = 236, gap = 12, kh = Math.floor((PH - 3 * gap) / 2), y1 = gap, y2 = gap * 2 + kh;
+    const point: [string, string][] = [['off', 'MANUAL'], ['hold', 'MANTENER'], ['killrot', 'ANULAR ROT.'], ['prograde', 'PRÓGRADO'], ['retrograde', 'RETRÓGRADO'], ['normal', 'NORMAL'], ['antinormal', 'ANTINORMAL'], ['radialout', 'RADIAL +'], ['radialin', 'RADIAL −'], ['target', 'OBJETIVO'], ['antitarget', 'OPUESTO OBJ.'], ['sombra', 'SOMBRA LH₂']];
+    const pointHint: Record<string, string> = { hold: 'T', killrot: 'R', prograde: 'B', retrograde: 'G', sombra: 'U' };
+    const kw = Math.floor((PW - L0 - gap - point.length * gap) / point.length);
+    point.forEach(([v, t], i) => keys.push({ id: 'pt_' + v, act: 'point', v, label: t, color: '#ffb347', group: 'ACTITUD', x: L0 + i * (kw + gap), y: y1, w: kw, h: kh, hint: pointHint[v] }));
+    const trans: [string, string][] = [['matchvel', 'IGUALAR VELOCIDAD'], ['approach', 'APROXIMACIÓN'], ['off', 'TRASLACIÓN MANUAL']];
+    const tw = 2 * kw + gap;
+    trans.forEach(([v, t], i) => keys.push({ id: 'tr_' + v, act: 'trans', v, label: t, color: '#59d8ff', group: 'TRASLACIÓN', x: L0 + i * (tw + gap), y: y2, w: tw, h: kh }));
+    // objetivo siguiente y piloto IA, entre la traslación y el tiempo
+    const xN = L0 + 3 * (tw + gap);
+    keys.push({ id: 'tgt_next', act: 'tgt', v: '1', label: 'OBJETIVO ▶', color: '#ffbf5c', x: xN, y: y2, w: kw, h: kh, hint: 'Tab' });
+    keys.push({ id: 'ai_toggle', act: 'ai', v: 'toggle', label: 'PILOTO IA', color: '#6fe39a', x: xN + kw + gap, y: y2, w: kw, h: kh, hint: 'Y' });
+    const warp: [string, string, string, string][] = [['warp_dn', '-1', 'MÁS LENTO', ','], ['warp_1', '0', 'TIEMPO REAL', '/'], ['warp_up', '1', 'MÁS RÁPIDO', '.']];
+    const x3 = PW - gap - 3 * (kw + gap) + gap;
+    warp.forEach(([id, v, t, h], i) => keys.push({ id, act: 'warp', v, label: t, color: '#eef6ff', group: 'TIEMPO', x: x3 + i * (kw + gap), y: y2, w: kw, h: kh, hint: h }));
+    return keys;
+  };
+  /** DÍA/NOCHE y brillo de las pantallas. */
+  const lightKeys = (PW: number, PH: number): TouchKey[] => {
+    const gp = 14, L0 = 250;
+    const kh = Math.floor((PH - 3 * gp) / 2);
+    const dw = Math.floor((PW - L0 - gp - gp) / 2);
+    const keys: TouchKey[] = [
+      { id: 'lt_day', act: 'cablight', v: 'day', label: 'DÍA', color: '#eef6ff', group: 'CABINA', x: L0, y: gp, w: dw, h: kh },
+      { id: 'lt_night', act: 'cablight', v: 'night', label: 'NOCHE', color: '#ff5a46', group: 'CABINA', x: L0 + dw + gp, y: gp, w: dw, h: kh },
+    ];
+    const bw = Math.floor((PW - L0 - gp - 4 * 12) / 5);
+    for (let i = 1; i <= 5; i++) keys.push({ id: 'lt_dim' + i, act: 'dim', v: String(i), label: i === 1 ? 'MÍN' : i === 5 ? 'MÁX' : String(i), color: '#59d8ff', group: 'BRILLO', x: L0 + (i - 1) * (bw + 12), y: gp * 2 + kh, w: bw, h: kh });
+    return keys;
+  };
+  /** Lo que las consolas HTML y la pantalla de ciencia necesitan del tablero, sea el común o el de la Hornero. */
+  let desks: { n: V }[], pedestal: { plane: Plane; sci: V; pivot: V };
+  if (HOR) {
+    const kit: DeckKit = { ...shell, slab, label, screen, touch, guarded, lamp, orient, screens, controls, pickables, annCells, flightKeys, lightKeys };
+    deck = horneroDeck(kit);
+    horneroOverhead(kit, horneroRoofZ);
+    desks = deck.desks; pedestal = { plane: deck.sciPlane, sci: deck.sci, pivot: deck.pivot };
+  } else {
   // ════════════════════════════ CONSOLA FRONTAL ════════════════════════════
   // Visera antirreflejo (mate) desde el borde trasero hasta la base del parabrisas.
   const lip = V3(0.63, 0, -0.30), hoodFront = V3(1.15, 0, -0.40);
@@ -769,9 +818,7 @@ export function buildCockpit(ship = 'golondrina'): CockpitModel {
     }
     }
     // anunciadores: celdas en un panel de vidrio (estilo CAS), el texto sólo se enciende con el estado
-    const cells = s > 0
-      ? [['docked', 'ACOPLADA', '#59d8ff'], ['tidal', 'MAREA', '#ffb347'], ['obs', 'OBSERVANDO', '#b69bff'], ['free', 'LIBRE', '#eef6ff'], ['nav', 'POSICIÓN ±', '#59d8ff'], ['burn', 'NODO', '#ffb347']]
-      : [['thermal', 'TÉRMICO', '#ff4a3d'], ['rad', 'RADIACIÓN', '#ffb347'], ['dust', 'POLVO', '#ffb347'], ['power', 'ENERGÍA', '#ff4a3d'], ['leak', 'FUGA', '#ff4a3d'], ['fault', 'AVERÍA', '#ff4a3d']];
+    const cells = annCells(s);
     const PW = 768, PH = 448;
     const keys: TouchKey[] = cells.map(([id, lbl, col], i) => ({ id, act: '', v: '', label: lbl, color: col, x: 20 + (i % 3) * 248, y: 96 + Math.floor(i / 3) * 170, w: 232, h: 150 }));
     touch(s > 0 ? 'ann_nav' : 'ann_sys', 'ann', c, rr, u, n, 0.22, 0.128, PW, keys);
@@ -803,22 +850,7 @@ export function buildCockpit(ship = 'golondrina'): CockpitModel {
   {
     // vidrio táctil a ras: 0,84 × 0,068 m en dos filas de teclas de ~3 cm (3072 px: leyendas nítidas al inclinarse)
     const PW = 3072, PH = Math.round(3072 * 0.068 / 0.84);
-    const keys: TouchKey[] = [];
-    const L0 = 236, gap = 12, kh = Math.floor((PH - 3 * gap) / 2), y1 = gap, y2 = gap * 2 + kh;
-    const point: [string, string][] = [['off', 'MANUAL'], ['hold', 'MANTENER'], ['killrot', 'ANULAR ROT.'], ['prograde', 'PRÓGRADO'], ['retrograde', 'RETRÓGRADO'], ['normal', 'NORMAL'], ['antinormal', 'ANTINORMAL'], ['radialout', 'RADIAL +'], ['radialin', 'RADIAL −'], ['target', 'OBJETIVO'], ['antitarget', 'OPUESTO OBJ.'], ['sombra', 'SOMBRA LH₂']];
-    const pointHint: Record<string, string> = { hold: 'T', killrot: 'R', prograde: 'B', retrograde: 'G', sombra: 'U' };
-    const kw = Math.floor((PW - L0 - gap - point.length * gap) / point.length);
-    point.forEach(([v, t], i) => keys.push({ id: 'pt_' + v, act: 'point', v, label: t, color: '#ffb347', group: 'ACTITUD', x: L0 + i * (kw + gap), y: y1, w: kw, h: kh, hint: pointHint[v] }));
-    const trans: [string, string][] = [['matchvel', 'IGUALAR VELOCIDAD'], ['approach', 'APROXIMACIÓN'], ['off', 'TRASLACIÓN MANUAL']];
-    const tw = 2 * kw + gap;
-    trans.forEach(([v, t], i) => keys.push({ id: 'tr_' + v, act: 'trans', v, label: t, color: '#59d8ff', group: 'TRASLACIÓN', x: L0 + i * (tw + gap), y: y2, w: tw, h: kh }));
-    // objetivo siguiente y piloto IA, entre la traslación y el tiempo
-    const xN = L0 + 3 * (tw + gap);
-    keys.push({ id: 'tgt_next', act: 'tgt', v: '1', label: 'OBJETIVO ▶', color: '#ffbf5c', x: xN, y: y2, w: kw, h: kh, hint: 'Tab' });
-    keys.push({ id: 'ai_toggle', act: 'ai', v: 'toggle', label: 'PILOTO IA', color: '#6fe39a', x: xN + kw + gap, y: y2, w: kw, h: kh, hint: 'Y' });
-    const warp: [string, string, string, string][] = [['warp_dn', '-1', 'MÁS LENTO', ','], ['warp_1', '0', 'TIEMPO REAL', '/'], ['warp_up', '1', 'MÁS RÁPIDO', '.']];
-    const x3 = PW - gap - 3 * (kw + gap) + gap;
-    warp.forEach(([id, v, t, h], i) => keys.push({ id, act: 'warp', v, label: t, color: '#eef6ff', group: 'TIEMPO', x: x3 + i * (kw + gap), y: y2, w: kw, h: kh, hint: h }));
+    const keys = flightKeys(PW, PH);
     touch('tp_flight', 'touch', at(FL, 0, 0), FL.r, FL.u, FL.n, 0.84, 0.068, PW, keys);
     void PH;
   }
@@ -876,18 +908,12 @@ export function buildCockpit(ship = 'golondrina'): CockpitModel {
     const n = DL.n.clone(), r = V3(1, 0, 0);
     const u = new THREE.Vector3().crossVectors(n, r).normalize();
     const pos = DL.c.clone().add(V3(0.30, 0, 0)).addScaledVector(n, 0.002);
-    const PW = 1024, PH = Math.round(PW * 0.07 / 0.24), gp = 14, L0 = 250;
-    const kh = Math.floor((PH - 3 * gp) / 2);
-    const dw = Math.floor((PW - L0 - gp - gp) / 2);
-    const keys: TouchKey[] = [
-      { id: 'lt_day', act: 'cablight', v: 'day', label: 'DÍA', color: '#eef6ff', group: 'CABINA', x: L0, y: gp, w: dw, h: kh },
-      { id: 'lt_night', act: 'cablight', v: 'night', label: 'NOCHE', color: '#ff5a46', group: 'CABINA', x: L0 + dw + gp, y: gp, w: dw, h: kh },
-    ];
-    const bw = Math.floor((PW - L0 - gp - 4 * 12) / 5);
-    for (let i = 1; i <= 5; i++) keys.push({ id: 'lt_dim' + i, act: 'dim', v: String(i), label: i === 1 ? 'MÍN' : i === 5 ? 'MÁX' : String(i), color: '#59d8ff', group: 'BRILLO', x: L0 + (i - 1) * (bw + 12), y: gp * 2 + kh, w: bw, h: kh });
+    const PW = 1024, keys = lightKeys(PW, Math.round(PW * 0.07 / 0.24));
     slab(pos.clone().addScaledVector(n, -0.001), r, u, n, 0.255, 0.082, 0.008, M.bezel, 0.004);
     touch('tp_light', 'touch', pos.clone().addScaledVector(n, 0.002), r, u, n, 0.24, 0.07, PW, keys);
     label('ILUMINACIÓN', pos.clone().addScaledVector(u, 0.05).addScaledVector(n, 0.002), r, u, n, 0.11, 0.012);
+  }
+  desks = [DL, DR]; pedestal = { plane: FP, sci: atP(0, -0.08), pivot: atP(0, -0.16) };
   }
   // anclas de las consolas (pantallas HTML montadas en 3D): miran hacia los ojos
   const anchor = (id: string, pos: V, w: number, h: number, desk: { n: V }) => {
@@ -904,15 +930,16 @@ export function buildCockpit(ship = 'golondrina'): CockpitModel {
     hit.userData.console = id; g.add(hit); pickables.push(hit);
     anchors.set(id, { id, pos: pos.clone(), right: rr, up, normal: n, widthM: w, heightM: h });
   };
-  anchor('nav', V3(-0.03, 0.63, -0.225), 0.32, 0.34, DL); // junto a la cadera: deja libre el mando de empuje del apoyabrazos
-  anchor('sys', V3(0.04, -0.64, -0.215), 0.32, 0.36, DR);
-  anchor('log', V3(-0.3, -0.6, -0.215), 0.29, 0.34, DR);
+  const [deskL, deskR] = desks, pedP = pedestal.plane;
+  anchor('nav', V3(-0.03, 0.63, -0.225), 0.32, 0.34, deskL); // junto a la cadera: deja libre el mando de empuje del apoyabrazos
+  anchor('sys', V3(0.04, -0.64, -0.215), 0.32, 0.36, deskR);
+  anchor('log', V3(-0.3, -0.6, -0.215), 0.29, 0.34, deskR);
   // ciencia: pantalla desplegable. Guardada en el pedestal; al abrirla sube sobre un brazo hasta el pecho del piloto.
   const deployed = new Map<string, ConsoleAnchor>();
-  const sciArm = { bezel: new THREE.Mesh(rbox(1, 1, 0.02, 2, 0.006), M.bezel), arm: new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.014, 1, 12), M.aluminum), pivot: atP(0, -0.16) };
+  const sciArm = { bezel: new THREE.Mesh(rbox(1, 1, 0.02, 2, 0.006), M.bezel), arm: new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.014, 1, 12), M.aluminum), pivot: pedestal.pivot };
   {
-    const pos = atP(0, -0.08);
-    anchors.set('sci', { id: 'sci', pos: pos.clone().add(FP.n.clone().multiplyScalar(0.006)), right: FP.r.clone(), up: FP.u.clone(), normal: FP.n.clone(), widthM: 0.2, heightM: 0.143 });
+    const pos = pedestal.sci;
+    anchors.set('sci', { id: 'sci', pos: pos.clone().add(pedP.n.clone().multiplyScalar(0.006)), right: pedP.r.clone(), up: pedP.u.clone(), normal: pedP.n.clone(), widthM: 0.2, heightM: 0.143 });
     const dPos = V3(0.37, 0, -0.235);
     const dn = dPos.clone().multiplyScalar(-1).normalize();
     const dr = new THREE.Vector3().crossVectors(Z, dn).normalize();
@@ -920,12 +947,11 @@ export function buildCockpit(ship = 'golondrina'): CockpitModel {
     deployed.set('sci', { id: 'sci', pos: dPos, right: dr, up: du, normal: dn, widthM: 0.36, heightM: 0.257 });
     sciArm.bezel.visible = false; sciArm.arm.visible = false;
     add(sciArm.bezel); add(sciArm.arm);
-    slab(pos.clone().add(FP.n.clone().multiplyScalar(0.004)), FP.r, FP.u, FP.n, 0.22, 0.163, 0.02, M.bezel, 0.006);
+    if (!HOR) slab(pos.clone().add(pedP.n.clone().multiplyScalar(0.004)), pedP.r, pedP.u, pedP.n, 0.22, 0.163, 0.02, M.bezel, 0.006);
     const hit = new THREE.Mesh(new THREE.PlaneGeometry(0.2, 0.143), new THREE.MeshBasicMaterial({ color: 0x000000 }));
-    orient(hit, FP.r, FP.u, FP.n, pos.clone().add(FP.n.clone().multiplyScalar(0.0045)));
+    orient(hit, pedP.r, pedP.u, pedP.n, pos.clone().add(pedP.n.clone().multiplyScalar(0.0045)));
     hit.userData.console = 'sci'; g.add(hit); pickables.push(hit);
   }
-  void DL; void DR;
 
   /**
    * Puño ergonómico (mano izquierda; para la derecha se refleja): sección oval que se ensancha en la palma,
@@ -968,7 +994,7 @@ export function buildCockpit(ship = 'golondrina'): CockpitModel {
 
   // Mando de empuje en el apoyabrazos izquierdo: el antebrazo apoya y la mano cae sobre el puño.
   const throttleLever = new THREE.Group();
-  const TQ = V3(0.17, 0.31, -0.42);                   // centro del módulo
+  const TQ = deck ? deck.throttle.clone() : V3(0.17, 0.31, -0.42);                   // centro del módulo
   const thumbMat = new THREE.MeshBasicMaterial({ color: 0x3a1a08, toneMapped: false });
   const throttleLeds: THREE.MeshBasicMaterial[] = [];
   {
@@ -1007,8 +1033,9 @@ export function buildCockpit(ship = 'golondrina'): CockpitModel {
   const stick = new THREE.Group();
   {
     const base = new THREE.Mesh(rbox(0.11, 0.09, 0.04, 4, 0.016), M.metalDark);
-    base.position.set(0.13, -0.31, -0.44); add(base);
-    stick.position.set(0.13, -0.31, -0.42);
+    const SP = deck ? deck.stick : V3(0.13, -0.31, -0.42);
+    base.position.copy(SP).add(V3(0, 0, -0.02)); add(base);
+    stick.position.copy(SP);
     const boot = new THREE.Mesh(new THREE.SphereGeometry(0.024, 20, 12, 0, Math.PI * 2, 0, Math.PI / 2), M.rubber); boot.rotation.x = Math.PI / 2;
     const sh = new THREE.Mesh(new THREE.CylinderGeometry(0.0085, 0.0105, 0.05, 12), M.metalDark); sh.rotation.x = Math.PI / 2; sh.position.z = 0.03;
     const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.006, 20), M.aluminum); collar.rotation.x = Math.PI / 2; collar.position.z = 0.054;
@@ -1058,6 +1085,8 @@ export function buildCockpit(ship = 'golondrina'): CockpitModel {
   for (const s of [1, -1]) {
     const l = new THREE.PointLight(lampColor(LAMP_K.flood), 0.05, 1.5, 2);
     l.position.set(0.34, s * 0.42, -0.3); g.add(l); flood.push(l);
+    // (en la Hornero son la luz de las líneas ámbar de las consolas laterales)
+    if (HOR) { l.position.set(0.5, s * 0.66, -0.2); l.userData.day = new THREE.Color(0xffbe82); l.userData.k = 0.55; }
   }
   const dome = new THREE.PointLight(lampColor(LAMP_K.screen), 0.03, 3.4, 2); dome.position.set(-0.4, 0, 0.55); g.add(dome); flood.push(dome);
   const warn = new THREE.PointLight(0xff2a1a, 0, 0.75, 2); warn.position.set(0.58, -0.3, -0.27); warn.visible = false; g.add(warn);
@@ -1069,6 +1098,7 @@ export function buildCockpit(ship = 'golondrina'): CockpitModel {
   // cono no alcanza la visera (le llega rasante y de espaldas).
   const panel = new THREE.SpotLight(lampColor(LAMP_K.panel), 0, 0.95, 0.95, 1, 2);
   panel.position.set(0.5, 0, -0.27); panel.target.position.set(0.6, 0, -0.44);
+  if (HOR) { panel.position.set(0.44, 0, -0.16); panel.target.position.set(0.58, 0, -0.4); }
   g.add(panel, panel.target);
   // pantallas como emisores de área (su luz cae con el ángulo sólido, como la de un monitor real): tiñen el panel
   // inferior, los mandos, los apoyabrazos y los cantos de los marcos del color de lo que muestran
@@ -1090,15 +1120,16 @@ export function buildCockpit(ship = 'golondrina'): CockpitModel {
   })();
   // luz de lectura en el nervio del techo, por delante de los ojos: cono cálido sobre la visera y el tablero
   const map = new THREE.SpotLight(lampColor(LAMP_K.task), 0, 1.9, 0.78, 0.85, 2);
-  const mapZ = albFrames ? albFrames.spineZ(0.42) - 0.045 : HOR ? horneroRoofZ(0.42) : 0.472;   // bajo el nervio del techo
-  map.position.set(0.42, 0, mapZ - 0.017); map.target.position.set(0.74, 0, -0.38);
+  const mapZ = albFrames ? albFrames.spineZ(0.42) - 0.045 : HOR ? horneroRoofZ(0.49) - 0.012 : 0.472, mapX = HOR ? 0.49 : 0.42;   // bajo el nervio del techo
+  map.position.set(mapX, 0, mapZ - 0.017); map.target.position.set(0.74, 0, -0.38);
+  if (HOR) { map.angle = 0.6; map.target.position.set(0.6, 0, -0.38); }   // el haz no pisa el marco del parabrisas
   g.add(map, map.target);
   {
     const puck = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.03, 0.014, 24).rotateX(Math.PI / 2), M.metalDark);
-    puck.position.set(0.42, 0, mapZ); add(puck);
+    puck.position.set(mapX, 0, mapZ); add(puck);
     const lensM = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffe8cc).multiplyScalar(0.9), toneMapped: false });
     const lensP = new THREE.Mesh(new THREE.CircleGeometry(0.018, 20), lensM);
-    lensP.position.set(0.42, 0, mapZ - 0.0075); lensP.rotation.x = Math.PI; g.add(lensP);
+    lensP.position.set(mapX, 0, mapZ - 0.0075); lensP.rotation.x = Math.PI; g.add(lensP);
   }
 
   // Tornillos (instanciados)
@@ -1233,7 +1264,7 @@ export function buildCockpit(ship = 'golondrina'): CockpitModel {
   // rendimiento: las piezas de menos de 3 cm (bulones, remaches, tornillos) no se ven en el reflejo del vidrio
   g.updateMatrixWorld(true);
   g.traverse(o => { const mm = o as THREE.Mesh; if (!mm.isMesh || mirrors.includes(mm as unknown as Reflector)) return; mm.geometry.computeBoundingSphere(); const sc = mm.getWorldScale(new THREE.Vector3()); if (mm.geometry.boundingSphere!.radius * Math.max(sc.x, sc.y, sc.z) < 0.03) noReflect.push(mm); });
-  const model = { group: g, screens, controls, lamps, anchors, deployed, sciArm, interiorLights: { flood, warn, warp, screenGlow, panel, window: winLight, map }, throttleLever, stick, visor, throttleLeds, thumbMat, mats: M, pickables, glassFx: { dust: dustMat, smudge: smudgeMat, frost: frostMat, mirrors, mirrorFront, screenGhosts }, films, cabinFx, life, tankPanel, spills, courtesy: [courtesyMat, courtesyHalo] };
+  const model = { group: g, screens, controls, lamps, anchors, deployed, sciArm, interiorLights: { flood, warn, warp, screenGlow, panel, window: winLight, map }, throttleLever, stick, visor, throttleLeds, thumbMat, mats: M, pickables, glassFx: { dust: dustMat, smudge: smudgeMat, frost: frostMat, mirrors, mirrorFront, screenGhosts }, films, cabinFx, life, tankPanel, spills, courtesy: [courtesyMat, courtesyHalo], knob: deck?.knob ?? null };
   // rendimiento: lo que no se anima ni recibe clics se fusiona por material (todo lo referenciado por el modelo queda aparte)
   const keep = new Set<THREE.Object3D>();
   const visit = (v: unknown, depth: number): void => {

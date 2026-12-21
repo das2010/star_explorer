@@ -49,6 +49,7 @@ export function tipFor(id: string, act: string, v: string): TipInfo | null {
     case 'settings': return { title: 'Ajustes del juego', body: 'Ayuda, sonido, cámara, sensibilidad, guardar o cargar la expedición y la lista de controles. La simulación se pausa mientras está abierto. Atajo: O.' };
     case 'master': return { title: 'Alarma maestra', body: 'Clic para reconocer la alarma. El detalle está en el anunciador y en la bitácora.' };
     case 'throttle': return { title: 'Mando de empuje', body: 'Arrastrá hacia arriba para acelerar el motor principal.', key: 'Shift / Ctrl · Z máx · X corte' };
+    case 'knob_dim': return { title: 'Brillo de las pantallas', body: 'Cada clic pasa al nivel siguiente; después del máximo vuelve al mínimo.' };
     case 'stick': return { title: 'Controlador de rotación', body: 'Arrastrá: arriba/abajo cabeceo, lados guiñada; con Alt, rolido. Vuelve al centro al soltar.', key: 'W/S · A/D · Q/E' };
   }
   return null;
@@ -60,6 +61,10 @@ const SCREENS: Record<string, TipInfo> = {
   status: { title: 'Nave', body: 'Potencia, energía, propulsante, temperaturas y la advertencia prioritaria. Clic para acercarte.' },
   strip: { title: 'Propulsión y pliegue', body: 'Empuje pedido y aplicado, modo, asistentes y preparación del pliegue.' },
   mission: { title: 'Misión', body: 'Paso actual o siguiente acción. La bitácora completa está en la consola [4].' },
+  fold: { title: 'Condiciones del pliegue', body: 'Plan, acumulador, anillo, zona de marea y nave quieta: con las cinco encendidas se puede formar el campo.' },
+  gauge_dock: { title: 'Alineación con el objetivo', body: 'Cuánto se aparta el objetivo de la proa, en altura y de costado (escala de ±20°). En el centro: en eje.' },
+  gauge_prop: { title: 'Propelente', body: 'Hidrógeno líquido (columna ancha) e hidracina del RCS (columna fina), en porcentaje de la capacidad.' },
+  trend: { title: 'Tendencia de temperaturas', body: 'Últimos dos minutos del circuito primario (ámbar), el anillo (violeta) y la cabina (cian), cada uno en su rango.' },
   chrono: { title: 'Tiempo de misión', body: 'Fecha MT y desfase del reloj de a bordo por relatividad.' },
 };
 const CONSOLES: Record<string, TipInfo> = {

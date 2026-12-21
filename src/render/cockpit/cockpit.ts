@@ -6,9 +6,9 @@ import type { Simulation } from '../../sim/simulation.ts';
 import { buildCockpit } from './model.ts';
 import { lampFlicker } from '../artificialLight.ts';
 import type { CockpitModel, Screen } from './model.ts';
-import { PilotView } from './view.ts';
+import { PilotView, DEFAULT_PITCH } from './view.ts';
 import { HudLayer } from './hud3d.ts';
-import { drawTarget, drawTactical, drawStatus, drawStrip, drawMission, drawChrono, drawTouch, drawAnn, powerOverlay, dimOverlay, warnings, warpReadiness } from './instruments.ts';
+import { drawTarget, drawTactical, drawStatus, drawStrip, drawStripCompact, drawFold, drawGaugeDock, drawGaugeProp, drawTrend, drawMission, drawChrono, drawTouch, drawAnn, powerOverlay, dimOverlay, warnings, warpReadiness } from './instruments.ts';
 import type { TacticalView } from './instruments.ts';
 import { SHIP, WARP } from '../../ship/config.ts';
 import { STEPS } from '../../mission/mission.ts';
@@ -84,7 +84,7 @@ export class Cockpit {
   /** ¿Se ve la pantalla en el cuadro? (lo fija la escena). Redibujar una pantalla y subir su textura con mipmaps a
    *  la GPU cuesta caro: las once juntas eran ~7 ms por cuadro. Las que están fuera de la vista no se actualizan. */
   screenVisible: (m: THREE.Object3D) => boolean = () => true;
-  private screenPeriod: Record<string, number> = { tp_light: 0.15, target: 0.15, tactical: 0.2, status: 0.25, strip: 0.12, mission: 0.2, chrono: 0.5, tp_flight: 0.08, tp_ped: 0.1, ann_nav: 0.12, ann_sys: 0.12 };   // ≈ 5–8 Hz en las de datos, como la aviónica real
+  private screenPeriod: Record<string, number> = { tp_light: 0.15, target: 0.15, tactical: 0.2, status: 0.25, strip: 0.12, mission: 0.2, chrono: 0.5, tp_flight: 0.08, tp_ped: 0.1, ann_nav: 0.12, ann_sys: 0.12, fold: 0.25, gauge_dock: 0.15, gauge_prop: 0.5, trend: 1 };   // ≈ 5–8 Hz en las de datos, como la aviónica real
   /** Dirección del sol en el marco de la cabina (la fija la escena cada cuadro; null en tránsito). */
   sunDirLocal: THREE.Vector3 | null = null;
   /** Destello de las descargas del túnel de pliegue (0…1): la luz violeta de la cabina salta un instante. */
@@ -244,6 +244,8 @@ export class Cockpit {
     this.rig.add(next.group);
     next.group.add(this.guideRing, this.dust.points);
     this.rig.traverse(o => o.layers.set(COCKPIT_LAYER));
+    // el tablero de la Hornero es más alto: la mirada de reposo baja para abarcar el parabrisas y las pantallas
+    this.view.setRest(model === 'hornero' ? -16 * Math.PI / 180 : DEFAULT_PITCH);
     this.occluders = null; this.labelModel = undefined;
     this.version++;
   }
@@ -359,7 +361,10 @@ export class Cockpit {
       const k = cur + (goal - cur) * Math.min(1, dt * 18);
       l.mat.userData.k = k;
       l.mat.color.copy(l.color).multiplyScalar(k);
+      if (l.cabin && this.night) l.mat.color.setRGB(0.55 * l.color.r * k, 0.05 * l.color.r * k, 0.03 * l.color.r * k);
     }
+    // perilla de brillo: apunta al nivel actual y cada clic pide el siguiente (del máximo vuelve al mínimo)
+    if (M.knob) { M.knob.v = String(this.dimLevel % 5 + 1); const a = (3 - this.dimLevel) * 0.6, kn = M.knob.lever!; kn.rotation.z += (a - kn.rotation.z) * Math.min(1, dt * 12); }
 
     // ── controles: iluminados por el estado real ──
     for (const c of M.controls) {
@@ -417,8 +422,8 @@ export class Cockpit {
     // luz de cabina: neutra y fría de día; de noche, roja y tenue (no deslumbra y deja ver estrellas débiles)
     const nightK = this.night ? 0.3 : 1;
     for (const f of L.flood) {
-      f.intensity += ((powered ? (f === L.flood[2] ? 0.95 : 0.2) * nightK : 0.02) - f.intensity) * Math.min(1, dt * 3);
-      f.color.lerp(this.night ? NIGHT_RED : (f === L.flood[2] ? DOME_DAY : FLOOD_DAY), Math.min(1, dt * 4));
+      f.intensity += ((powered ? (f === L.flood[2] ? 0.95 : 0.2 * ((f.userData.k as number | undefined) ?? 1)) * nightK : 0.02) - f.intensity) * Math.min(1, dt * 3);
+      f.color.lerp(this.night ? NIGHT_RED : (f === L.flood[2] ? DOME_DAY : (f.userData.day as THREE.Color | undefined) ?? FLOOD_DAY), Math.min(1, dt * 4));
     }
     // luminarias del techo y franjas del piso: siguen a la luz de cabina; de noche, rojas y tenues
     { const fx = M.cabinFx, k = L.flood[2]?.intensity ?? 0;
@@ -631,7 +636,11 @@ export class Cockpit {
       case 'target': drawTarget(scr, sim); break;
       case 'tactical': drawTactical(scr, sim, this.tactical); break;
       case 'status': drawStatus(scr, sim); break;
-      case 'strip': drawStrip(scr, sim); break;
+      case 'strip': if (scr.flush) drawStripCompact(scr, sim); else drawStrip(scr, sim); break;
+      case 'fold': drawFold(scr, sim); break;
+      case 'gauge_dock': drawGaugeDock(scr, sim); break;
+      case 'gauge_prop': drawGaugeProp(scr, sim); break;
+      case 'trend': drawTrend(scr, sim, now); break;
       case 'mission': drawMission(scr, sim, now, this.lastMsg, this.guide?.text ?? null); break;
       case 'chrono': drawChrono(scr, sim); break;
       case 'tp_flight': case 'tp_ped': case 'tp_light': drawTouch(scr, (a, v) => this.keyLit(sim, a, v), a => this.keyAvail(sim, a), this.guide?.where === 'key' ? this.guide.id : null, 0.5 + 0.5 * Math.sin(now * 5), now); break;

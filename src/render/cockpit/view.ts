@@ -17,6 +17,8 @@ export interface ViewInputs {
 }
 
 export class PilotView {
+  /** Cabeceo de reposo de la cabeza (depende de la altura del tablero de cada nave). */
+  restPitch = DEFAULT_PITCH;
   yaw = 0; pitch = DEFAULT_PITCH;
   private tYaw = 0; private tPitch = DEFAULT_PITCH;
   private lean = new THREE.Vector3(); private tLean = new THREE.Vector3();
@@ -40,9 +42,11 @@ export class PilotView {
     this.yaw = this.tYaw; this.pitch = this.tPitch;
   }
 
-  recenter() { this.focus = null; this.tYaw = 0; this.tPitch = DEFAULT_PITCH; this.tLean.set(0, 0, 0); this.tUserLean = 0; }
+  recenter() { this.focus = null; this.tYaw = 0; this.tPitch = this.restPitch; this.tLean.set(0, 0, 0); this.tUserLean = 0; }
   /** Acercarse o alejarse hacia donde se mira (como inclinar el torso para leer un panel). */
   leanBy(d: number) { if (this.focus) return; this.tUserLean = THREE.MathUtils.clamp(this.tUserLean + d, 0, 0.32); }
+  /** Cambia el cabeceo de reposo; si la cabeza estaba en reposo, la lleva al nuevo (si miraba a otro lado, la deja). */
+  setRest(p: number) { if (!this.focus && Math.abs(this.tPitch - this.restPitch) < 1e-4) { this.tPitch = p; this.pitch = p; } this.restPitch = p; }
   release() { this.focus = null; this.tLean.set(0, 0, 0); }
 
   /** Inclinarse hacia una pantalla para consultarla: la cámara la encara a una distancia que la vuelve legible. */
@@ -109,7 +113,7 @@ export class PilotView {
     // a un costado se desplazan (paralaje real entre marcos, consolas y el exterior)
     const eyeArm = new THREE.Vector3(0.09, 0, 0.06);
     const rot = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), this.yaw)
-      .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -(this.pitch - DEFAULT_PITCH)));
+      .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -(this.pitch - this.restPitch)));
     const pivot = eyeArm.clone().applyQuaternion(rot).sub(eyeArm).multiplyScalar(this.pivotW);
     // el acercamiento de la rueda se desvanece mientras se consulta una consola (pivotW → 0), por si quedara algo en curso
     return this.lean.clone().add(pivot).add(this.lookDir().multiplyScalar(this.userLean * this.pivotW)).add(this.push).add(this.shake);

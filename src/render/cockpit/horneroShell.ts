@@ -1,26 +1,22 @@
-// Cabina de la Hornero: cubierta de vuelo de inspiración orbitador. Comparte con la Golondrina las pantallas, los mandos,
-// las consolas y el asiento (mismas posiciones: el juego y las consolas HTML dependen de ellas); acá va lo propio:
-// ocho vidrios planos (seis en fila al frente y dos cenitales), cada uno en un marco grueso y redondeado de color crema,
-// y el casco interior, que es la MISMA cáscara convexa del morro exterior (render/hornero.ts) vista desde adentro: las
+// Cabina de la Hornero: vidrios, marcos y casco interior (el tablero está en horneroDeck.ts). Siete vidrios planos (un
+// parabrisas central de una pieza, dos diagonales, dos laterales y dos cenitales), cada uno en un marco grafito de
+// esquinas redondeadas con un filete metálico, y el casco interior, que es la MISMA cáscara convexa del morro exterior (render/hornero.ts) vista desde adentro: las
 // ventanas y los pies salen de render/cabinWindows.ts, así interior y exterior coinciden por construcción.
 // Marco de la cabina: origen en los ojos, +X adelante, +Y izquierda, +Z arriba, metros.
 import * as THREE from 'three';
 import { ConvexGeometry } from 'three/addons/geometries/ConvexGeometry.js';
 import type { Reflector } from 'three/addons/objects/Reflector.js';
 import type { CockpitMaterials } from './materials.ts';
-import type { SweepOpts } from './structure.ts';
-import { filletPath, castNode } from './structure.ts';
 import { paneReflector } from './glass.ts';
 import type { ShellCtx } from './albatrosShell.ts';
-import { horneroWindowCorners, horneroFeetAt } from '../cabinWindows.ts';
+import { horneroWindowCorners, horneroFeetAt, HORN_SPINE } from '../cabinWindows.ts';
 
 type V = THREE.Vector3;
 const V3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
-const towardEye = (p: V) => p.clone().multiplyScalar(-1).normalize();
 
-/** Vidrios en el orden de horneroWindowCorners: 0 centro, 1 diagonal, 2 lateral, 3 cenital (babor); 4–7 estribor. */
+/** Vidrios en el orden de horneroWindowCorners: 0 centro; 1 diagonal, 2 lateral, 3 cenital (babor); 4–6 estribor. */
 const PANES = () => horneroWindowCorners();
-const CENTER = [0, 4], DIAG = [1, 5], SIDE = [2, 6], ROOF = [3, 7];
+const CENTER = 0, DIAG = [1, 4], SIDE = [2, 5], ROOF = [3, 6];
 
 /** Normal hacia afuera de un vidrio (lejos de los ojos). */
 function outward(p: V[]): V {
@@ -29,12 +25,14 @@ function outward(p: V[]): V {
   return n.dot(c) < 0 ? n.negate() : n;
 }
 
-/** Tonos crema y gris de la cubierta de vuelo (los materiales son propios de cada cabina armada). */
+/** Tonos grafito de la cubierta de vuelo (los materiales son propios de cada cabina armada). */
 export function horneroTones(M: CockpitMaterials) {
-  M.frame.color.setRGB(0.86, 0.84, 0.78);
-  M.panel.color.setRGB(0.8, 0.78, 0.72);
-  M.composite.color.setRGB(0.86, 0.85, 0.8);
-  M.metal.color.setRGB(0.66, 0.66, 0.64);
+  M.frame.color.setRGB(0.3, 0.33, 0.37);
+  M.panel.color.setRGB(0.42, 0.43, 0.46);
+  M.composite.color.setRGB(0.7, 0.71, 0.74);
+  M.metal.color.setRGB(0.4, 0.41, 0.43);
+  M.leather.color.setRGB(0.47, 0.54, 0.65);
+  M.matteBlack.color.setRGB(0.5, 0.5, 0.52);
 }
 
 /** Vidrios y sus capas (polvo en los del frente, escarcha y manchas en todos) y los espejos del tablero en el par central. */
@@ -53,7 +51,7 @@ export function horneroGlass(ctx: ShellCtx, fx: { dust: THREE.Material; frost: T
     geo.computeVertexNormals();
     const m = new THREE.Mesh(geo, mat); m.renderOrder = order; m.raycast = () => {}; g.add(m); return m;
   };
-  const uvOf = (i: number): [number, number, number, number] => CENTER.includes(i) ? (i === 0 ? [uvFront[0], uvFront[1], uvFront[2] / 2, uvFront[3]] : [uvFront[2] / 2, uvFront[1], uvFront[2], uvFront[3]])
+  const uvOf = (i: number): [number, number, number, number] => i === CENTER ? uvFront
     : DIAG.includes(i) ? [0.62, i === 1 ? 0.5 : 0, 1, i === 1 ? 1 : 0.5] : SIDE.includes(i) ? [i === 2 ? 0 : 0.31, 0.62, i === 2 ? 0.31 : 0.62, 1] : [0.15, 0.3, 0.55, 0.62];
   P.forEach((q, i) => {
     quad(q, M.glass, 0, 5);
@@ -61,19 +59,16 @@ export function horneroGlass(ctx: ShellCtx, fx: { dust: THREE.Material; frost: T
     quad(q, fx.smudge, 0.0045, 6, uvOf(i));
     if (!ROOF.includes(i)) quad(q, fx.dust, 0.004, 6);
   });
-  // espejos del tablero: los dos vidrios centrales (la consola se refleja en ellos con su paralaje real)
-  const mirrors = CENTER.map(i => paneReflector(P[i], [448, 384], fx.smudgeTex, uvOf(i)) as Reflector);
-  for (const m of mirrors) g.add(m);
-  return { mirrorFront: mirrors[0], mirrors };
+  // espejo del tablero: el parabrisas central (la consola se refleja en él con su paralaje real)
+  const mirrorFront = paneReflector(P[CENTER], [768, 384], fx.smudgeTex, uvFront) as Reflector;
+  g.add(mirrorFront);
+  return { mirrorFront, mirrors: [mirrorFront] };
 }
 
-/**
- * Marcos: cada vidrio en su marco crema, grueso y de esquinas redondeadas (como las ventanas de una cubierta de vuelo),
- * y el anillo estructural que sube por los parantes entre el par central y los diagonales y cruza sobre el par central
- * (sobre él van las luces de posición y las tapas de servicio, como en la Golondrina). Devuelve ese anillo.
- */
+/** Marcos: cada vidrio en su marco grafito de esquinas redondeadas, con un filete metálico alrededor de la abertura. */
 export function horneroFrames(ctx: ShellCtx) {
-  const { M, add, bolts, member } = ctx;
+  const { M, add, bolts } = ctx;
+  const trim = M.withEnv(new THREE.MeshStandardMaterial({ color: 0x8a8f96, roughness: 0.34, metalness: 0.85 }), 1.0);
   const P = PANES();
   P.forEach((q, i) => {
     const n = outward(q), roof = ROOF.includes(i);
@@ -92,8 +87,8 @@ export function horneroFrames(ctx: ShellCtx) {
       const m = n1.clone().add(n2).normalize(), cos = m.dot(n1);
       return b.clone().addScaledVector(m, d / Math.max(0.3, cos));
     });
-    const outer = offset(poly, roof ? 0.07 : 0.06), inner = offset(poly, -0.008);
-    const R = roof ? 0.06 : 0.05;
+    const outer = offset(poly, roof ? 0.05 : 0.06), inner = offset(poly, -0.008);
+    const R = roof ? 0.06 : i === CENTER ? 0.1 : 0.07;
     const shape = new THREE.Shape(); outer.forEach((p, k) => k ? shape.lineTo(p.x, p.y) : shape.moveTo(p.x, p.y)); shape.closePath();
     // abertura de esquinas redondeadas (el vidrio sigue siendo el polígono: el marco tapa sus esquinas)
     const hole = new THREE.Path();
@@ -114,27 +109,17 @@ export function horneroFrames(ctx: ShellCtx) {
     m.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(ex, ey, zin));
     m.position.copy(o).addScaledVector(zin, 0.004);
     add(m);
-    // tornillos en las esquinas del marco, sobre la cara que mira a la cabina
     const face = o.clone().addScaledVector(zin, 0.004 + depth + 0.008);
-    for (const p of offset(poly, roof ? 0.035 : 0.03)) bolts.push({ p: face.clone().addScaledVector(ex, p.x).addScaledVector(ey, p.y), n: zin.clone() });
+    // filete metálico sobre el canto de la abertura
+    { const pts = hole.getSpacedPoints(120).slice(0, -1).map(p => face.clone().addScaledVector(ex, p.x).addScaledVector(ey, p.y).addScaledVector(zin, -0.003));
+      add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, true), 240, 0.0028, 6, true), trim), false, true); }
+    // tornillos en las esquinas del marco, sobre la cara que mira a la cabina
+    for (const p of offset(poly, roof ? 0.03 : 0.038)) bolts.push({ p: face.clone().addScaledVector(ex, p.x).addScaledVector(ey, p.y), n: zin.clone() });
   });
-  // anillo estructural: parante entre el par central y el diagonal de babor → sobre el par central → el de estribor
-  const mullion = (s: number) => {
-    const a = P[s > 0 ? 0 : 4], b = P[s > 0 ? 1 : 5];
-    const bot = a[s > 0 ? 1 : 0].clone().add(b[s > 0 ? 0 : 1]).multiplyScalar(0.5), top = a[s > 0 ? 2 : 3].clone().add(b[s > 0 ? 3 : 2]).multiplyScalar(0.5);
-    return { bot, top };
-  };
-  const L = mullion(1), Rr = mullion(-1), apex = V3(0.69, 0, 0.37);
-  const arch = filletPath([L.bot.clone().add(V3(0, 0, -0.06)), L.top, apex, Rr.top, Rr.bot.clone().add(V3(0, 0, -0.06))], [0, 0.12, 0.5, 0.12, 0]);
-  const archOpts: SweepOpts = { width: () => 0.1, depth: () => 0.075, inward: towardEye, innerRatio: 0.64, groove: true, seams: { every: 0.3, bolts } };
-  member(arch, archOpts);
-  for (const p of [L.top, Rr.top]) add(new THREE.Mesh(castNode(p, towardEye(p), 0.075, 0.5), M.metal));
-  return { arch, archOpts, apex };
 }
 
-/** Casco interior: la cáscara convexa del morro (ventanas + pies) sin los vidrios, vista desde adentro. El techo (las
- *  caras que miran hacia abajo, alrededor de las cenitales) lleva `roofMat`: paneles de interruptores retroiluminados. */
-export function horneroHull(ctx: ShellCtx, roofMat?: THREE.Material) {
+/** Casco interior: la cáscara convexa del morro (ventanas + pies) sin los vidrios, vista desde adentro. */
+export function horneroHull(ctx: ShellCtx) {
   const { M, add } = ctx;
   const P = PANES(), feet = horneroFeetAt(V3(0, 0, 0));
   const hull = new ConvexGeometry([...P.flat(), ...feet]);
@@ -146,7 +131,7 @@ export function horneroHull(ctx: ShellCtx, roofMat?: THREE.Material) {
     return true;
   });
   const pos = hull.attributes.position as THREE.BufferAttribute;
-  const wall: number[] = [], floor: number[] = [], roof: number[] = [];
+  const wall: number[] = [], floor: number[] = [];
   for (let i = 0; i < pos.count; i += 3) {
     const t = [0, 1, 2].map(j => V3(pos.getX(i + j), pos.getY(i + j), pos.getZ(i + j)));
     const c = t[0].clone().add(t[1]).add(t[2]).multiplyScalar(1 / 3);
@@ -154,7 +139,7 @@ export function horneroHull(ctx: ShellCtx, roofMat?: THREE.Material) {
     // hacia adentro: orden invertido y 6 mm hacia el centro de la cabina (los marcos asoman sobre la piel)
     const n = new THREE.Vector3().crossVectors(t[1].clone().sub(t[0]), t[2].clone().sub(t[0])).normalize();
     const q = [t[0], t[2], t[1]].map(v => v.clone().addScaledVector(n, -0.006));
-    (n.z < -0.9 ? floor : roofMat && n.z > 0.55 && c.z > 0.3 ? roof : wall).push(...q.flatMap(v => [v.x, v.y, v.z]));
+    (n.z < -0.9 ? floor : wall).push(...q.flatMap(v => [v.x, v.y, v.z]));
   }
   const mk = (arr: number[], mat: THREE.Material) => {
     const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3)); geo.computeVertexNormals();
@@ -162,16 +147,15 @@ export function horneroHull(ctx: ShellCtx, roofMat?: THREE.Material) {
     geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     add(new THREE.Mesh(geo, mat), false, true);
   };
-  mk(wall, M.panel); mk(floor, M.metalDark);
-  if (roofMat) mk(roof, roofMat);
+  mk(wall, M.panel); mk(floor, M.matteBlack);
 }
 
-/** Puntos del parabrisas para la luz que entra por él y el parasol: arriba, el borde alto del par central; abajo, su pie. */
+/** Puntos del parabrisas para la luz que entra por él y el parasol: arriba, su borde alto; abajo, su pie. */
 export function horneroWindshieldRefs() {
   const P = PANES();
-  const top = P[0][3].clone().add(P[4][2]).multiplyScalar(0.5), base = P[0][0].clone().add(P[4][1]).multiplyScalar(0.5);
+  const top = P[CENTER][3].clone().add(P[CENTER][2]).multiplyScalar(0.5), base = P[CENTER][0].clone().add(P[CENTER][1]).multiplyScalar(0.5);
   return { top, base };
 }
 
-/** Altura del techo de la cabina sobre el eje (entre las ventanas cenitales) en x: el plano del techo menos el marco. */
-export const horneroRoofZ = (x: number) => 0.36 + 0.27 * (0.69 - x) + 0.08 * 0.38 - 0.04;
+/** Altura de la piel del techo sobre el eje (entre las ventanas cenitales) en x. */
+export const horneroRoofZ = (x: number) => 0.36 + 0.27 * (0.69 - x) - 0.08 * (HORN_SPINE - 0.38) - 0.006;

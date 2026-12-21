@@ -1,5 +1,4 @@
-// Cabina de la Hornero: cabeza girada a la izquierda y arriba (ventanas cenitales, panel del techo, ventana lateral y
-// casco interior), en vuelo libre cerca de Ceniza
+// Cabina de la Hornero: cabeza echada hacia atrás (la consola del techo entera entre las dos ventanas cenitales), en vuelo libre cerca de Ceniza
 D.start({ at: 'umbral', ship: 'hornero' });
 const sim = D.sim, T = D.THREE;
 if (sim.ship.docked) { D.panels.runAction('raddeploy'); sim.undock(); }
@@ -13,5 +12,5 @@ const yv = new T.Vector3().crossVectors(up0, f).normalize(), zv = new T.Vector3(
 const q = new T.Quaternion().setFromRotationMatrix(new T.Matrix4().makeBasis(f, yv, zv));
 sim.ship.q = { x: q.x, y: q.y, z: q.z, w: q.w }; sim.ship.w = { x: 0, y: 0, z: 0 }; sim.ap.point = 'hold'; sim.ap.holdQ = null;
 D.cockpit.masterActive = false; D.cockpit.view.recenter();
-D.cockpit.view.look(-230, -260);
+D.cockpit.view.look(-20, -430);
 D.frames(40, 50);

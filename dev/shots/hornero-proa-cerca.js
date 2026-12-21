@@ -1,4 +1,4 @@
-// Proa de la Hornero muy de cerca: las ventanas de la cubierta de vuelo con el interior (marcos crema) a la vista
+// Proa de la Hornero muy de cerca: las ventanas de la cubierta de vuelo con el interior (marcos grafito) a la vista
 D.start({ at: 'selene', ship: 'hornero' });
 const sim = D.sim, S = D.scene;
 sim.ship.docked = null; sim.ship.radDeployed = true;

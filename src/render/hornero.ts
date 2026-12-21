@@ -5,7 +5,7 @@
 // Arquitectura (de proa a popa), dimensionada con la especificación de config.ts (HORNERO): hardware a la vista, sin
 // casco cerrado alrededor de la carga.
 //  · morro romo de cabina, de inspiración orbitador: lomo de losetas blancas y panza y nariz de losetas negras (protegen
-//    del calor del aerofrenado y del Sol de frente), seis ventanas en fila y en ángulo (las de cabinWindows.ts:
+//    del calor del aerofrenado y del Sol de frente), cinco ventanas en fila y en ángulo (las de cabinWindows.ts:
 //    el interior se dibuja a través de ellas), puertos del RCS de proa y el collar de acople en la punta;
 //  · módulo habitable cilíndrico (4,4 m) de paneles blancos, con escotilla circular, cajas de equipos y una antena
 //    parabólica chica arriba;
@@ -219,7 +219,7 @@ export function buildHorneroExterior(): ShipExterior {
   // del habitáculo (r 2,2) a la punta: el lomo baja por debajo de las ventanas y la nariz se redondea
   const noseSt = NOSE_ST;
   const noseMesh = add(new THREE.Mesh(noseLoft(noseSt), M.nose));
-  // cabina: el poliedro convexo de las ventanas (seis en fila, en ángulo, y dos cenitales), con pies hundidos en el lomo (todos del lado
+  // cabina: el poliedro convexo de las ventanas (cinco en fila, en ángulo, y dos cenitales), con pies hundidos en el lomo (todos del lado
   // de adentro de cada vidrio: si no, el casco tapa el vidrio)
   const panes = horneroWindowsAt(EYE);
   // (las ventanas y los pies salen de cabinWindows.ts: la cabina por dentro arma la misma cáscara)
