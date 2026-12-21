@@ -1782,6 +1782,10 @@ export class CockpitScene {
         // sólo donde está marcado. El lienzo y el búfer propio lo traen (PERF.mainStencil); si faltara, queda lo anterior.
         const tgt = r.getRenderTarget(), useStencil = tgt ? tgt.stencilBuffer : true;
         this.camera.layers.set(GLASS_LAYER);
+        // (depthTest: false también apaga la escritura de profundidad en WebGL: con él la máscara no borraba nada y, en la
+        // Hornero, el lomo del morro que cruza la cabina tapaba el interior. Tiene que pasar siempre; con la profundidad invertida, three.js r184
+        // da vuelta también «siempre» y «nunca», así que ahí se le pide lo contrario)
+        this.glassDepthMask.depthTest = useStencil; this.glassDepthMask.depthFunc = this.floatDepth ? THREE.NeverDepth : THREE.AlwaysDepth;
         if (useStencil) {
           this.glassStencil ??= new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, side: THREE.DoubleSide,
             stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp });
