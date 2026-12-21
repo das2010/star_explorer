@@ -35,7 +35,7 @@ import { buildPlanet, shineColor } from './planets.ts';
 import { buildStar } from './stars.ts';
 import { WarpTunnel } from './warpTunnel.ts';
 import { WarpFold } from './warpFold.ts';
-import { foldDir } from './foldSpace.ts';
+import { foldDir, FOLD_U } from './foldSpace.ts';
 import { transitProgress } from '../ship/warp.ts';
 import type { StarVisual } from './stars.ts';
 import { SkyBackground, computeStarField, starFieldPoints, StarCorona } from './sky.ts';
@@ -820,10 +820,13 @@ export class CockpitScene {
     }
     this.camera.updateMatrixWorld(true);
     this.fx.update(sim, Math.min(0.05, dtReal), shipQ);
-    // túnel de pliegue: paredes de plasma, partículas, nebulosas, descargas y agujeros negros (sólo en tránsito)
+    // clima del pliegue (tormentas, calmas, sacudones) y envolvente del viaje; el túnel ya no se dibuja (lensMode): el
+    // tránsito se ve como la esfera del plegado con su lente
     this.tunnel.update(sim.warp.phase === 'transit' || inTransit, Math.min(0.05, dtReal), shipQ, sim.warp.transit ? transitProgress(sim.warp.transit, sim.t) : 0.5);
-    // plegado del espacio: al final de la formación, al entrar al túnel y al llegar (deforma cielo, estrellas y astros)
-    this.fold.update(sim.warp, Math.min(0.05, dtReal), shipQ, this.tmpFoldAxis.set(1, 0, 0).applyQuaternion(shipQ), this.external);
+    // plegado del espacio: al final de la formación, todo el tránsito (con la lente) y al llegar (deforma cielo, estrellas y astros)
+    const inWarp = sim.warp.phase === 'transit' || inTransit;
+    this.fold.update(sim.warp, Math.min(0.05, dtReal), shipQ, this.tmpFoldAxis.set(1, 0, 0).applyQuaternion(shipQ), this.external ? this.camera.position : null, inWarp ? this.tunnel.intensity : 1, inWarp ? this.tunnel.storm : 0);
+    if (this.stars) this.stars.children[0].visible = FOLD_U.uFoldExt.value > 0;   // imagen secundaria en la burbuja
     this.cockpit.warpFlash = Math.max(this.tunnel.flash, this.fold.flash);
     this.cockpit.warpEnv = this.tunnel.intensity;
     // vista externa: lente de 42° (menos distorsión que el gran angular de la cabina)
@@ -837,11 +840,12 @@ export class CockpitScene {
     this.starGlow.visible = false;
     this.sunHalo.visible = false;
     this.corona.mesh.visible = false;
-    this.sky.color.setRGB(inTransit ? 0.7 : 1, inTransit ? 0.55 : 1, inTransit ? 1.2 : 1);
+    this.sky.color.setRGB(inTransit ? 0.85 : 1, inTransit ? 0.9 : 1, inTransit ? 1.1 : 1);
     if (inTransit) {
-      // dentro de la burbuja: el cielo se ve distorsionado (ficción del motor)
-      if (this.stars) { this.stars.visible = true; this.stars.rotation.z += dtReal * 0.02; }
-      this.renderer.setClearColor(0x05030c);
+      // dentro de la burbuja: el cielo del sistema de partida, deformado por el plegado y su lente (warpFold.ts), que
+      // también lo hace girar y fluir; sólo un tinte frío
+      if (this.stars) { this.stars.visible = true; this.stars.rotation.set(0, 0, 0); }
+      this.renderer.setClearColor(0x000000);
       this.planetShine.intensity = 0;
       this.skyFill.intensity = this.skyFillK * 0.4;
       this.cockpit.sunDirLocal = null;

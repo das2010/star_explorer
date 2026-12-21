@@ -95,6 +95,9 @@ export const HOR = {
   TANK_R: 1.85, TANK_C: 2.35, TANK_X0: -8.2, TANK_X1: 4.2, DOME: 0.7,
   SPH_R: 0.72, SPH_D: 3.6,
   WING_Y: 5.25, WING_X0: -8.0, WING_X1: 2.0, SEG_W: 2.2,
+  /** Anillo de pliegue: alrededor del arranque del módulo habitable, delante de los domos de los tanques (x = 5,5) y del
+   *  cuadro de proa de la celosía (x = 5,8); su radio deja adentro el haz de tanques (5,2 m) visto de frente. */
+  RING_X: 6.3, RING_R: 5.6, RING_TUBE: 0.4,
   ENG_D: 2.6, ENG_X0: -10.0, ENG_X1: -12.8, ENG_R: 0.85,
   /** Receptáculos de LH₂: del lado de afuera de cada tanque, delante de las alas plegadas (que llegan a x = 2). */
   LH2_PORT_X: 3.0,
@@ -184,6 +187,7 @@ function hornero(st: ServiceState): ServiceInterface {
   keepOut.push({ kind: 'cylX', y: 0, z: 0, x0: H.TRUSS_X1, x1: H.HAB_X1, r: H.HAB_R + 0.25, tag: 'módulo habitable' });
   keepOut.push({ kind: 'cylX', y: 0, z: 0, x0: H.HAB_X1, x1: H.NOSE + 0.3, r: 2.8, tag: 'morro y collar de acople' });
   keepOut.push({ kind: 'cylX', y: 0, z: 0, x0: -15.6, x1: H.TRUSS_X0, r: H.ENG_D + 1.05, tag: 'motores' });
+  keepOut.push(...ringSpheres(H.RING_X, H.RING_R, H.RING_TUBE + 0.15, 32, 'anillo de pliegue'));
   // alas de radiadores: brazos de la raíz y, según el estado, los paneles plegados (de pie) o desplegados (en z = 0)
   const xc = (H.WING_X0 + H.WING_X1) / 2, hx = (H.WING_X1 - H.WING_X0) / 2 + 0.15;
   for (const s of [1, -1]) {

@@ -25,7 +25,7 @@ import { mergeStatic } from './merge.ts';
 import { LAMP_K, lampColor, spotLamp, pointLamp, markerLights, lampFlicker, type Marker } from './artificialLight.ts';
 import { tankBoilRate } from '../ship/ship.ts';
 import { applyExteriorFill, setExteriorFill, memoTex, tankSkin, tankQuilt, aoFrame, TANK_GRIP_X } from './depot.ts';
-import { microDetail, shieldTextures, carbonTextures, dishTexture, radiatorPBR, foilPBR, nozzleOuterPBR, nozzleHeatProfile, heatGlow, ringPBR, hullPaintPBR } from './exteriorFx.ts';
+import { microDetail, shieldTextures, carbonTextures, dishTexture, radiatorPBR, foilPBR, nozzleOuterPBR, nozzleHeatProfile, heatGlow, ringPBR, hullPaintPBR, H2_PLUME } from './exteriorFx.ts';
 import {
   canvas, rng, mliTextures, betaClothTextures, decalTexture, strut, loft, nozzleInnerTextures, decalStrip,
   GLASS_LAYER, type ShipExterior, type Station,
@@ -979,7 +979,7 @@ export function buildAlbatrosExterior(): ShipExterior {
             env *= 0.35 + 1.3 * tu * tu;
           }
           vec3 ce = mix(vec3(0.34, 0.44, 1.0), vec3(0.62, 0.33, 0.95), smoothstep(0.2, 1.0, r / we) * 0.7 + smoothstep(4.0, 16.0, s) * 0.3);
-          acc += (cc * core * 6.5 + vec3(0.75, 0.82, 1.0) * lip * 0.9 + ce * env * 0.11) * dt;
+          acc += (cc * core * ${H2_PLUME.core.toFixed(3)} + vec3(0.75, 0.82, 1.0) * lip * ${H2_PLUME.lip.toFixed(3)} + ce * env * ${H2_PLUME.env.toFixed(3)}) * dt;
         }
         // la emisión por metro de la Golondrina (el camino ya está en metros reales: una tobera más chica se ve más
         // tenue); las envolventes de los ocho motores se superponen, así que van algo más bajas
@@ -1051,7 +1051,7 @@ export function buildAlbatrosExterior(): ShipExterior {
     }
   }
   // chorros: pluma de hidracina integrada en volumen (ver rcsJet.ts); boca de 20 cm de radio
-  const { group: jets, list: jetList } = makeRcsJets(rcsNozzles, { re: 0.2, len: 6.5, gain: 5 });
+  const { group: jets, list: jetList } = makeRcsJets(rcsNozzles, { re: 0.2, len: 9.5, gain: 5 });
 
   // ══════════════ 6 · Antenas y luces ══════════════
   // antena de alta ganancia de 5 m (banda Ka): a 30 UA, con 1 kW de RF, da ≈ 1 Mbit/s a una antena de 34 m en Tierra
@@ -1309,7 +1309,7 @@ export function buildAlbatrosExterior(): ShipExterior {
       }
       // el resplandor de la boca ya no depende del azar global: una oscilación ligada al tiempo es reproducible
       exitMat.opacity = tv * (0.88 + 0.12 * Math.sin(now * 13));
-      plumeLight.intensity = tv * 350; plumeLight.visible = tv > 0;
+      plumeLight.intensity = tv * 140; plumeLight.visible = tv > 0;
       // antena de alta ganancia: apunta a casa
       let homeW: THREE.Vector3 | null = null;
       const hm = sim.home;

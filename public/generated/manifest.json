@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "revision": "7ad91f861f5c9555090f945f9af3138989f100162ba3f53982f758609798b55c",
+  "revision": "030c177bdf0e766c40ce422d048d1815e150d82820a6b763e0d998c820358af3",
   "textures": {
     "hullPaintPBR": {
       "single": false,
@@ -2347,6 +2347,71 @@
         "path": "generated/d60452f7b1457e7ee537ffe8a8dc4027152a2a25bdff34c4eba0dd923d1d0409.geom",
         "bytes": 1429,
         "sha256": "d60452f7b1457e7ee537ffe8a8dc4027152a2a25bdff34c4eba0dd923d1d0409"
+      }
+    },
+    "rounded-box:[0.03,0.006,0.09,1,0.003]": {
+      "arrays": [
+        {
+          "name": "position",
+          "type": "Float32Array",
+          "itemSize": 3,
+          "normalized": false,
+          "offset": 0,
+          "length": 972
+        },
+        {
+          "name": "normal",
+          "type": "Float32Array",
+          "itemSize": 3,
+          "normalized": false,
+          "offset": 3888,
+          "length": 972
+        },
+        {
+          "name": "uv",
+          "type": "Float32Array",
+          "itemSize": 2,
+          "normalized": false,
+          "offset": 7776,
+          "length": 648
+        }
+      ],
+      "groups": [
+        {
+          "start": 0,
+          "count": 54,
+          "materialIndex": 0
+        },
+        {
+          "start": 54,
+          "count": 54,
+          "materialIndex": 1
+        },
+        {
+          "start": 108,
+          "count": 54,
+          "materialIndex": 2
+        },
+        {
+          "start": 162,
+          "count": 54,
+          "materialIndex": 3
+        },
+        {
+          "start": 216,
+          "count": 54,
+          "materialIndex": 4
+        },
+        {
+          "start": 270,
+          "count": 54,
+          "materialIndex": 5
+        }
+      ],
+      "file": {
+        "path": "generated/1242278b21fc92a63d8018601986dea31625282b524f1e0c906dd96a9ad923ae.geom",
+        "bytes": 1388,
+        "sha256": "1242278b21fc92a63d8018601986dea31625282b524f1e0c906dd96a9ad923ae"
       }
     },
     "rounded-box:[10.6,0.32,0.12,2,0.04]": {
@@ -6119,6 +6184,71 @@
         "sha256": "b9ec4305f9f60664f7fad0df1a88dc05e1172fa55534a21b2ea0690bc7e0f1b0"
       }
     },
+    "rounded-box:[0.32,0.3,0.3,2,0.04]": {
+      "arrays": [
+        {
+          "name": "position",
+          "type": "Float32Array",
+          "itemSize": 3,
+          "normalized": false,
+          "offset": 0,
+          "length": 2700
+        },
+        {
+          "name": "normal",
+          "type": "Float32Array",
+          "itemSize": 3,
+          "normalized": false,
+          "offset": 10800,
+          "length": 2700
+        },
+        {
+          "name": "uv",
+          "type": "Float32Array",
+          "itemSize": 2,
+          "normalized": false,
+          "offset": 21600,
+          "length": 1800
+        }
+      ],
+      "groups": [
+        {
+          "start": 0,
+          "count": 150,
+          "materialIndex": 0
+        },
+        {
+          "start": 150,
+          "count": 150,
+          "materialIndex": 1
+        },
+        {
+          "start": 300,
+          "count": 150,
+          "materialIndex": 2
+        },
+        {
+          "start": 450,
+          "count": 150,
+          "materialIndex": 3
+        },
+        {
+          "start": 600,
+          "count": 150,
+          "materialIndex": 4
+        },
+        {
+          "start": 750,
+          "count": 150,
+          "materialIndex": 5
+        }
+      ],
+      "file": {
+        "path": "generated/0cb64918e6b4d78a6cd2cf472d061911877440c40622047c64e926e9229b2d58.geom",
+        "bytes": 3725,
+        "sha256": "0cb64918e6b4d78a6cd2cf472d061911877440c40622047c64e926e9229b2d58"
+      }
+    },
     "rounded-box:[0.5,0.4,0.4,2,0.05]": {
       "arrays": [
         {
@@ -6379,7 +6509,7 @@
         "sha256": "b54933e805de440e7d4036ac35893ab4bed5ce01d742f7273cb4c3393f7121ad"
       }
     },
-    "rounded-box:[0.42,0.42,0.34,2,0.05]": {
+    "rounded-box:[0.025,0.2,0.06,2,0.008]": {
       "arrays": [
         {
           "name": "position",
@@ -6439,9 +6569,74 @@
         }
       ],
       "file": {
-        "path": "generated/1281593b10081bc4376c921cdf30ab519184871e32c3f836144f205fed2cfcea.geom",
-        "bytes": 3803,
-        "sha256": "1281593b10081bc4376c921cdf30ab519184871e32c3f836144f205fed2cfcea"
+        "path": "generated/b98ae311dae2e9a83f60aaaa3bab741c903448a3362fdff7eb0ab475ea82b1c6.geom",
+        "bytes": 3861,
+        "sha256": "b98ae311dae2e9a83f60aaaa3bab741c903448a3362fdff7eb0ab475ea82b1c6"
+      }
+    },
+    "rounded-box:[0.31,0.03,0.06,2,0.01]": {
+      "arrays": [
+        {
+          "name": "position",
+          "type": "Float32Array",
+          "itemSize": 3,
+          "normalized": false,
+          "offset": 0,
+          "length": 2700
+        },
+        {
+          "name": "normal",
+          "type": "Float32Array",
+          "itemSize": 3,
+          "normalized": false,
+          "offset": 10800,
+          "length": 2700
+        },
+        {
+          "name": "uv",
+          "type": "Float32Array",
+          "itemSize": 2,
+          "normalized": false,
+          "offset": 21600,
+          "length": 1800
+        }
+      ],
+      "groups": [
+        {
+          "start": 0,
+          "count": 150,
+          "materialIndex": 0
+        },
+        {
+          "start": 150,
+          "count": 150,
+          "materialIndex": 1
+        },
+        {
+          "start": 300,
+          "count": 150,
+          "materialIndex": 2
+        },
+        {
+          "start": 450,
+          "count": 150,
+          "materialIndex": 3
+        },
+        {
+          "start": 600,
+          "count": 150,
+          "materialIndex": 4
+        },
+        {
+          "start": 750,
+          "count": 150,
+          "materialIndex": 5
+        }
+      ],
+      "file": {
+        "path": "generated/9d258533698b5bf4616ad5200dcd9d556dfb215050238215b04fe4bcc0de8230.geom",
+        "bytes": 3908,
+        "sha256": "9d258533698b5bf4616ad5200dcd9d556dfb215050238215b04fe4bcc0de8230"
       }
     },
     "rounded-box:[0.2,0.2,25.660000000000004,2,0.04]": {
@@ -7094,7 +7289,7 @@
         "sha256": "435590dcc4c8c9104e422bc619bb0afcaecbac7cf09fdb24de979753315d38f7"
       }
     },
-    "rounded-box:[1.4,1.3,1.6,2,0.08]": {
+    "rounded-box:[0.22,0.22,0.14,2,0.03]": {
       "arrays": [
         {
           "name": "position",
@@ -7154,9 +7349,74 @@
         }
       ],
       "file": {
-        "path": "generated/9619296e1c65e3e4fd6df2f4b348abead8c3723a3ee2bf674c44cfe6c1b1c8c1.geom",
-        "bytes": 3817,
-        "sha256": "9619296e1c65e3e4fd6df2f4b348abead8c3723a3ee2bf674c44cfe6c1b1c8c1"
+        "path": "generated/63e381094402561027ef6b65beea4896b2fd4d61fb124d2767774cf50ffda4ec.geom",
+        "bytes": 3867,
+        "sha256": "63e381094402561027ef6b65beea4896b2fd4d61fb124d2767774cf50ffda4ec"
+      }
+    },
+    "rounded-box:[0.9,1.3,0.95,2,0.08]": {
+      "arrays": [
+        {
+          "name": "position",
+          "type": "Float32Array",
+          "itemSize": 3,
+          "normalized": false,
+          "offset": 0,
+          "length": 2700
+        },
+        {
+          "name": "normal",
+          "type": "Float32Array",
+          "itemSize": 3,
+          "normalized": false,
+          "offset": 10800,
+          "length": 2700
+        },
+        {
+          "name": "uv",
+          "type": "Float32Array",
+          "itemSize": 2,
+          "normalized": false,
+          "offset": 21600,
+          "length": 1800
+        }
+      ],
+      "groups": [
+        {
+          "start": 0,
+          "count": 150,
+          "materialIndex": 0
+        },
+        {
+          "start": 150,
+          "count": 150,
+          "materialIndex": 1
+        },
+        {
+          "start": 300,
+          "count": 150,
+          "materialIndex": 2
+        },
+        {
+          "start": 450,
+          "count": 150,
+          "materialIndex": 3
+        },
+        {
+          "start": 600,
+          "count": 150,
+          "materialIndex": 4
+        },
+        {
+          "start": 750,
+          "count": 150,
+          "materialIndex": 5
+        }
+      ],
+      "file": {
+        "path": "generated/c723a2d9a7fd1542f8c56aead16348f527a38e6735b2717da433fcdb077707a0.geom",
+        "bytes": 3835,
+        "sha256": "c723a2d9a7fd1542f8c56aead16348f527a38e6735b2717da433fcdb077707a0"
       }
     },
     "rounded-box:[0.42,0.62,0.38,2,0.05]": {
@@ -9887,136 +10147,6 @@
         "path": "generated/873ab4535f01a0827835cbc9b3c3b5e384d6542448af3c89d9636e7525ad72a4.geom",
         "bytes": 3836,
         "sha256": "873ab4535f01a0827835cbc9b3c3b5e384d6542448af3c89d9636e7525ad72a4"
-      }
-    },
-    "rounded-box:[0.025,0.2,0.06,2,0.008]": {
-      "arrays": [
-        {
-          "name": "position",
-          "type": "Float32Array",
-          "itemSize": 3,
-          "normalized": false,
-          "offset": 0,
-          "length": 2700
-        },
-        {
-          "name": "normal",
-          "type": "Float32Array",
-          "itemSize": 3,
-          "normalized": false,
-          "offset": 10800,
-          "length": 2700
-        },
-        {
-          "name": "uv",
-          "type": "Float32Array",
-          "itemSize": 2,
-          "normalized": false,
-          "offset": 21600,
-          "length": 1800
-        }
-      ],
-      "groups": [
-        {
-          "start": 0,
-          "count": 150,
-          "materialIndex": 0
-        },
-        {
-          "start": 150,
-          "count": 150,
-          "materialIndex": 1
-        },
-        {
-          "start": 300,
-          "count": 150,
-          "materialIndex": 2
-        },
-        {
-          "start": 450,
-          "count": 150,
-          "materialIndex": 3
-        },
-        {
-          "start": 600,
-          "count": 150,
-          "materialIndex": 4
-        },
-        {
-          "start": 750,
-          "count": 150,
-          "materialIndex": 5
-        }
-      ],
-      "file": {
-        "path": "generated/b98ae311dae2e9a83f60aaaa3bab741c903448a3362fdff7eb0ab475ea82b1c6.geom",
-        "bytes": 3861,
-        "sha256": "b98ae311dae2e9a83f60aaaa3bab741c903448a3362fdff7eb0ab475ea82b1c6"
-      }
-    },
-    "rounded-box:[0.31,0.03,0.06,2,0.01]": {
-      "arrays": [
-        {
-          "name": "position",
-          "type": "Float32Array",
-          "itemSize": 3,
-          "normalized": false,
-          "offset": 0,
-          "length": 2700
-        },
-        {
-          "name": "normal",
-          "type": "Float32Array",
-          "itemSize": 3,
-          "normalized": false,
-          "offset": 10800,
-          "length": 2700
-        },
-        {
-          "name": "uv",
-          "type": "Float32Array",
-          "itemSize": 2,
-          "normalized": false,
-          "offset": 21600,
-          "length": 1800
-        }
-      ],
-      "groups": [
-        {
-          "start": 0,
-          "count": 150,
-          "materialIndex": 0
-        },
-        {
-          "start": 150,
-          "count": 150,
-          "materialIndex": 1
-        },
-        {
-          "start": 300,
-          "count": 150,
-          "materialIndex": 2
-        },
-        {
-          "start": 450,
-          "count": 150,
-          "materialIndex": 3
-        },
-        {
-          "start": 600,
-          "count": 150,
-          "materialIndex": 4
-        },
-        {
-          "start": 750,
-          "count": 150,
-          "materialIndex": 5
-        }
-      ],
-      "file": {
-        "path": "generated/9d258533698b5bf4616ad5200dcd9d556dfb215050238215b04fe4bcc0de8230.geom",
-        "bytes": 3908,
-        "sha256": "9d258533698b5bf4616ad5200dcd9d556dfb215050238215b04fe4bcc0de8230"
       }
     },
     "rounded-box:[0.9,0.5,1.1,3,0.05]": {

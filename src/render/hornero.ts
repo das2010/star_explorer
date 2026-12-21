@@ -23,11 +23,11 @@ import { makeRcsJets, updateRcsJets } from './rcsJet.ts';
 import { mergeStatic } from './merge.ts';
 import { LAMP_K, lampColor, pointLamp, markerLights, type Marker } from './artificialLight.ts';
 import { applyExteriorFill, setExteriorFill } from './depot.ts';
-import { microDetail, carbonTextures, dishTexture, radiatorPBR, foilPBR, nozzleOuterPBR, nozzleHeatProfile, heatGlow, hullPaintPBR, stencilAtlas } from './exteriorFx.ts';
+import { microDetail, carbonTextures, dishTexture, radiatorPBR, foilPBR, nozzleOuterPBR, nozzleHeatProfile, heatGlow, hullPaintPBR, stencilAtlas, ringPBR, coilPBR, H2_PLUME } from './exteriorFx.ts';
 import { canvas, rng, strut, goreLoft, decalStrip, betaClothTextures, nozzleInnerTextures, GLASS_LAYER, type ShipExterior, type Station } from './exterior.ts';
 import { horneroWindowsAt, horneroFeetAt } from './cabinWindows.ts';
 import type { Simulation } from '../sim/simulation.ts';
-import { SHIP, SHIPS } from '../ship/config.ts';
+import { SHIP, SHIPS, WARP } from '../ship/config.ts';
 import { HOR, serviceInterface } from '../ship/service.ts';
 import { placeReceptacle } from './fillPort.ts';
 
@@ -53,40 +53,91 @@ function sectionPoint(st: Station, a: number): [number, number] {
   const e = 2 / (sn >= 0 ? (st.n ?? 2) : 2);
   return [st.r * Math.sign(c) * Math.pow(Math.abs(c), e), (st.zc ?? 0) + (sn >= 0 ? top : bot) * Math.sign(sn) * Math.pow(Math.abs(sn), e)];
 }
-/** Loft con UV propias: u alrededor (0 = babor horizontal, 0,25 arriba, 0,75 abajo) y v a lo largo (0 popa, 1 punta). */
+/** Secciones del morro de cabina: del habitáculo (r 2,2) a la punta; el lomo baja por debajo de las ventanas y la
+ *  nariz se redondea. */
+const NOSE_ST: Station[] = [
+    { x: HAB_X1, r: HAB_R }, { x: 11.4, r: 2.12, top: 2.22, bot: 2.1 }, { x: 12.6, r: 1.82, top: 2.2, bot: 1.9, n: 2.3 },
+    { x: 13.4, r: 1.62, top: 1.36, bot: 1.78, n: 2.6 }, { x: 14.4, r: 1.48, top: 1.3, bot: 1.62, n: 2.6 }, { x: 15.0, r: 1.32, top: 1.18, bot: 1.46, n: 2.4 },
+    { x: 15.45, r: 1.08, top: 0.92, bot: 1.18 }, { x: 15.75, r: 0.78, top: 0.62, bot: 0.86 }, { x: 15.93, r: 0.42, top: 0.32, bot: 0.48 }, { x: 16.0, r: 0.04, top: 0.03, bot: 0.04 },
+];
+/** Radio medio de una sección (para perímetros y longitudes a lo largo del morro). */
+const meanR = (s: Station) => (2 * s.r + (s.top ?? s.r) + (s.bot ?? s.r)) / 4;
+/** Longitud recorrida sobre el casco (por el meridiano) hasta cada sección: en la punta el morro se cierra en poco
+ *  largo y mucho radio, así que la v lineal en x estiraba las losetas. */
+function noseArc(st: Station[]): number[] {
+  const out = [0];
+  for (let i = 1; i < st.length; i++) out.push(out[i - 1] + Math.hypot(st[i].x - st[i - 1].x, meanR(st[i]) - meanR(st[i - 1])));
+  return out;
+}
+/** Loft con UV propias: u alrededor (0 = babor horizontal, 0,25 arriba, 0,75 abajo) y v a lo largo (0 popa, 1 punta),
+ *  proporcional a la longitud sobre el casco. */
 function noseLoft(st: Station[], seg = 96): THREE.BufferGeometry {
-  const pos: number[] = [], uv: number[] = [], idx: number[] = [], x0 = st[0].x, x1 = st[st.length - 1].x;
-  for (const s of st) for (let j = 0; j <= seg; j++) {
+  const pos: number[] = [], uv: number[] = [], idx: number[] = [], arc = noseArc(st), S = arc[arc.length - 1];
+  st.forEach((s, i) => { for (let j = 0; j <= seg; j++) {
     const [y, z] = sectionPoint(s, (j / seg) * Math.PI * 2);
-    pos.push(s.x, y, z); uv.push(j / seg, (s.x - x0) / (x1 - x0));
-  }
+    pos.push(s.x, y, z); uv.push(j / seg, arc[i] / S);
+  } });
   for (let i = 0; i < st.length - 1; i++) for (let j = 0; j < seg; j++) { const a = i * (seg + 1) + j, b = a + seg + 1; idx.push(a, a + 1, b, b, a + 1, b + 1); }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   g.setIndex(idx); g.computeVertexNormals(); return g;
 }
-/** Piel de losetas del morro (u alrededor, v a lo largo): blancas arriba, negras en la panza, la nariz y subiendo por
- *  los costados hacia la punta. Losetas de ≈ 20 cm con juntas, lotes de tono, alguna reemplazada y marcas de calor. */
-function tileSkin() {
-  const W = 2048, H = 1024, r = rng(2207);
+/**
+ * Piel de losetas del morro (u alrededor, v a lo largo sobre el casco): blancas arriba, negras en la panza, la nariz y
+ * subiendo por los costados hacia la punta. Losetas de ≈ 17 cm de lado real: cada fila lleva las que entran en su
+ * perímetro (hacia la punta, cada vez menos), con su propio arranque, como las filas de un orbitador; juntas finas,
+ * lotes de tono, alguna reemplazada y marcas de calor. (Antes todas las filas tenían 57 losetas: hacia la punta se
+ * comprimían a pocos centímetros y el borde negro bajaba en escalones de a varias, como una imagen pixelada.)
+ */
+function tileSkin(st: Station[]) {
+  const W = 2048, H = 1024, r = rng(2207), T = 0.17;
   const map = canvas(W, H), bump = canvas(W, H);
-  const tw = 36, th = 34;
-  for (let j = 0; j * th < H; j++) for (let i = 0; i * tw < W; i++) {
-    const u = (i + 0.5) * tw / W, v = 1 - (j + 0.5) * th / H, s = Math.sin(u * Math.PI * 2);
-    // límite negro/blanco: la panza (s < −0,3) y, hacia la punta, cada vez más arriba; la punta entera negra
-    const t = Math.min(1, Math.max(0, (v - 0.5) / 0.45)), bnd = -0.3 + 0.95 * t * t * (3 - 2 * t);
-    const black = v > 0.965 || s < bnd;
-    const k = r(), odd = k < 0.04;
-    let col: string;
-    if (black) { const g = odd ? 46 + r() * 10 : 22 + r() * 10; col = `rgb(${g},${g + 1},${g + 3})`; }
-    else { const g = odd ? 190 + r() * 12 : 214 + r() * 20; col = `rgb(${g},${g},${g - 3})`; }
-    const x = i * tw, y = j * th;
-    map.x.fillStyle = col; map.x.fillRect(x, y, tw, th);
-    map.x.fillStyle = black ? 'rgba(6,6,7,0.9)' : 'rgba(120,122,124,0.85)';
-    map.x.fillRect(x, y, tw, 2); map.x.fillRect(x, y, 2, th);
-    bump.x.fillStyle = `rgb(${200 + Math.floor(r() * 30)},0,0)`; bump.x.fillRect(x, y, tw, th);
-    bump.x.fillStyle = '#000'; bump.x.fillRect(x, y, tw, 3); bump.x.fillRect(x, y, 3, th);
+  const arc = noseArc(st), S = arc[arc.length - 1];
+  const radiusAt = (l: number) => { let i = 1; while (i < arc.length - 1 && arc[i] < l) i++; const k = (l - arc[i - 1]) / Math.max(1e-6, arc[i] - arc[i - 1]); return meanR(st[i - 1]) + (meanR(st[i]) - meanR(st[i - 1])) * Math.min(1, Math.max(0, k)); };
+  const rows = Math.round(S / T);
+  // límite negro/blanco, una curva suave: la panza (sen(2πu) < −0,3) y, hacia la punta, cada vez más arriba; la punta
+  // entera negra. Como en un orbitador, las losetas que la cruzan se cortan a medida: el borde no escalona.
+  const bndAt = (v: number) => { const t = Math.min(1, Math.max(0, (v - 0.5) / 0.45)); return v > 0.965 ? 2 : -0.3 + 0.95 * t * t * (3 - 2 * t); };
+  const blackPath = (x: CanvasRenderingContext2D) => {
+    // en cada fila de píxeles, negro para u en (½ − a, 1 + a) (mod 1), con a = asen(límite)/2π
+    const edge = (y: number) => { const b = bndAt(1 - y / H); return b >= 1 ? 0.25 : Math.asin(Math.max(-1, b)) / (2 * Math.PI); };
+    x.beginPath();
+    for (const part of [0, 1]) {
+      const pts: [number, number][] = [];
+      for (let y = 0; y <= H; y += 4) { const a = edge(y); pts.push(part === 0 ? [(0.5 - a) * W, y] : [-W, y]); }
+      for (let y = H; y >= 0; y -= 4) { const a = edge(y); pts.push(part === 0 ? [Math.min(1 + a, 1) * W, y] : [Math.max(a, -1) * W, y]); }
+      x.moveTo(pts[0][0], pts[0][1]); for (const [px, py] of pts.slice(1)) x.lineTo(px, py); x.closePath();
+    }
+  };
+  map.x.fillStyle = '#26272a'; map.x.fillRect(0, 0, W, H); bump.x.fillStyle = '#000'; bump.x.fillRect(0, 0, W, H);
+  // dos pasadas por las mismas losetas: blancas en todo el morro y, recortadas por la región negra, las negras
+  const layout: { x: number; y: number; w: number; h: number; k: number; odd: boolean; hgt: number }[] = [];
+  for (let j = 0; j < rows; j++) {
+    const v0 = j / rows, v1 = (j + 1) / rows, v = (v0 + v1) / 2;
+    const cols = Math.max(4, Math.round((2 * Math.PI * radiusAt(v * S)) / T)), off = r();
+    const y = Math.round((1 - v1) * H), hh = Math.round((1 - v0) * H) - y;
+    for (let i = 0; i < cols; i++) {
+      const x0 = Math.round(((i + off) / cols) * W), ww = Math.round(((i + 1 + off) / cols) * W) - x0;
+      const k = r(), odd = r() < 0.04, hgt = 200 + Math.floor(r() * 30);
+      for (const dx of [0, -W]) if (x0 + dx < W && x0 + dx + ww > 0) layout.push({ x: x0 + dx, y, w: ww, h: hh, k, odd, hgt });
+    }
   }
+  for (const black of [false, true]) {
+    if (black) { map.x.save(); blackPath(map.x); map.x.clip(); }
+    for (const t of layout) {
+      const g = black ? (t.odd ? 46 : 22) + t.k * 10 : (t.odd ? 196 : 216) + t.k * (t.odd ? 10 : 16);
+      map.x.fillStyle = black ? `rgb(${g},${g + 1},${g + 3})` : `rgb(${g},${g},${g - 3})`; map.x.fillRect(t.x, t.y, t.w, t.h);
+      // juntas: el relleno entre losetas es gris claro en las blancas (de lejos no forma una grilla)
+      map.x.fillStyle = black ? 'rgba(6,6,7,0.85)' : 'rgba(158,160,162,0.5)';
+      map.x.fillRect(t.x, t.y, t.w, 2); map.x.fillRect(t.x, t.y, 2, t.h);
+    }
+    if (black) {
+      map.x.restore();
+      // el corte de las losetas sobre el límite: una junta que sigue la curva
+      map.x.save(); blackPath(map.x); map.x.strokeStyle = 'rgba(20,20,22,0.9)'; map.x.lineWidth = 2; map.x.stroke(); map.x.restore();
+    }
+  }
+  for (const t of layout) { bump.x.fillStyle = `rgb(${t.hgt},0,0)`; bump.x.fillRect(t.x + 2, t.y + 2, t.w - 2, t.h - 2); }
   // quemado del frenado aerodinámico: un velo pardo sobre las negras cerca de la punta y en la panza
   for (let k = 0; k < 900; k++) { const u = r(), v = 0.6 + r() * 0.4, s = Math.sin(u * Math.PI * 2); if (s > -0.2 && v < 0.95) continue; map.x.fillStyle = `rgba(70,58,46,${0.05 + r() * 0.08})`; map.x.beginPath(); map.x.arc(u * W, (1 - v) * H, 4 + r() * 18, 0, 7); map.x.fill(); }
   const tMap = new THREE.CanvasTexture(map.c); tMap.colorSpace = THREE.SRGBColorSpace; tMap.anisotropy = 8;
@@ -103,7 +154,7 @@ export function buildHorneroExterior(): ShipExterior {
   const hullT = hullPaintPBR();
   const hullTex = (ru: number, rv: number) => { const t = hullPaintPBR(); for (const x of [t.map, t.normal, t.orm]) { x.wrapS = x.wrapT = THREE.RepeatWrapping; x.repeat.set(ru, rv); } return t; };
   const paint = (t: ReturnType<typeof hullPaintPBR>, hex = 0xffffff) => new THREE.MeshStandardMaterial({ color: hex, map: t.map, normalMap: t.normal, normalScale: new THREE.Vector2(1, 1), roughnessMap: t.orm, metalnessMap: t.orm, roughness: 1, metalness: 1 });
-  const tiles = tileSkin();
+  const tiles = tileSkin(NOSE_ST);
   const M = {
     hull: paint(hullT),
     // módulo habitable: la pintura con la tesela a escala (13,8 m de vuelta, 4 m de largo)
@@ -166,11 +217,7 @@ export function buildHorneroExterior(): ShipExterior {
 
   // ══════════════ 1 · Morro de cabina ══════════════
   // del habitáculo (r 2,2) a la punta: el lomo baja por debajo de las ventanas y la nariz se redondea
-  const noseSt: Station[] = [
-    { x: HAB_X1, r: HAB_R }, { x: 11.4, r: 2.12, top: 2.22, bot: 2.1 }, { x: 12.6, r: 1.82, top: 2.2, bot: 1.9, n: 2.3 },
-    { x: 13.4, r: 1.62, top: 1.36, bot: 1.78, n: 2.6 }, { x: 14.4, r: 1.48, top: 1.3, bot: 1.62, n: 2.6 }, { x: 15.0, r: 1.32, top: 1.18, bot: 1.46, n: 2.4 },
-    { x: 15.45, r: 1.08, top: 0.92, bot: 1.18 }, { x: 15.75, r: 0.78, top: 0.62, bot: 0.86 }, { x: 15.93, r: 0.42, top: 0.32, bot: 0.48 }, { x: 16.0, r: 0.04, top: 0.03, bot: 0.04 },
-  ];
+  const noseSt = NOSE_ST;
   const noseMesh = add(new THREE.Mesh(noseLoft(noseSt), M.nose));
   // cabina: el poliedro convexo de las ventanas (seis en fila, en ángulo, y dos cenitales), con pies hundidos en el lomo (todos del lado
   // de adentro de cada vidrio: si no, el casco tapa el vidrio)
@@ -218,21 +265,39 @@ export function buildHorneroExterior(): ShipExterior {
   // collar de acople en la punta (eje de la nave), hundido en la nariz
   { cylX(16.06, 15.86, 0.36, 0.4, M.gold, 32, true); ringAt(16.06, 0.35, 0.035, M.alu);
     const cap = new THREE.Mesh(new THREE.CircleGeometry(0.34, 32), M.darkAlu); cap.rotation.y = Math.PI / 2; cap.position.set(16.05, 0, 0); add(cap); }
-  // puertos del RCS de proa: bocas oscuras en las losetas (a los costados, arriba y abajo de la nariz)
+  // puertos del RCS de proa: bocas en las losetas (a los costados, arriba y abajo de la nariz), como el módulo de RCS
+  // delantero de un orbitador: la tobera hundida, con su aro de inconel. Cada boca se apoya sobre la superficie del
+  // morro en su x (el loft es lineal entre secciones). (Antes se tomaba el radio de la sección de x = 15,45 y se corría
+  // la boca hasta medio metro hacia atrás, donde el morro es más ancho: quedaba enterrada en el casco y el chorro salía
+  // de las losetas, sin propulsor a la vista.)
   const rcsNozzles: { p: V; d: V }[] = [];
   {
-    const st = noseSt[6];   // x 15,45
+    const surfAt = (x: number, a: number): V => {
+      let i = 0; while (i < noseSt.length - 2 && noseSt[i + 1].x < x) i++;
+      const s0 = noseSt[i], s1 = noseSt[i + 1], k = (x - s0.x) / (s1.x - s0.x);
+      const [y0, z0] = sectionPoint(s0, a), [y1, z1] = sectionPoint(s1, a);
+      return V3(x, y0 + (y1 - y0) * k, z0 + (z1 - z0) * k);
+    };
     const portMat = new THREE.MeshStandardMaterial({ color: 0x050506, roughness: 0.9 });
-    const port = (a: number, dx: number, d: V) => {
-      const [y, z] = sectionPoint(st, a), p = V3(st.x - dx, y * 1.04, z * 1.04);
-      const n = V3(0, y, z).normalize();
-      const disc = new THREE.Mesh(new THREE.CircleGeometry(0.075, 16), portMat); disc.position.copy(p).addScaledVector(n, 0.004); disc.quaternion.setFromUnitVectors(V3(0, 0, 1), n); add(disc);
+    const rimMat = new THREE.MeshStandardMaterial({ color: 0x8c857a, roughness: 0.45, metalness: 0.8 });
+    const scorchMat = new THREE.MeshBasicMaterial({ color: 0x2a2018, transparent: true, opacity: 0.35, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
+    const port = (a: number, x: number, d: V) => {
+      const p = surfAt(x, a);
+      // normal de la superficie: producto de las tangentes alrededor y a lo largo
+      const ta = surfAt(x, a + 0.01).sub(surfAt(x, a - 0.01)), tx = surfAt(x + 0.02, a).sub(surfAt(x - 0.02, a));
+      const n = new THREE.Vector3().crossVectors(tx, ta).normalize(); if (n.dot(V3(0, p.y, p.z)) < 0) n.negate();
+      const q = new THREE.Quaternion().setFromUnitVectors(V3(0, 0, 1), n);
+      const disc = new THREE.Mesh(new THREE.CircleGeometry(0.075, 20), portMat); disc.position.copy(p).addScaledVector(n, 0.006); disc.quaternion.copy(q); add(disc);
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.082, 0.012, 6, 24), rimMat); rim.position.copy(p).addScaledVector(n, 0.008); rim.quaternion.copy(q); add(rim);
+      // hollín del escape alrededor de la boca, corrido hacia donde sale el chorro
+      const sc = new THREE.Mesh(new THREE.CircleGeometry(0.16, 20), scorchMat); sc.position.copy(p).addScaledVector(n, 0.004).addScaledVector(d, 0.04); sc.quaternion.copy(q); add(sc);
       rcsNozzles.push({ p: p.clone().addScaledVector(n, 0.02), d });
     };
+    const X0 = noseSt[6].x;   // 15,45
     for (const s of [1, -1]) {
-      for (const dx of [0.28, 0.48]) port(s > 0 ? 0.25 : Math.PI - 0.25, dx, V3(0, s, 0));      // guiñada
-      for (const dx of [0.28, 0.48]) port(s > 0 ? 1.15 : Math.PI - 1.15, dx, V3(0, 0, 1));      // cabeceo, arriba
-      for (const dx of [0.28, 0.48]) port(s > 0 ? -1.05 : Math.PI + 1.05, dx, V3(0, 0, -1));    // cabeceo, abajo
+      for (const dx of [0.28, 0.48]) port(s > 0 ? 0.25 : Math.PI - 0.25, X0 - dx, V3(0, s, 0));      // guiñada
+      for (const dx of [0.28, 0.48]) port(s > 0 ? 1.15 : Math.PI - 1.15, X0 - dx, V3(0, 0, 1));      // cabeceo, arriba
+      for (const dx of [0.28, 0.48]) port(s > 0 ? -1.05 : Math.PI + 1.05, X0 - dx, V3(0, 0, -1));    // cabeceo, abajo
     }
   }
 
@@ -346,6 +411,38 @@ export function buildHorneroExterior(): ShipExterior {
     add(strut(p.clone().addScaledVector(radial(a), -SPH_R), V3(x, 0, 0).addScaledVector(radial(a), LONG_R), 0.05, M.truss, 6));
   }
 
+  // ══════════════ 3b · Anillo de pliegue ══════════════
+  // toroide de 5,6 m de radio y 0,4 m de tubo alrededor del arranque del módulo habitable (x = 6,3; delante de las cajas de equipos y de la antena): delante de los domos
+  // de los tanques y del cuadro de proa, así que no encierra nada que se mueva; visto de frente deja adentro el haz de
+  // tanques, como el de la Golondrina. 24 bobinas de cobre en carcasas de titanio pintado en grafito (la misma piel que
+  // los anillos de la Golondrina y la Albatros), tomado por ocho puntales a los vértices del octógono del cuadro de proa
+  // y cuatro rayos al anillo de unión del módulo. La junta brilla durante la formación y el tránsito.
+  const { RING_X, RING_R, RING_TUBE } = HOR;
+  const ringT = ringPBR();
+  for (const x of [ringT.map, ringT.normal, ringT.orm]) x.offset.x = 0.5 / 24;
+  const ringCase = new THREE.MeshStandardMaterial({ color: 0x6a6f78, map: ringT.map, normalMap: ringT.normal, roughnessMap: ringT.orm, metalnessMap: ringT.orm, roughness: 1, metalness: 0.45 });
+  const ringSeamMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0x9a7dff).multiplyScalar(1.6), transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+  {
+    const tor = new THREE.Mesh(new THREE.TorusGeometry(RING_R, RING_TUBE, 22, 128), ringCase); tor.rotation.y = Math.PI / 2; tor.position.x = RING_X; add(tor);
+    const coilT = coilPBR();
+    const coilMat = new THREE.MeshStandardMaterial({ map: coilT.map, normalMap: coilT.normal, roughnessMap: coilT.orm, metalnessMap: coilT.orm, roughness: 1, metalness: 1 });
+    for (let k = 0; k < 24; k++) {
+      const a = (k / 24) * Math.PI * 2 + Math.PI / 24, d = radial(a);
+      const coil = new THREE.Mesh(new THREE.TorusGeometry(RING_TUBE + 0.06, 0.07, 10, 28), coilMat);   // bobina que abraza el tubo
+      coil.position.set(RING_X, 0, 0).addScaledVector(d, RING_R); coil.quaternion.setFromUnitVectors(V3(0, 0, 1), new THREE.Vector3().crossVectors(V3(1, 0, 0), d)); add(coil);
+    }
+    const seam = new THREE.Mesh(new THREE.TorusGeometry(RING_R + RING_TUBE * 0.62, 0.06, 8, 160), ringSeamMat); seam.rotation.y = Math.PI / 2; seam.position.x = RING_X; g.add(seam);
+    // puntales a los vértices del octógono del cuadro de proa (R 4,9 en x = TRUSS_X1) y abrazaderas sobre el tubo
+    for (let k = 0; k < 8; k++) {
+      const d = radial((k / 8) * Math.PI * 2 + Math.PI / 8);
+      add(strut(V3(TRUSS_X1, 0, 0).addScaledVector(d, 4.9), V3(RING_X - RING_TUBE * 0.5, 0, 0).addScaledVector(d, RING_R - RING_TUBE * 0.6), 0.07, M.truss, 8));
+      const clamp = new THREE.Mesh(roundedBoxGeometry(0.32, 0.3, 0.3, 2, 0.04), M.darkAlu); clamp.position.set(RING_X - RING_TUBE * 0.55, 0, 0).addScaledVector(d, RING_R - RING_TUBE * 0.5); add(clamp);
+    }
+    // rayos al módulo habitable, en los ejes (entre los tanques), y su anillo de unión
+    ringAt(RING_X, HAB_R + 0.03, 0.06, M.darkAlu);
+    for (const a of longA) add(strut(V3(RING_X, 0, 0).addScaledVector(radial(a), HAB_R + 0.05), V3(RING_X, 0, 0).addScaledVector(radial(a), RING_R - RING_TUBE), 0.06, M.graphite, 8));
+  }
+
   // ══════════════ 4 · Alas de radiadores (acordeón de tres paneles por lado) ══════════════
   // panel 0, el de la raíz: circuito de cabina; paneles 1 y 2: primario (2 × 22 m² por ala). Plegadas, quedan de pie
   // contra la celosía, por fuera de los tanques; desplegadas, en el plano z = 0
@@ -457,7 +554,7 @@ export function buildHorneroExterior(): ShipExterior {
             env *= 0.35 + 1.3 * tu * tu;
           }
           vec3 ce = mix(vec3(0.34, 0.44, 1.0), vec3(0.62, 0.33, 0.95), smoothstep(0.2, 1.0, r / we) * 0.7 + smoothstep(4.0, 16.0, s) * 0.3);
-          acc += (cc * core * 6.5 + vec3(0.75, 0.82, 1.0) * lip * 0.9 + ce * env * 0.11) * dt;
+          acc += (cc * core * ${H2_PLUME.core.toFixed(3)} + vec3(0.75, 0.82, 1.0) * lip * ${H2_PLUME.lip.toFixed(3)} + ce * env * ${H2_PLUME.env.toFixed(3)}) * dt;
         }
         acc *= uT * 0.85;
         acc /= 1.0 + 0.06 * max(acc.r, max(acc.g, acc.b));
@@ -496,7 +593,7 @@ export function buildHorneroExterior(): ShipExterior {
       }
     }
   }
-  const { group: jets, list: jetList } = makeRcsJets(rcsNozzles, { re: 0.1, len: 3.4, gain: 5 });
+  const { group: jets, list: jetList } = makeRcsJets(rcsNozzles, { re: 0.1, len: 5.0, gain: 5 });
 
   // ══════════════ 7 · Rótulos: nombre, matrícula, bandera y avisos en castellano ══════════════
   {
@@ -570,7 +667,7 @@ export function buildHorneroExterior(): ShipExterior {
   let nozzleHeat = IDLE_HEAT, radDeploy = 0, firstUpdate = true, camPos = new THREE.Vector3();
   const ENV_K = new Map<THREE.Material, number>([
     [M.alu, 1.0], [M.darkAlu, 0.9], [M.truss, 0.9], [M.ti, 1.2], [M.core, 1.1], [M.pipe, 1.2], [M.gold, 1.1], [M.nozzle, 0.6], [M.nozzleIn, 0.7], [M.coreFace, 0.15], [M.canopy, 1.6],
-    [M.hull, 0.35], [M.hab, 0.35], [M.engine, 0.35], [M.nose, 0.3], [M.tileBlack, 0.2], [M.tank, 0.25], [M.rad, 0.45], [M.graphite, 0.35], [M.black, 0.25], [M.stripe, 0.3],
+    [M.hull, 0.35], [M.hab, 0.35], [ringCase, 0.6], [M.engine, 0.35], [M.nose, 0.3], [M.tileBlack, 0.2], [M.tank, 0.25], [M.rad, 0.45], [M.graphite, 0.35], [M.black, 0.25], [M.stripe, 0.3],
   ]);
   const camWorld = new THREE.Vector3(), tmpV = new THREE.Vector3();
   // acordeón: primero la raíz gira de pie a horizontal; después se abren los pliegues
@@ -605,6 +702,13 @@ export function buildHorneroExterior(): ShipExterior {
     updateJets(sim: Simulation, dt: number, now: number, cam: THREE.Vector3) { updateRcsJets(jets, jetList, sim, dt, now, cam); },
     update(sim: Simulation, dt: number, now: number) {
       const s = sim.ship, act = sim.lastAct;
+      // anillo de pliegue: la junta brilla con la energía de formación y queda latiendo en el tránsito; en reposo, las
+      // bobinas quedan en espera y la junta respira un violeta tenue (como en la Albatros)
+      { const ph = sim.warp.phase, form = ph === 'forming' ? Math.min(1, sim.warp.formEnergyPaid / WARP.formationEnergy) : 0;
+        const standby = 0.3 + 0.06 * Math.sin(now * 0.8);
+        const k = ph === 'transit' ? 0.85 + 0.15 * Math.sin(now * 2.1) : Math.max(standby, form * (0.75 + 0.25 * Math.sin(now * 9 * (0.4 + form))));
+        ringSeamMat.opacity += (k - ringSeamMat.opacity) * Math.min(1, dt * 4);
+        ringCase.emissive.setRGB(0.012 * ringSeamMat.opacity, 0.008 * ringSeamMat.opacity, 0.03 * ringSeamMat.opacity); }
       // alas: se despliegan en ≈ 40 s (motores de paso; el acordeón como el de la Albatros)
       if (firstUpdate) { radDeploy = s.radDeployed ? 1 : 0; firstUpdate = false; }
       const goal = s.radDeployed ? 1 : 0;
@@ -626,7 +730,7 @@ export function buildHorneroExterior(): ShipExterior {
         pm.uniforms.uCam.value.copy(p.worldToLocal(tmpV.copy(camWorld)));
       }
       exitMat.opacity = tv * (0.88 + 0.12 * Math.sin(now * 13));
-      plumeLight.intensity = tv * 160; plumeLight.visible = tv > 0;
+      plumeLight.intensity = tv * 65; plumeLight.visible = tv > 0;
       // antena: apunta a casa (en otro sistema, a la estrella de casa)
       let homeW: THREE.Vector3 | null = null;
       const hm = sim.home;

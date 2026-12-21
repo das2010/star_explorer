@@ -1188,3 +1188,12 @@ ${radiator ? `{
   mat.customProgramCacheKey = () => pk() + '|look3' + macro + '|' + macroFreq + '|' + weather + '|' + heat + (ao ? '|ao' : '') + (radiator ? '|rad' : '');
   mat.needsUpdate = true;
 }
+
+/**
+ * Emisión de las plumas de hidrógeno de los motores térmicos (exterior.ts, hornero.ts, albatros.ts): pesos del núcleo,
+ * de la capa de mezcla del labio y de la envolvente. El H₂ a ≈ 2700 K casi no emite en el visible: en el vacío la pluma
+ * de un motor térmico nuclear es un resplandor tenue pegado a la boca que se pierde en pocos metros, no un chorro
+ * blanco largo. (Antes el núcleo pesaba 6,5 y la envolvente 0,11: de costado se leía como la llama de un cohete
+ * químico en el aire.)
+ */
+export const H2_PLUME = { core: 1.4, lip: 0.6, env: 0.016 };

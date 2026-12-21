@@ -62,6 +62,14 @@ const FRAG = /* glsl */`#include <common>
     float c = q.y / max(r, 1e-5);
     return pow(max((c - CLIM) / (1.0 - CLIM), 0.0), 6.9);
   }
+  // la pluma real se diluye sin borde; el volumen donde se integra sí lo tiene (la tapa del fondo a uL y la pared del
+  // tronco de cono). Sin esto la densidad, que a uL todavía no es cero, se cortaba ahí en una línea recta: se apaga a
+  // lo largo desde la mitad del volumen y a lo ancho en el último cuarto antes de la pared
+  float edgeFade(vec3 p){
+    float ax = 1.0 - smoothstep(0.45 * uL, 0.97 * uL, p.y);
+    float wall = mix(uRb, uW, clamp(p.y / uL, 0.0, 1.0));
+    return ax * (1.0 - smoothstep(0.7, 0.98, length(p.xz) / wall));
+  }
   // densidad de la bocanada de arranque: gotitas en un frente que se aleja de la boca, más abierto que el gas y grumoso
   float puffDens(vec3 q){
     float r = length(q), th = acos(clamp(q.y / max(r, 1e-5), -1.0, 1.0));
@@ -88,18 +96,19 @@ const FRAG = /* glsl */`#include <common>
     // Pluma: densidad = re² / (r² + 0,36 re²) · perfil angular. A lo largo del rayo, r² + 0,36 re² = D² + (t − tc)²,
     // con tc el punto más cercano a la fuente: con el cambio t = tc + D·tan φ la parte radial se integra exacta
     // (dt / (D² + (t−tc)²) = dφ / D) y sólo queda promediar el perfil angular en φ, que es suave: alcanzan 6 muestras
-    // (sin ruido ni titileo del núcleo, y un orden de magnitud más barato que marchar el rayo a paso fijo)
+    // (sin ruido ni titileo del núcleo, y un orden de magnitud más barato que marchar el rayo a paso fijo; 8 con el
+    // desvanecido de los bordes, para que la cola no escalone)
     vec3 src = vec3(0.0, -uRe * 0.8, 0.0);
     float tc = dot(src - ro, rd);
     vec3 pc = ro + rd * tc - src;
     float D = sqrt(dot(pc, pc) + 0.36 * uRe * uRe);
     float p0 = atan((ta - tc) / D), p1 = atan((tb - tc) / D);
     float cS = 0.0, cE = 0.0, cP = 0.0;
-    const int K = 6;
+    const int K = 8;
     for (int k = 0; k < K; k++) {
       float t = tc + D * tan(mix(p0, p1, (float(k) + 0.5) / float(K)));
       vec3 q = ro + rd * t - src; float r = length(q);
-      float f = angular(q, r);
+      float f = angular(q, r) * edgeFade(q + src);
       cS += f; cE += f * exp(-r / (uRe * 3.0));                       // gas caliente: sólo junto a la boca
     }
     float w = uRe * uRe * (p1 - p0) / (D * float(K));
@@ -109,7 +118,7 @@ const FRAG = /* glsl */`#include <common>
       float jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
       const int NP = 10;
       float dt = (tb - ta) / float(NP);
-      for (int i = 0; i < NP; i++) cP += puffDens(ro + rd * (ta + (float(i) + jit) * dt) - src) * dt;
+      for (int i = 0; i < NP; i++) { vec3 pp = ro + rd * (ta + (float(i) + jit) * dt); cP += puffDens(pp - src) * edgeFade(pp) * dt; }
       cP *= uPuff;
     }
     // dispersión hacia adelante (Henyey-Greenstein, g = 0,6) de la luz del Sol, más un poco isótropa

@@ -484,18 +484,25 @@ vec3 microStars(vec3 d, float dens){
 }
 void main(){
   // plegado del espacio (foldSpace.ts): se ve la dirección deformada; el brillo, con el factor Doppler
+  // en el tránsito el cielo fluye de proa a popa: dos tomas corridas a lo largo del eje que se turnan (cada una vuelve a
+  // empezar cuando no pesa), así corre sin fin y sin deformarse cada vez más
   float fD;
-  vec3 d = foldInv(normalize(vDir), fD);
+  vec3 v0 = normalize(vDir);
+  vec3 d = foldInv(v0, (uFoldPhase - 0.5) * uFoldSlide, fD);
   vec3 sky = textureCube(uCube, d).rgb;
+  if (uFoldSlide > 0.0) {
+    float fD2; vec3 dB = foldInv(v0, (fract(uFoldPhase + 0.5) - 0.5) * uFoldSlide, fD2);
+    sky = mix(textureCube(uCube, dB).rgb, sky, 1.0 - abs(2.0 * uFoldPhase - 1.0));
+  }
   vec3 c = sky;
-  if (uMicro > 0.0) {
+  if (uMicro > 0.0 && uFoldSlide <= 0.0) {   // (en movimiento, el grano estelar de un píxel sólo titila)
     // densidad local: brillo del cubo en un nivel de mip grueso (≈ 1°), así las estrellas siguen a las nubes estelares
     vec3 sm = textureCube(uCube, d, 4.0).rgb;
     float dens = clamp(dot(sm, vec3(0.3, 0.55, 0.15)) / 0.035, 0.0, 1.0);
     c += microStars(d, dens) * uMicro * (0.45 + 0.95 * dens);
   }
   // adentro de la esfera, apenas más claro; afuera, casi negro (y todo el fondo difuso más tenue: se ven las estrellas)
-  c *= min(pow(fD, 1.5), 1.6) * (1.0 - uFoldDim * mix(0.5, 1.0, foldOutside(normalize(vDir))));
+  c *= min(pow(max(fD, 0.0), 1.5), uFoldSlide > 0.0 ? 3.0 : 1.6) * (1.0 - uFoldDim * mix(uFoldDimIn, 1.0, foldOutside(v0)));
   c = untoe(c * uColor, uToe);
   gl_FragColor = vec4(c, 1.0);
   #include <colorspace_fragment>
@@ -693,7 +700,7 @@ function bakeDensity(renderer: THREE.WebGLRenderer, b: DensityBake) {
 // en el color de su temperatura alrededor de un núcleo saturado a blanco) y aparecen puntas de difracción tenues. Nada de
 // tamaño geométrico por estrella ni de centelleo (en el vacío no hay turbulencia).
 const STAR_VERT = /* glsl */`
-uniform float uScale; uniform float uBright;
+uniform float uScale; uniform float uBright; uniform float uImg;
 attribute float mag;
 varying vec3 vC; varying float vE; varying float vSize; varying float vSig; varying float vRho; varying float vSpk;
 ${FOLD_GLSL}
@@ -701,7 +708,7 @@ void main(){
   // plegado del espacio (foldSpace.ts): cada estrella se corre a la dirección deformada y su brillo sigue al factor Doppler
   vec4 wp = modelMatrix * vec4(position, 1.0);
   float fD, wl = length(wp.xyz);
-  vec3 fd = foldFwd(wp.xyz / wl, fD);
+  vec3 fd = foldFwd(wp.xyz / wl, uImg, fD);
   vec4 mv = viewMatrix * vec4(fd * wl, 1.0);
   gl_Position = projectionMatrix * mv;
   float s = max(0.7, uScale);
@@ -795,12 +802,18 @@ export function starFieldPoints(data: StarFieldData, pixelRatio: number): THREE.
   const mat = new THREE.ShaderMaterial({
     // con prueba de profundidad: los planetas y la nave tapan las estrellas (que están "en el infinito", sin escribir profundidad)
     vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-    uniforms: { uScale: { value: pixelRatio }, uBright: { value: 1 }, uToe: { value: 0 }, ...FOLD_U },
+    uniforms: { uScale: { value: pixelRatio }, uBright: { value: 1 }, uToe: { value: 0 }, uImg: { value: 0 }, ...FOLD_U },
     vertexShader: STAR_VERT, fragmentShader: STAR_FRAG,
   });
   const pts = new THREE.Points(g, mat);
   pts.frustumCulled = false;
   pts.renderOrder = -10;
+  // la imagen secundaria de cada estrella en la lente de la burbuja (sólo en la vista externa del plegado: scene.ts la
+  // prende): los mismos datos y uniformes, el mismo programa
+  const mat2 = mat.clone(); mat2.uniforms = { ...mat.uniforms, uImg: { value: 1 } };
+  const img = new THREE.Points(g, mat2);
+  img.frustumCulled = false; img.renderOrder = -10; img.visible = false; pts.add(img);
+  mat.addEventListener('dispose', () => mat2.dispose());
   return pts;
 }
 

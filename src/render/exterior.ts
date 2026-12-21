@@ -11,7 +11,7 @@ import { DecalGeometry } from 'three/addons/geometries/DecalGeometry.js';
 import { mergeStatic } from './merge.ts';
 import { lampFlicker, LAMP_K, pointLamp, markerLights, type Marker } from './artificialLight.ts';
 import { tankBoilRate } from '../ship/ship.ts';
-import { microDetail, shieldTextures, carbonTextures, dishTexture, stencilAtlas, hullPaintPBR, foilPBR, radiatorPBR, nozzleOuterPBR, heatGlow, ringPBR, coilPBR, betaClothG, mliWrinklePBR, radiatorFaceG, nozzleHeatProfileG, shipLook, shipLookUniforms, SOOT_N } from './exteriorFx.ts';
+import { microDetail, shieldTextures, carbonTextures, dishTexture, stencilAtlas, hullPaintPBR, foilPBR, radiatorPBR, nozzleOuterPBR, heatGlow, ringPBR, coilPBR, betaClothG, mliWrinklePBR, radiatorFaceG, nozzleHeatProfileG, shipLook, shipLookUniforms, SOOT_N, H2_PLUME } from './exteriorFx.ts';
 import { mergeGeometries as mergeGeoms } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Simulation } from '../sim/simulation.ts';
 import { SHIP } from '../ship/config.ts';
@@ -1095,7 +1095,7 @@ export function buildShipExterior(): ShipExterior {
             env *= 0.35 + 1.3 * tu * tu;
           }
           vec3 ce = mix(vec3(0.34, 0.44, 1.0), vec3(0.62, 0.33, 0.95), smoothstep(0.2, 1.0, r / we) * 0.7 + smoothstep(4.0, 16.0, s) * 0.3);
-          acc += (cc * core * 6.5 + vec3(0.75, 0.82, 1.0) * lip * 0.9 + ce * env * 0.11) * dt;
+          acc += (cc * core * ${H2_PLUME.core.toFixed(3)} + vec3(0.75, 0.82, 1.0) * lip * ${H2_PLUME.lip.toFixed(3)} + ce * env * ${H2_PLUME.env.toFixed(3)}) * dt;
         }
         acc *= uT;
         acc /= 1.0 + 0.06 * max(acc.r, max(acc.g, acc.b));   // techo suave: mirando por el eje no explota
@@ -1385,7 +1385,7 @@ export function buildShipExterior(): ShipExterior {
   }
   // chorros del RCS: pluma de hidracina integrada en volumen (ver rcsJet.ts). Van en un grupo aparte (visible también
   // desde la cabina, donde el casco no se dibuja). Boca de 6,6 cm de radio.
-  const { group: jets, list: jetList } = makeRcsJets(rcsNozzles, { re: 0.066, len: 2.4, gain: 5 });
+  const { group: jets, list: jetList } = makeRcsJets(rcsNozzles, { re: 0.066, len: 3.5, gain: 5 });
 
   // ── 7 · antenas, sensores y luces ──
   // antena de alta ganancia (2,4 m) en un mástil con cardán: apunta a Umbral / al sistema de origen
@@ -1927,7 +1927,7 @@ export function buildShipExterior(): ShipExterior {
       (exitGlow.material as THREE.SpriteMaterial).opacity = tv * 0.28 * axialK * lampFlicker(sim.t, 'exitGlow', 13, 0.08);
       // luz de la campana incandescente (sigue al calor, también al enfriarse) y del chorro (sólo con empuje)
       plumeLight.intensity = 45 * nozzleHeat * nozzleHeat; plumeLight.visible = nozzleHeat > 0.05;   // apagada no cuesta
-      jetLight.intensity = 16 * tv * (0.95 + 0.05 * Math.sin(now * 41)); jetLight.visible = tv > 0;
+      jetLight.intensity = 6 * tv * (0.95 + 0.05 * Math.sin(now * 41)); jetLight.visible = tv > 0;
       // antena de alta ganancia: apunta a casa (la estación de partida en su sistema; si no, hacia su estrella)
       let homeW: THREE.Vector3 | null = null;
       const hm = sim.home;

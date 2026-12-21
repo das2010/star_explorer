@@ -550,6 +550,11 @@ function fractal(A: THREE.Vector3, B: THREE.Vector3, depth: number, rough: numbe
 
 export class WarpTunnel {
   group = new THREE.Group();
+  /** Tránsito con la lente del plegado (warpFold.ts) en vez del túnel: el clima (tormentas, calmas, sacudones) y la
+   *  envolvente del viaje se siguen calculando, porque sacuden la nave y animan la lente, pero el túnel no se dibuja,
+   *  lo de afuera de la burbuja queda a la vista (deformado por la lente) y sólo queda una luz tenue azulada del anillo. */
+  lensMode = true;
+  private active = false;
   /** Destello de las descargas (0…1): ilumina la cabina. */
   flash = 0;
   /** Densidad elegida en los ajustes de partículas (0 apagadas … 1 completas). */
@@ -763,7 +768,7 @@ export class WarpTunnel {
   private open = 0;
   private cullOutside(sc: THREE.Object3D, cam: THREE.Camera) {
     this.restoreOutside();
-    if (!this.group.visible || this.open <= 0) return;
+    if (!this.active || this.open <= 0) return;
     // en todas las pasadas (exterior y cabina): el sol y las demás luces de afuera ceden a la luz del túnel
     const kd = 1 - 0.93 * this.open;
     for (const c of sc.children) {
@@ -771,7 +776,7 @@ export class WarpTunnel {
       if (!l.isLight || l === this.fill || l === this.beam || l === this.fillCab || l === this.beamCab || (l as THREE.AmbientLight).isAmbientLight) continue;
       this.dimmed.push([l, l.intensity]); l.intensity *= kd;
     }
-    if (this.open < 0.5 || cam.layers.mask !== 1) return;
+    if (this.lensMode || this.open < 0.5 || cam.layers.mask !== 1) return;
     for (const c of sc.children) {
       if (c === this.group || !c.visible || (c as THREE.Light).isLight) continue;
       if (c.position.lengthSq() < 1e-6 && Math.abs(c.quaternion.dot(this.shipQ)) > 0.99999) continue;   // la nave
@@ -896,6 +901,7 @@ export class WarpTunnel {
   /** transit: hay tránsito en curso · dt: tiempo real del cuadro (s) · progress: fracción del tramo recorrida. */
   update(transit: boolean, dt: number, shipQ: THREE.Quaternion, progress = 0.5) {
     if (!this.fillIn && this.group.parent) { this.group.parent.add(this.fill, this.beam, this.fillCab, this.beamCab); this.fillIn = true; }
+    this.active = transit;
     if (!transit) { this.fill.intensity = this.beam.intensity = this.fillCab.intensity = this.beamCab.intensity = 0; this.group.visible = false; this.tEnter = -1; this.flash = 0; this.k = 0; this.storm = this.calm = this.stormS = 0; this.jolt = 0; this.wx = { state: 'normal', until: 0 }; return; }
     if (this.tEnter < 0) { this.tEnter = this.t; this.flash = 1; this.nextBolt = this.t + 0.8; this.nextBh = this.t + rnd(18, 45); this.wx = { state: 'normal', until: this.t + rnd(6, 14) }; }
     this.t += dt;
@@ -1054,6 +1060,17 @@ export class WarpTunnel {
       if (diss >= 1) { b.live = false; b.m.visible = false; continue; }
       b.u.uAlpha.value = this.k * Math.min(1, (FAR + 200 - b.p.x) / 600);
       b.u.uTimeL.value = this.t;
+    }
+    if (this.lensMode) {
+      // sin túnel: nada se dibuja ni destella; la luz del anillo de la lente, adelante, tenue y fría
+      this.group.visible = false; this.flash = 0;
+      const lk = Math.min(1, since / 4) * (0.6 + 0.4 * env);
+      this.fill.color.setRGB(0.6, 0.72, 1.0); this.fill.groundColor.setRGB(0.08, 0.12, 0.3);
+      this.fillCab.color.copy(this.fill.color); this.fillCab.groundColor.copy(this.fill.groundColor);
+      this.beam.color.setRGB(0.78, 0.88, 1.0); this.beamCab.color.copy(this.beam.color);
+      this.fill.intensity = 2.2 * lk; this.fillCab.intensity = 1.6 * lk;
+      this.beam.intensity = 1.6 * lk; this.beamCab.intensity = 1.8 * lk;
+      this.lightColor.setRGB(0.6, 0.72, 1.0);
     }
   }
 }
