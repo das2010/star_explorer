@@ -35,10 +35,11 @@ import { buildPlanet, shineColor } from './planets.ts';
 import { buildStar } from './stars.ts';
 import { WarpTunnel } from './warpTunnel.ts';
 import { WarpFold } from './warpFold.ts';
+import { FoldSky } from './foldSky.ts';
 import { foldDir, FOLD_U } from './foldSpace.ts';
 import { transitProgress, transitEnd } from '../ship/warp.ts';
 import type { StarVisual } from './stars.ts';
-import { SkyBackground, computeStarField, starFieldPoints, StarCorona } from './sky.ts';
+import { UNTOE, SkyBackground, computeStarField, starFieldPoints, StarCorona } from './sky.ts';
 import type { PlanetVisual } from './planets.ts';
 import type { StationModel } from './station.ts';
 import { stationOps, thrustLevel, depotSwapSlot } from '../sim/stationOps.ts';
@@ -88,6 +89,8 @@ export class CockpitScene {
   private tunnel = new WarpTunnel();
   /** Plegado del espacio al formar el campo y despliegue al llegar (warpFold.ts). */
   readonly fold = new WarpFold();
+  /** El cielo a través de los pliegues, durante el tránsito (foldSky.ts). */
+  private foldSky = new FoldSky(UNTOE);
   private tmpFoldAxis = new THREE.Vector3(); private tmpFoldDir = new THREE.Vector3();
   private plume: THREE.Mesh | null = null;
   /** Vía Láctea y nebulosas (cubo horneado) y corona/destello de la estrella del sistema (ver sky.ts). */
@@ -373,7 +376,7 @@ export class CockpitScene {
     this.sunHalo = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: 0xffffff, transparent: true, opacity: 0.25, depthWrite: false, blending: THREE.AdditiveBlending }));
     this.scene.add(this.sunHalo);
     // cielo opaco y con renderOrder bajo: se dibuja primero (en el plano lejano), y el sol, los planetas y la estación quedan encima
-    this.scene.add(this.sky.mesh, this.corona.mesh);
+    this.scene.add(this.sky.mesh, this.corona.mesh, this.foldSky.mesh);
     this.scene.add(this.fx.group);
     this.scene.add(this.tunnel.group);
     this.scene.add(this.fold.group);
@@ -1626,7 +1629,12 @@ export class CockpitScene {
     if (scaled) this.renderer.setViewport(0, 0, this.vw * this.vpScale, this.vh * this.vpScale);
     // con búfer propio, todo lo que sigue «en el lienzo» va a él; al terminar entrega la imagen en una textura
     const own = this.mainTarget?.begin() ? this.mainTarget : null;
+    // en tránsito, el cielo y las estrellas se ven a través de los pliegues: su imagen reemplaza a la normal
+    const skyV = this.sky.mesh.visible, starsV = this.stars?.visible ?? false;
+    const lens = this.foldSky.update(this.renderer, this.scene, this.camera, this.sky.mesh, this.stars, this.fold, !this.preloading && (this.fold.k > 0 || this.fold.lensMix > 0), this.renderScale >= 0.95, this.sky.color, this.sky.toe);
+    if (lens >= 1) { this.sky.mesh.visible = false; if (this.stars) this.stars.visible = false; }
     this.passes();
+    this.sky.mesh.visible = skyV; if (this.stars) this.stars.visible = starsV;
     let image: THREE.Texture | null = null;
     if (own) { const b = this.renderer.getDrawingBufferSize(this.tmpV2); image = own.end(Math.max(1, Math.round(b.x * this.vpScale)), Math.max(1, Math.round(b.y * this.vpScale))); }
     // posproceso: recompone la imagen (y la estira si la resolución dinámica la achicó); sin él, sólo el estirado

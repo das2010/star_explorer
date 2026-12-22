@@ -416,7 +416,7 @@ void main(){
 // El posproceso hunde los negros casi negros con un pie de curva c²(1+t)/(c+t) (bien para las sombras de la nave, pero
 // borraría la Vía Láctea y el polvo de estrellas, que viven justo ahí). El cielo y las estrellas salen con la inversa
 // exacta de ese pie: después del posproceso quedan con el brillo calibrado acá.
-const UNTOE = /* glsl */`
+export const UNTOE = /* glsl */`
 vec3 untoe(vec3 y, float t){ y = max(y, 0.0); return t <= 0.0 ? y : (y + sqrt(y * y + 4.0 * (1.0 + t) * t * y)) / (2.0 * (1.0 + t)); }`;
 
 const SKY_VERT = /* glsl */`
@@ -523,6 +523,7 @@ export class SkyBackground {
   private densMap: DensityMap | null = null;
   /** Pie de curva del posproceso que hay que compensar (0 sin posproceso). */
   set toe(t: number) { this.mat.uniforms.uToe.value = t; }
+  get toe() { return this.mat.uniforms.uToe.value as number; }
   constructor() {
     this.mat = new THREE.ShaderMaterial({
       uniforms: { uCube: { value: null }, uColor: { value: this.color }, uMicro: { value: 1 }, uToe: { value: 0 }, ...FOLD_U },
