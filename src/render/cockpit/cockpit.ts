@@ -18,6 +18,8 @@ import { atmosphereOf } from '../../universe/atmosphere.ts';
 
 export const COCKPIT_LAYER = 1;
 const NIGHT_RED = new THREE.Color(0xff3020), FLOOD_DAY = new THREE.Color(0xdfe7f2), DOME_DAY = new THREE.Color(0xd8e4ff), PANEL_DAY = new THREE.Color(0xffd7b0);
+/** Luz del anillo de pliegue: al formar el campo y en tránsito. */
+const WARP_FORM = new THREE.Color(0xa58aff), WARP_TRANSIT = new THREE.Color(0x8fa6ff);
 const ENV_NIGHT = new THREE.Color(1, 0.32, 0.26), ENV_DAY = new THREE.Color(1, 1, 1), MAP_DAY = new THREE.Color(0xffe2c4);
 /** Escalas de las luces interiores: pantallas (por unidad de luminancia media del contenido), parabrisas (por unidad de radiancia del cuerpo que lo llena) y luz de lectura del techo. */
 const MFD_K = 2.4, WIN_K = 2.1, MAP_K = 2.0;
@@ -89,6 +91,7 @@ export class Cockpit {
   sunDirLocal: THREE.Vector3 | null = null;
   /** Destello de las descargas del túnel de pliegue (0…1): la luz violeta de la cabina salta un instante. */
   warpFlash = 0;
+  private warpLit = 0;
   /** Intensidad del túnel a lo largo del tramo (0…1): la luz violeta de la cabina la acompaña. */
   warpEnv = 1;
   /** Estado de los anunciadores (paneles de vidrio de las alas). */
@@ -454,9 +457,13 @@ export class Cockpit {
     L.warn.visible = L.warn.intensity > 0;   // apagada no se evalúa (cambia el número de luces sólo al empezar/terminar la alarma)
     const forming = sim.warp.phase === 'forming', transit = sim.warp.phase === 'transit';
     const wf = forming ? sim.warp.formEnergyPaid / WARP.formationEnergy : 0;
-    L.warp.intensity = forming ? 0.3 + 2.2 * wf * (0.8 + 0.2 * Math.sin(now * 9 * (0.5 + wf))) : transit ? (1.2 + 0.3 * Math.sin(now * 1.7)) * (0.3 + 0.7 * this.warpEnv) + this.warpFlash * 6 : 0;
-    // formación: violeta del anillo; tránsito: la luz cálida del gas del túnel (los rayos la vuelven azulada)
-    if (forming) L.warp.color.setHex(0xa58aff); else if (transit) L.warp.color.setRGB(1.0, 0.62 + 0.25 * Math.min(1, this.warpFlash), 0.35 + 0.65 * Math.min(1, this.warpFlash));
+    // luz del anillo: violeta y cada vez más viva al formar el campo; en tránsito queda fría y respira. Pasa de una a otra
+    // sin escalón
+    const wk = Math.min(1, dt * 1.2);
+    const wWant = forming ? 1.7 * wf * (0.92 + 0.08 * Math.sin(now * 5)) : transit ? (1.2 + 0.3 * Math.sin(now * 1.7)) * (0.3 + 0.7 * this.warpEnv) : 0;
+    this.warpLit += (wWant - this.warpLit) * wk; if (!forming && !transit && this.warpLit < 0.01) this.warpLit = 0;
+    L.warp.intensity = this.warpLit + (transit ? this.warpFlash * 6 : 0);
+    if (forming || transit) L.warp.color.lerp(forming ? WARP_FORM : WARP_TRANSIT, wk);
     L.warp.visible = L.warp.intensity > 0;
     const scrArr = ['target', 'tactical', 'status'].map(id => M.screens.get(id)!);
     // resplandor de las pantallas: del color medio de lo que muestran (medido de a una por vez, lienzo reducido a 8×4)

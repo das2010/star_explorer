@@ -169,8 +169,8 @@ function randomUnit(rng: Rng): Vec3 {
   return norm(v3(rng.gauss(), rng.gauss(), rng.gauss()));
 }
 
-/** Últimos segundos de la formación en que se ve cómo se pliega el espacio (render/warpFold.ts): la aceleración
- *  temporal queda en ×1, así el plegado dura lo mismo en tiempo real a cualquier aceleración. */
+/** Segundos en que se ve cómo se pliega el espacio (render/warpFold.ts): la formación entera. La aceleración temporal
+ *  queda en ×1, así dura lo mismo en tiempo real a cualquier aceleración. */
 export const FOLD_VISUAL_S = 15;
 /** Últimos segundos del tránsito, siempre en tiempo real: la secuencia de salida se ve entera a cualquier aceleración, y
  *  hasta ahí llega el adelanto (Simulation.timeSkip). */

@@ -746,7 +746,7 @@ export class Panels {
       <div class="kv">
         <span class="k">Nivel de partida Φ</span><span>${fmt(sol.phiEntry / 1e6, 3)} MJ/kg</span>
         <span class="k">Distancia</span><span>${sol.distance > 0.01 * LY ? fmt(sol.distance / LY, 3) + ' ly' : fmtKm(sol.distance)}</span>
-        <span class="k">Tránsito</span><span>${fmtDuration(sol.tTransit)} (+90 s de formación)</span>
+        <span class="k">Tránsito</span><span>${fmtDuration(sol.tTransit)} (+15 s de formación)</span>
         <span class="k">Llegada (MT)</span><span>${fmtDate(sol.tArrive)}</span>
         <span class="k">Referencia al llegar</span><span>${esc(sol.refName)}</span>
         <span class="k">Velocidad al llegar</span><span>${fmtSpeed(len(sol.vRel))} rel. ${esc(sol.refName)} (se conserva)</span>

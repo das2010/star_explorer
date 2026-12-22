@@ -21,7 +21,7 @@ import type { ShipState, Controls, Actuation, InstrumentId } from '../ship/ship.
 import { newShip, actuate, stepAttitude, stepSystems, shipMass, zeroControls, thrustAccelInertial, lh2Total, drawLH2, inertia, inertiaMul, gravityGradientTorque, desatOnRails, holdOnRails, attitudeAuthority } from '../ship/ship.ts';
 import type { TidalSource } from '../ship/ship.ts';
 import type { WarpState, WarpPlan } from '../ship/warp.ts';
-import { newWarpState, formationBlockers, beginFormation, stepFormation, resolveExit, transitLoads, tensionReading, transitProgress, holdPower, formationLeft, FOLD_VISUAL_S, EXIT_VISUAL_S, transitEnd } from '../ship/warp.ts';
+import { newWarpState, formationBlockers, beginFormation, stepFormation, resolveExit, transitLoads, tensionReading, transitProgress, holdPower, EXIT_VISUAL_S, transitEnd } from '../ship/warp.ts';
 import { WARP, SHIP, selectShip } from '../ship/config.ts';
 import type { ShipModel } from '../ship/config.ts';
 import type { AutopilotState, NavContext } from '../ship/autopilot.ts';
@@ -437,12 +437,12 @@ export class Simulation {
   }
 
   private warpLimitBase(): { idx: number; why: string } {
-    // topes: ×10 para pilotar a mano con el RCS, acoplar y formar el campo de pliegue; ×1000 para el viaje normal
+    // topes: ×10 para pilotar a mano con el RCS y acoplar; ×1 mientras se forma el campo de pliegue; ×1000 para el viaje normal
     // (encendidos del motor principal, órbitas bajas y cercanías de una estación); sin tope en el crucero lejos de todo
     const X10 = WARP_LEVELS.indexOf(10), X1000 = WARP_LEVELS.indexOf(1000);
     const manual = len(this.pilot.trans) > 0.01 || len(this.pilot.rot) > 0.01;
     const burnSoon = this.ap.burn && this.ap.burn.active && this.t > this.ap.burn.tStart - 120;
-    if (this.warp.phase === 'forming') return formationLeft(this.warp) <= FOLD_VISUAL_S + 0.5 ? { idx: 0, why: 'el espacio se está plegando alrededor de la nave' } : { idx: X10, why: 'se está formando el campo de pliegue' };
+    if (this.warp.phase === 'forming') return { idx: 0, why: 'el espacio se está plegando alrededor de la nave' };
     if (this.warp.phase === 'transit' && this.warp.transit && transitEnd(this.warp.transit) - this.t <= EXIT_VISUAL_S + 0.5) return { idx: 0, why: 'la nave está por salir del pliegue' };
     if (manual) return { idx: X10, why: 'estás pilotando a mano (rotación o RCS)' };
     if (this.ap.trans !== 'off') return { idx: X10, why: 'el asistente está maniobrando con el RCS (aproximación o estación)' };
@@ -717,8 +717,8 @@ export class Simulation {
 
   advance(realDt: number) {
     realDt = Math.min(realDt, 0.1);
-    // el plegado final de la formación va a ×1: la aceleración que había se recuerda y vuelve al entrar en tránsito
-    if (this.warp.phase === 'forming' && formationLeft(this.warp) <= FOLD_VISUAL_S + 0.5) this.foldWarpIdx = Math.max(this.foldWarpIdx, this.warpIdx);
+    // la formación del campo va a ×1: la aceleración que había se recuerda y vuelve al entrar en tránsito
+    if (this.warp.phase === 'forming') this.foldWarpIdx = Math.max(this.foldWarpIdx, this.warpIdx);
     if (this.warpIdx > this.maxWarpIdx()) this.warpIdx = this.maxWarpIdx();
     let remaining = realDt * this.warpLevel;
     // un cuadro muy acelerado no se pasa de largo la salida del pliegue: frena donde empiezan los segundos en tiempo real
@@ -739,7 +739,7 @@ export class Simulation {
     updateMission(this.mission, this);
     econTick(this);
   }
-  /** Aceleración temporal que había antes del plegado final de la formación (0: ninguna pendiente). */
+  /** Aceleración temporal que había antes de la formación (0: ninguna pendiente). */
   private foldWarpIdx = 0;
 
   private substepMax(): number {
@@ -1587,7 +1587,7 @@ export class Simulation {
     if (bl.length) { this.say('aviso', `No se puede formar el campo: ${bl.join(' ')}`); return false; }
     this.ap.point = 'killrot';
     beginFormation(this.warp, this.u, this.ship, this.t);
-    this.say('info', 'Formación del campo: 90 s. Mantené la nave quieta y el motor apagado.');
+    this.say('info', 'Formación del campo: 15 s. Mantené la nave quieta y el motor apagado.');
     return true;
   }
 

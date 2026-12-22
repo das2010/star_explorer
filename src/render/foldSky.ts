@@ -1,4 +1,4 @@
-// El cielo visto a través del espacio plegado, durante el tránsito (ficción del motor; la óptica es la de verdad).
+// El cielo visto a través del espacio plegado, desde que empieza a formarse el campo hasta la llegada (ficción del motor; la óptica es la de verdad).
 // Nada de lo que se ve está dibujado encima: es el cielo del sistema de partida, con sus estrellas, horneado en un cubo y
 // mirado a través de una sucesión de lentes gravitatorias. Por eso las estrellas se estiran en arcos, se repiten, se dan
 // vuelta y forman anillos de Einstein: salen solos de la geometría, como en la foto de un cúmulo de galaxias.
@@ -29,7 +29,7 @@ void main(){
   #endif
 }`;
 const FRAG = /* glsl */`
-uniform samplerCube uCube; uniform vec3 uColor; uniform float uToe, uMix, uAmp, uRun, uStorm, uGain, uAft, uVeil;
+uniform samplerCube uCube; uniform vec3 uColor; uniform float uToe, uMix, uAmp, uRun, uStorm, uGain, uAft, uVeil, uDeg, uBod; uniform samplerCube uBodies;
 varying vec3 vDir;
 ${FOLD_GLSL}
 UNTOE_GLSL
@@ -81,16 +81,24 @@ void main(){
   vec3 c = textureCube(uCube, dir).rgb;
   // el cielo muy comprimido promedia miles de estrellas en un velo parejo: se hunde (antes de aclarar nada), y quedan
   // los arcos sobre negro
-  float l = dot(c, vec3(0.3, 0.55, 0.15)); c *= l * l / (l * l + uVeil);
-  c *= uGain * D * vis * exp(vec3(0.8, 1.0, 1.24) * sh);
-  c = c / (1.0 + 0.35 * max(c.r, max(c.g, c.b)));   // hombro: lo muy junto no se quema a blanco
+  float l = dot(c, vec3(0.3, 0.55, 0.15)); c *= mix(1.0, l * l / (l * l + uVeil), uDeg);
+  c *= mix(1.0, uGain, uDeg) * D * vis * exp(vec3(0.8, 1.0, 1.24) * sh);
+  c = c / (1.0 + 0.35 * uDeg * max(c.r, max(c.g, c.b)));   // hombro: lo muy junto no se quema a blanco
   c = untoe(c * uColor, uToe);
   gl_FragColor = vec4(c, uMix);
   #include <colorspace_fragment>
+  // los astros de antes de saltar (o los del destino, al llegar), por el mismo camino: se curvan y se repiten con el cielo.
+  // Su cubo guarda el color ya codificado para la pantalla, como el del cuadro normal, y se mezcla igual que ahí
+  if (uBod > 0.0) {
+    vec4 b = textureCube(uBodies, dir) * uBod;
+    gl_FragColor.rgb = gl_FragColor.rgb * (1.0 - min(b.a, 1.0)) + b.rgb * pow(clamp(D * vis * exp(vec3(0.8, 1.0, 1.24) * sh), 0.0, 1.6), vec3(0.4545));
+  }
   gl_FragColor.rgb += (hash12(gl_FragCoord.xy) + hash12(gl_FragCoord.xy + 17.3) - 1.0) / 255.0;
 }`;
 
 type Prog = { isReady(): boolean };
+/** Los astros que se ven a través del pliegue: de qué sistema son, qué objetos y a qué distancia está el más cercano. */
+export interface FoldBodies { key: string; objects: THREE.Object3D[]; near: number }
 
 export class FoldSky {
   readonly mesh: THREE.Mesh;
@@ -103,7 +111,7 @@ export class FoldSky {
 
   constructor(untoe: string) {
     this.mat = new THREE.ShaderMaterial({
-      uniforms: { uCube: { value: null }, uColor: { value: new THREE.Color(1, 1, 1) }, uToe: { value: 0 }, uMix: { value: 0 }, uAmp: { value: 0 }, uRun: { value: 0 }, uStorm: { value: 0 }, uAft: { value: 0 }, uVeil: { value: 0.0001 }, uGain: { value: 2.1 }, ...FOLD_U },
+      uniforms: { uCube: { value: null }, uColor: { value: new THREE.Color(1, 1, 1) }, uToe: { value: 0 }, uMix: { value: 0 }, uAmp: { value: 0 }, uRun: { value: 0 }, uStorm: { value: 0 }, uAft: { value: 0 }, uVeil: { value: 0.0001 }, uGain: { value: 1.7 }, uDeg: { value: 0 }, uBod: { value: 0 }, uBodies: { value: null }, ...FOLD_U },
       vertexShader: VERT, fragmentShader: FRAG.replace('UNTOE_GLSL', untoe), side: THREE.BackSide, // (se dibuja después de lo opaco, en el plano lejano y con prueba de profundidad: la nave lo tapa)
       transparent: true, depthWrite: false, depthTest: true, toneMapped: false,
     });
@@ -111,35 +119,86 @@ export class FoldSky {
     this.mesh.renderOrder = -9; this.mesh.frustumCulled = false; this.mesh.visible = false;
   }
   get uniforms() { return this.mat.uniforms; }
-  get ready() { return this.face >= 6 && !!(this.mat.userData.progs as Prog[] | undefined)?.every(p => p.isReady()); }
+  get ready() { return this.face >= 6 && (this.bodiesFor === null || this.bodyFace >= 6) && this.compiled; }
+  private get compiled() { return !!(this.mat.userData.progs as Prog[] | undefined)?.every(p => p.isReady()); }
+  private bodyRT: THREE.WebGLCubeRenderTarget | null = null; private bodyCam: THREE.CubeCamera | null = null;
+  private bodiesFor: string | null = null; private bodyFace = 0; private starScale = 1; private starBright = 1; private bodiesK = 0;
+
+  /** Pide el programa, de fondo: con un plan cargado, para que esté al empezar la formación. */
+  warm(r: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera) {
+    if (this.asked) return;
+    this.asked = true;
+    const sel = new THREE.Scene();
+    sel.add(new THREE.Mesh(this.mesh.geometry, this.mat));
+    r.compile(sel, camera, scene);
+    this.mat.userData.progs = [(r.properties.get(this.mat) as { currentProgram?: Prog }).currentProgram].filter(Boolean);
+  }
 
   /**
-   * Prepara el cubo (una cara por cuadro) desde que empieza la formación; lo suelta al terminar. Devuelve cuánto tapa al
-   * cielo normal (0…1).
+   * Prepara los cubos (una cara por cuadro) desde que empieza la formación; los suelta al terminar. bodies: los astros
+   * (key: de qué sistema; near: distancia al más cercano), o null en tránsito, donde se desvanecen, o si todavía no están
+   * listos. Devuelve cuánto tapa al cielo normal (0…1).
    */
-  update(r: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, sky: THREE.Mesh, stars: THREE.Object3D | null, fold: WarpFold, active: boolean, hi: boolean, color: THREE.Color, toe: number): number {
+  update(r: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, sky: THREE.Mesh, stars: THREE.Object3D | null, fold: WarpFold, active: boolean, hi: boolean, color: THREE.Color, toe: number, dt: number, bodies: FoldBodies | null = null): number {
+    const u = this.mat.uniforms;
     if (!active) {
-      if (this.rt) { this.rt.dispose(); this.rt = null; this.mat.uniforms.uCube.value = null; this.face = 0; }
-      this.mesh.visible = false; return 0;
+      if (this.rt) { this.rt.dispose(); this.rt = null; u.uCube.value = null; this.face = 0; }
+      this.dropBodies(); this.mesh.visible = false; return 0;
     }
-    if (!this.asked) {
-      // el programa, de fondo: al entrar al tránsito ya está
-      this.asked = true;
-      const sel = new THREE.Scene();
-      const m = new THREE.Mesh(this.mesh.geometry, this.mat); sel.add(m);
-      r.compile(sel, camera, scene);
-      this.mat.userData.progs = [(r.properties.get(this.mat) as { currentProgram?: Prog }).currentProgram].filter(Boolean);
+    this.warm(r, scene, camera);
+    if (this.face < 6) { if (stars && sky.visible) this.bakeFace(r, sky, stars, hi, camera as THREE.PerspectiveCamera); }
+    else if (bodies) {
+      if (this.bodiesFor !== bodies.key) { this.dropBodies(); this.bodiesFor = bodies.key; this.bodiesK = fold.lensMix < 0.01 ? 1 : 0; }
+      if (this.bodyFace < 6) this.bakeBodies(r, scene, camera, bodies, hi);
     }
-    if (this.face < 6 && stars && sky.visible) this.bakeFace(r, sky, stars, hi);
-    const u = this.mat.uniforms, mix = this.ready ? fold.lensMix : 0;
-    u.uMix.value = mix; u.uAmp.value = fold.lensAmp * (FOLD_U.uFoldExt.value > 0 ? 0.62 : 1); u.uRun.value = fold.lensRun; u.uStorm.value = fold.lensStorm; u.uAft.value = FOLD_U.uFoldExt.value > 0 ? 0 : AFT * Math.min(1, fold.lensAmp);
+    // al partir, los astros quedan atrás y se apagan; al llegar, los del destino aparecen antes de que el espacio se alise
+    if (bodies && this.bodyFace >= 6) this.bodiesK = Math.min(1, this.bodiesK + dt / 1.5);
+    else if (!bodies && this.bodiesFor !== null) { this.bodiesK -= dt / 6; if (this.bodiesK <= 0) this.dropBodies(); }
+    const bk = Math.max(0, this.bodiesK), mix = this.face >= 6 && this.compiled ? fold.lensMix : 0, ext = FOLD_U.uFoldExt.value > 0;
+    u.uBod.value = this.bodyFace >= 6 ? bk * bk * (3 - 2 * bk) : 0;
+    u.uMix.value = mix; u.uAmp.value = fold.lensAmp * (ext ? 0.62 : 1); u.uDeg.value = fold.a; u.uRun.value = fold.lensRun; u.uStorm.value = fold.lensStorm; u.uAft.value = ext ? 0 : AFT * Math.min(1, fold.lensAmp);
     (u.uColor.value as THREE.Color).copy(color); u.uToe.value = toe;
     this.mesh.visible = mix > 0;
     return mix;
   }
 
+  private dropBodies() {
+    this.bodyRT?.dispose(); this.bodyRT = null; this.mat.uniforms.uBodies.value = null;
+    this.bodiesFor = null; this.bodyFace = 0; this.bodiesK = 0;
+  }
+
+  /** Los astros, sobre transparente, en una cara de su cubo. Se dibuja la escena real con todo lo demás oculto, a un destino
+   *  como el del cuadro (mainTarget.ts): así usan los programas que ya tienen. */
+  private bakeBodies(r: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, bodies: FoldBodies, hi: boolean) {
+    if (!this.bodyRT) {
+      const rt = this.bodyRT = new THREE.WebGLCubeRenderTarget(hi ? 1536 : 1024, { type: THREE.UnsignedByteType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, depthBuffer: true });
+      rt.texture.colorSpace = THREE.SRGBColorSpace; rt.texture.anisotropy = 4;
+      (rt as unknown as { isXRRenderTarget: boolean }).isXRRenderTarget = true;
+      this.bodyCam = new THREE.CubeCamera(1, 1e9, rt);
+      this.mat.uniforms.uBodies.value = rt.texture;
+    }
+    const cam = this.bodyCam!, rt = this.bodyRT, face = cam.children[this.bodyFace] as THREE.PerspectiveCamera;
+    if (cam.coordinateSystem !== r.coordinateSystem) { cam.coordinateSystem = r.coordinateSystem; cam.updateCoordinateSystem(); }
+    cam.position.copy(camera.position); cam.updateMatrixWorld(true);
+    face.near = bodies.near; face.far = 1e12; face.updateProjectionMatrix();
+    const keep = new Set(bodies.objects), hid = scene.children.filter(o => o.visible && !keep.has(o) && !(o as THREE.Light).isLight);
+    const prev = r.getRenderTarget(), pf = r.getActiveCubeFace(), pm = r.getActiveMipmapLevel(), ac = r.autoClear, ca = r.getClearAlpha(), cc = r.getClearColor(new THREE.Color());
+    try {
+      hid.forEach(o => { o.visible = false; });
+      r.autoClear = true; r.setClearColor(0x000000, 0);
+      rt.texture.generateMipmaps = this.bodyFace === 5;
+      r.setRenderTarget(rt, this.bodyFace, 0);
+      r.render(scene, face);
+    } finally {
+      hid.forEach(o => { o.visible = true; });
+      r.autoClear = ac; r.setClearColor(cc, ca); r.setRenderTarget(prev, pf, pm);
+      rt.texture.generateMipmaps = true;
+    }
+    this.bodyFace++;
+  }
+
   /** Cielo y estrellas, sin deformar, en una cara del cubo. */
-  private bakeFace(r: THREE.WebGLRenderer, sky: THREE.Mesh, stars: THREE.Object3D, hi: boolean) {
+  private bakeFace(r: THREE.WebGLRenderer, sky: THREE.Mesh, stars: THREE.Object3D, hi: boolean, view: THREE.PerspectiveCamera) {
     if (!this.rt) {
       this.rt = new THREE.WebGLCubeRenderTarget(hi ? 2048 : 1024, { type: THREE.UnsignedByteType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false });
       this.rt.texture.colorSpace = THREE.SRGBColorSpace; this.rt.texture.anisotropy = 8;
@@ -157,7 +216,9 @@ export class FoldSky {
     const sc2 = new THREE.Scene();
     try {
       su.uColor.value.setRGB(1, 1, 1); su.uToe.value = 0; pu.uToe.value = 0; su.uMicro.value = 0;   // sin el polvo de estrellas de un píxel: estirado, sólo era un velo gris
-      pu.uBright.value = 0.6; pu.uScale.value = 1;
+            // cada estrella, del mismo tamaño angular y la misma luz que en pantalla: al pasar del cielo normal al cubo no cambia
+      if (this.face === 0) { const px = r.getDrawingBufferSize(new THREE.Vector2()).y / (2 * Math.tan(view.fov * Math.PI / 360)); const k = sc * 0.5 * rt.width / px; this.starScale = Math.min(1.6, Math.max(1, k)); this.starBright = 0.5 * Math.min(1, (k / this.starScale) ** 2); }   // (0,5: el filtrado del cubo agranda las débiles; medido con transito.ts)
+      pu.uScale.value = this.starScale; pu.uBright.value = this.starBright;
       FOLD_U.uFoldOn.value = FOLD_U.uFoldDim.value = FOLD_U.uFoldExt.value = FOLD_U.uFoldEta.value = 0;
       stars.visible = true; if (img) img.visible = false;
       sc2.add(sky, stars);

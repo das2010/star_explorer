@@ -243,7 +243,7 @@ export function selectShip(model: ShipModel = 'golondrina') {
 /** Motor de pliegue — POSTULADOS FICTICIOS (ver docs/DESIGN.md §5). Valores de la Golondrina (burbuja de referencia). */
 const WARP_BASE = {
   tauMax: 1e-9,               // s⁻² (≈ 44 000 km de Ceniza; con 1e-10 eran ≈ 96 000 km y ≈ 33 h de escape)
-  formationTime: 90,          // s
+  formationTime: 15,          // s (en tiempo real: es lo que tarda en plegarse el espacio, render/warpFold.ts)
   formationEnergy: 4e9,       // J
   formationHeatFrac: 0.15,
   maxOmegaDeg: 0.1,           // °/s durante la formación

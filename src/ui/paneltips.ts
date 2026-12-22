@@ -41,7 +41,7 @@ const ACTS: Record<string, Entry> = {
   'clearman': E('Borrar maniobra', 'Pone los Δv en cero y cancela el encendido armado.'),
   // pliegue
   'loadplan': E('Cargar plan', 'Carga la solución calculada en el motor de pliegue.', undefined, 'La solución tiene problemas: revisá la lista roja.'),
-  'form': E('Formar el campo', 'Inicia los 90 s de formación con el plan cargado. Requiere la nave quieta, el motor apagado, el anillo frío, energía en el acumulador y estar fuera de la zona de marea. Si falta algo, la lista de condiciones lo dice.', undefined, 'El campo ya se está formando.'),
+  'form': E('Formar el campo', 'Inicia los 15 s de formación con el plan cargado. Requiere la nave quieta, el motor apagado, el anillo frío, energía en el acumulador y estar fuera de la zona de marea. Si falta algo, la lista de condiciones lo dice.', undefined, 'El campo ya se está formando.'),
   'abort': E('Abortar el tránsito', 'Invierte el campo y vuelve hacia la superficie de partida. Consume 4 GJ del acumulador.', undefined, 'El tránsito ya se está abortando.'),
   'altexit': E('Salida alternativa', 'Cambia a la salida del lado opuesto del cuerpo de destino; cuesta energía extra.', undefined, 'El plan no tiene salida alternativa o ya la estás usando.'),
   // ciencia
@@ -125,7 +125,7 @@ const READ: Record<string, Entry> = {
   'Captura elíptica': E('Captura elíptica', 'Δv del viaje si la captura deja una órbita muy alargada con el periastro bajo: el frenado en el punto más rápido rinde más (efecto Oberth). Es lo que hace el piloto IA cuando la órbita circular no alcanza.'),
   '¿Alcanza?': E('¿Alcanza el LH₂?', 'Compara la transferencia ideal con el Δv disponible, con un 15 % de margen: la ventana real (órbitas excéntricas e inclinadas, giro de plano) suele costar más. El piloto IA hace la cuenta exacta al planificar.'),
   'Viaje': E('Viaje', 'No hace falta transferencia: ya estás junto a él o en su esfera de influencia.'),
-  'Tránsito': E('Tránsito', 'Duración del viaje dentro de la burbuja, más los 90 s de formación.'),
+  'Tránsito': E('Tránsito', 'Duración del viaje dentro de la burbuja, más los 15 s de formación.'),
   'Llegada (MT)': E('Llegada', 'Fecha de llegada en tiempo de misión.'),
   'Referencia al llegar': E('Referencia al llegar', 'Cuerpo respecto del cual se conserva tu velocidad al salir.'),
   'Velocidad al llegar': E('Velocidad al llegar', 'El motor conserva tu velocidad relativa al cuerpo de referencia: es la que tendrás al salir.'),

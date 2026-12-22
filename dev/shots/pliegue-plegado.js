@@ -1,5 +1,5 @@
 // Plegado del espacio al formar el campo (warpFold.ts), con la simulación congelada en un punto exacto.
-// Variables: globalThis.__f (0…1: avance del plegado de los últimos 15 s; por omisión 0,5), globalThis.__ext (vista
+// Variables: globalThis.__f (0…1: avance de la formación; por omisión 0,5), globalThis.__ext (vista
 // externa), globalThis.__fase ('forming' | 'transit' | 'exit'; en 'transit' y 'exit', __s = segundos reales desde la
 // entrada al túnel o desde la llegada), globalThis.__calm (movimiento reducido). También por la URL (--url): ?f=0.5&ext=1&fase=exit&s=2&calm=1
 const Q = new URLSearchParams(location.search), q = (k) => Q.get(k);
@@ -18,12 +18,12 @@ D.frames(20, 50); await wait(1500);
 sim.advance = () => {};                       // congelada: el plegado sigue la energía de formación que fijamos
 const fase = globalThis.__fase ?? 'forming';
 const setForm = (f) => { sim.warp.phase = 'forming'; sim.warp.plan = sim.warp.plan ?? { destSystem: 'gj784', exit: { x: 0, y: 0, z: 0 }, vEffC: 400 };
-  const left = 15 * (1 - f); sim.warp.formEnergyPaid = (1 - left / 90) * 4e9; };
+  sim.warp.formEnergyPaid = f * 4e9; };
 const run = async (sec) => { const n = Math.round(sec / 0.05); for (let i = 0; i < n; i += 10) { D.frames(Math.min(10, n - i), 50); await wait(30); } };
-if (fase === 'forming') { setForm(globalThis.__f ?? 0.5); await run(1.5); }
+if (fase === 'forming') { setForm(globalThis.__f ?? 0.5); await run(8); }
 else {
-  setForm(1); await run(1.0);
+  setForm(1); await run(7);
   sim.warp.phase = 'transit';
   if (fase === 'transit') await run(globalThis.__s ?? 0.3);
-  else { await run(2); sim.warp.phase = 'idle'; await run(globalThis.__s ?? 1.5); }
+  else { await run(6); sim.warp.phase = 'idle'; await run(globalThis.__s ?? 1.5); }
 }

@@ -39,7 +39,7 @@ export function tipFor(id: string, act: string, v: string): TipInfo | null {
     case 'tk_arm': return { title: 'Armar la liberación de tanques', body: 'Primer paso para soltar los tanques desmontables vacíos (de a pares opuestos). Queda armado 20 s; después se levanta la tapa de SOLTAR PAR. Con el motor encendido, acoplada o con un solo vacío no se puede.' };
     case 'tk_rel': return { title: 'Soltar par', body: 'Suelta el par elegido en las lámparas (aunque tenga LH₂) o, sin elegir, los pares vacíos: cierra válvulas y purga, desconecta los acoples de LH₂, abre los cierres de las bandas y los resortes los alejan a 0,4 m/s (≈ 45 s). Bajo tapa: hay que armar antes.' };
     case 'g_undock': return { title: 'Desacople', body: 'Suelta los anclajes del puerto de Umbral (protegido por tapa).' };
-    case 'g_form': return { title: 'Formar el campo', body: 'Inicia los 90 s de formación del pliegue con el plan cargado. Requiere nave quieta, motor apagado y fuera de la zona de marea.' };
+    case 'g_form': return { title: 'Formar el campo', body: 'Inicia los 15 s de formación del pliegue con el plan cargado. Requiere nave quieta, motor apagado y fuera de la zona de marea.' };
     case 'g_abort': return { title: 'Abortar tránsito', body: 'Invierte el campo hacia la superficie de partida (consume 4 GJ).' };
     case 'lt_day': return { title: 'Iluminación de día', body: 'Luces de cabina neutras y frías.' };
     case 'lt_night': return { title: 'Iluminación nocturna', body: 'Luces rojas y tenues: no deslumbran, reducen los reflejos y dejan ver estrellas débiles.' };

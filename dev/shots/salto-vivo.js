@@ -1,5 +1,5 @@
 // Un salto real de punta a punta con la simulación corriendo (de umbral a GJ 784 o a ?dest=), para ver las transiciones del plegado.
-// La formación va a ×10 y sus últimos 15 s a ×1; a los ?t= segundos (6) de entrar se
+// La formación (15 s) va a ×1; a los ?t= segundos (6) de entrar se
 // adelanta con la misma acción que el botón y Mayús + . (hasta 15 s antes de la salida). Deja en globalThis.__log la
 // fase, el plegado y el cuadro más largo de cada segundo, y en __largas las tareas de más de 0,5 s.
 const dur = +(new URLSearchParams(location.search).get('t') ?? 6);
@@ -22,7 +22,7 @@ const log = globalThis.__log = [], t0 = performance.now(), seg = () => ((perform
 const largas = globalThis.__largas = [];
 new PerformanceObserver(l => { for (const e of l.getEntries()) if (e.duration > 500) largas.push(`${((e.startTime - t0) / 1000).toFixed(1)} s: ${Math.round(e.duration)} ms`); }).observe({ entryTypes: ['longtask'] });
 let last = performance.now(), max = 0; const raf = () => { const n = performance.now(); max = Math.max(max, n - last); last = n; requestAnimationFrame(raf); }; raf();
-setInterval(() => { const F = D.scene.fold; log.push(`${seg()} ${sim.warp.phase} k ${F.k.toFixed(2)} envuelve ${F.engulf.toFixed(2)} ×${sim.warpLevel} ${sim.ship.systemId} cuadro ${Math.round(max)} ms`); max = 0; }, 1000);
+setInterval(() => { const F = D.scene.fold; log.push(`${seg()} ${sim.warp.phase} k ${F.k.toFixed(2)} fuerza ${F.lensAmp.toFixed(2)} ×${sim.warpLevel} ${sim.ship.systemId} cuadro ${Math.round(max)} ms`); max = 0; }, 1000);
 while (sim.warp.phase === 'forming') await wait(100);
 // el astro se movió durante el viaje: la salida va junto a donde va a estar al llegar
 if (junto) { const S = sim.u.sys(dest), tr = sim.warp.transit, p = S.posOf(junto, tr.tArrive), R = S.byId.get(junto).radius; tr.plan.exit = { x: p.x + 40 * R, y: p.y, z: p.z }; }

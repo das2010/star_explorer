@@ -36,7 +36,7 @@ import { buildStar } from './stars.ts';
 import { WarpTunnel } from './warpTunnel.ts';
 import { WarpFold } from './warpFold.ts';
 import { FoldSky } from './foldSky.ts';
-import { foldDir, FOLD_U } from './foldSpace.ts';
+import type { FoldBodies } from './foldSky.ts';
 import { transitProgress, transitEnd } from '../ship/warp.ts';
 import type { StarVisual } from './stars.ts';
 import { UNTOE, SkyBackground, computeStarField, starFieldPoints, StarCorona } from './sky.ts';
@@ -91,7 +91,9 @@ export class CockpitScene {
   readonly fold = new WarpFold();
   /** El cielo a través de los pliegues, durante el tránsito (foldSky.ts). */
   private foldSky = new FoldSky(UNTOE);
-  private tmpFoldAxis = new THREE.Vector3(); private tmpFoldDir = new THREE.Vector3();
+  /** Los astros que se ven a través del pliegue (null: en tránsito, o sin plegado), si se está formando y si hay un plan. */
+  private foldBodies: FoldBodies | null = null; private foldForming = false; private foldWarm = false;
+  private tmpFoldAxis = new THREE.Vector3();
   private plume: THREE.Mesh | null = null;
   /** Vía Láctea y nebulosas (cubo horneado) y corona/destello de la estrella del sistema (ver sky.ts). */
   private sky = new SkyBackground();
@@ -889,7 +891,10 @@ export class CockpitScene {
     const inWarp = sim.warp.phase === 'transit' || inTransit;
     this.fold.update(sim.warp, Math.min(0.05, dtReal), shipQ, this.tmpFoldAxis.set(1, 0, 0).applyQuaternion(shipQ), this.external ? this.camera.position : null, inWarp ? this.tunnel.intensity : 1, inWarp ? this.tunnel.storm : 0, sim.warp.transit ? transitEnd(sim.warp.transit) - sim.t : Infinity);
     if (!prepareOnly && !this.preloading) this.prepareArrival(sim);
-    if (this.stars) this.stars.children[0].visible = FOLD_U.uFoldExt.value > 0;   // imagen secundaria en la burbuja
+    if (this.stars) this.stars.children[0].visible = false;
+    this.foldForming = sim.warp.phase === 'forming';
+    if (sim.warp.plan && !this.preloading) this.foldWarm = true;
+    { const k = this.fold.k, sm = THREE.MathUtils.smoothstep; this.cockpit.hud.fade = inTransit ? sm(k, 0.76, 1) : 1 - sm(k, 0.04, 0.35); }
     this.cockpit.warpFlash = Math.max(this.tunnel.flash, this.fold.flash);
     this.cockpit.warpEnv = this.tunnel.intensity;
     // vista externa: lente de 42° (menos distorsión que el gran angular de la cabina)
@@ -903,7 +908,9 @@ export class CockpitScene {
     this.starGlow.visible = false;
     this.sunHalo.visible = false;
     this.corona.mesh.visible = false;
-    this.sky.color.setRGB(inTransit ? 0.85 : 1, inTransit ? 0.9 : 1, inTransit ? 1.1 : 1);
+    // el tinte frío del espacio plegado entra y sale con el plegado
+    this.sky.color.setRGB(1 - 0.15 * this.fold.a, 1 - 0.1 * this.fold.a, 1 + 0.1 * this.fold.a);
+    this.foldBodies = null;
     if (inTransit) {
       // dentro de la burbuja: el cielo del sistema de partida, deformado por el plegado y su lente (warpFold.ts), que
       // también lo hace girar y fluir; sólo un tinte frío
@@ -913,6 +920,8 @@ export class CockpitScene {
       this.skyFill.intensity = this.skyFillK * 0.4;
       this.cockpit.sunDirLocal = null;
       this.sunWorld = null; this.updateFlare();
+      if (this.post) this.post.sun.on = false;
+      this.adaptEyes(dtReal);
       if (!prepareOnly) this.finish(dtReal);
       return;
     }
@@ -1006,12 +1015,6 @@ export class CockpitScene {
         const rPx = Math.max(1e-6, b.radius / d * pxPerRad);
         o.scale.setScalar(b.radius * k * Math.hypot(rPx, STAR_MIN_PX) / rPx);
       } else o.scale.setScalar(Math.max(b.radius * k, (d * k) * 0.0015 / pxPerRad * 2));
-      if (this.fold.k > 0) {
-        // plegado: el astro se corre hacia la esfera de la proa y se achica con la aberración (1/D)
-        const dist = o.position.length();
-        if (dist > 0) { const fd = this.tmpFoldDir.copy(o.position).divideScalar(dist); const D = foldDir(fd); o.position.copy(fd).multiplyScalar(dist); o.scale.multiplyScalar(Math.min(3, Math.max(0.01, 1 / D))); }
-        if (b.kind === 'star') o.scale.multiplyScalar(Math.max(0.02, 1 - this.fold.a));   // el sol se apaga: no encandila dentro de la esfera
-      }
       // recién llegada de un salto: lo que todavía se está compilando aparece cuando está, con el espacio desplegándose
       if (this.fold.k > 0 && this.arrivalPending(b.id)) { o.visible = false; continue; }
       const pv = this.planetVis.get(b.id);
@@ -1088,12 +1091,18 @@ export class CockpitScene {
         this.starVis.get(b.id)?.update(t);
         // corona (escala con el disco) y destello (tamaño fijo en pantalla según el brillo aparente; con «resplandor»)
         const flux = ((b.lum ?? 3.828e26) / 3.828e26) / (d / 1.496e11) ** 2;
-        this.corona.update(o.position, o.scale.x, d * k, pxPerRad, flux, blackbodyRGB(b.teff ?? 5000), this.glow, (b.id === sys.star.id ? illum : 1) * (1 - this.fold.a));
-        if (b.id === sys.star.id) this.sunGlare(o, flux, illum * (1 - this.fold.a), blackbodyRGB(b.teff ?? 5000));
+        this.corona.update(o.position, o.scale.x, d * k, pxPerRad, flux, blackbodyRGB(b.teff ?? 5000), this.glow, b.id === sys.star.id ? illum : 1);
+        if (b.id === sys.star.id) this.sunGlare(o, flux, illum * this.fold.glare, blackbodyRGB(b.teff ?? 5000));
       }
     }
     this.fitStationShadow(sd, focus);
-    if (this.fold.k > 0 && this.sunWorld) foldDir(this.sunWorld);   // el destello del sol sigue al sol deformado
+    // los astros se ven a través del pliegue, como el cielo (foldSky.ts); al llegar, cuando ya están sus programas
+    if (this.fold.k > 0 || sim.warp.phase === 'forming') {
+      if (this.arrival?.sid !== s.systemId || !this.arrivalPending()) this.foldBodies = { key: s.systemId, objects: [...this.bodies.values()].filter(o => o.visible).concat(this.corona.mesh.visible ? [this.corona.mesh] : []), near: Math.max(0.5, Math.min(1e6, 0.2 * this.toScene({ x: this.nearBodyD, y: 0, z: 0 }).length())) };
+    }
+    // su luz se apaga de a poco mientras el espacio se cierra alrededor de la nave
+    this.sunLight.intensity *= 0.3 + 0.7 * this.fold.light; shine.k *= this.fold.light;
+    this.skyFill.intensity = THREE.MathUtils.lerp(this.skyFillK * 0.4, this.skyFill.intensity, this.fold.light);
     this.planetShine.intensity = Math.min(1.5, this.sunLight.intensity * shine.k * 3);
     this.planetShine.color.setRGB(...shine.col);
     this.planetShine.target.position.copy(rig.position);
@@ -1450,7 +1459,7 @@ export class CockpitScene {
           this.flareRay.set(cam.position, sun); this.flareRay.camera = cam; this.flareRay.layers.set(0);
           this.flareBlocked = this.flareRay.intersectObject(this.shipMesh, true).some(h => (h.object as THREE.Mesh).isMesh && h.object.visible && !((h.object as THREE.Mesh).material as THREE.Material).transparent);
         }
-        if (!this.flareBlocked) k = Math.min(1, 2.2 * Math.max(0, 1 - Math.hypot(p.x, p.y) / 1.8));
+        if (!this.flareBlocked) k = this.fold.glare * Math.min(1, 2.2 * Math.max(0, 1 - Math.hypot(p.x, p.y) / 1.8));
       }
     }
     for (const f of this.flare) {
@@ -1631,10 +1640,14 @@ export class CockpitScene {
     const own = this.mainTarget?.begin() ? this.mainTarget : null;
     // en tránsito, el cielo y las estrellas se ven a través de los pliegues: su imagen reemplaza a la normal
     const skyV = this.sky.mesh.visible, starsV = this.stars?.visible ?? false;
-    const lens = this.foldSky.update(this.renderer, this.scene, this.camera, this.sky.mesh, this.stars, this.fold, !this.preloading && (this.fold.k > 0 || this.fold.lensMix > 0), this.renderScale >= 0.95, this.sky.color, this.sky.toe);
+    const lens = this.foldSky.update(this.renderer, this.scene, this.camera, this.sky.mesh, this.stars, this.fold, !this.preloading && (this.fold.k > 0 || this.foldForming), this.renderScale >= 0.8, this.sky.color, this.sky.toe, Math.min(0.05, dtReal), this.foldBodies);
+    if (this.foldWarm) this.foldSky.warm(this.renderer, this.scene, this.camera);
+    this.fold.lensReady = this.foldSky.ready;
+    const bodyHid = lens >= 1 && this.foldBodies ? this.foldBodies.objects : [];
+    bodyHid.forEach(o => { o.visible = false; });
     if (lens >= 1) { this.sky.mesh.visible = false; if (this.stars) this.stars.visible = false; }
     this.passes();
-    this.sky.mesh.visible = skyV; if (this.stars) this.stars.visible = starsV;
+    this.sky.mesh.visible = skyV; if (this.stars) this.stars.visible = starsV; bodyHid.forEach(o => { o.visible = true; });
     let image: THREE.Texture | null = null;
     if (own) { const b = this.renderer.getDrawingBufferSize(this.tmpV2); image = own.end(Math.max(1, Math.round(b.x * this.vpScale)), Math.max(1, Math.round(b.y * this.vpScale))); }
     // posproceso: recompone la imagen (y la estira si la resolución dinámica la achicó); sin él, sólo el estirado

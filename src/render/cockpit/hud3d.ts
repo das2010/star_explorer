@@ -423,6 +423,23 @@ export class HudLayer {
   private deck = new FlightDeck();
   private scanner = new HoloScanner();
 
+  /** Opacidad de toda la simbología (0…1): se apaga mientras el espacio se pliega, porque sus marcas señalan direcciones que
+   *  dejan de ser las que se ven. */
+  fade = 1;
+  private fadeWas = 1;
+  private applyFade() {
+    const f = this.fade;
+    // los de la reserva recuperan su opacidad en cada cuadro; los fijos guardan la suya
+    for (let i = 0; i < this.used; i++) (this.pool[i].material as THREE.SpriteMaterial).opacity *= f;
+    for (let i = 0; i < this.usedT; i++) (this.texts[i].sprite.material as THREE.SpriteMaterial).opacity *= f;
+    if (f === this.fadeWas) return;
+    this.fadeWas = f;
+    for (const root of [this.horizon, this.deck.sprite, this.scanner.group]) root.traverse(o => {
+      const m = (o as THREE.Mesh).material as THREE.Material | undefined;
+      if (m) m.opacity = (m.userData.op ??= m.opacity) * f;
+    });
+  }
+
   constructor() {
     this.group.name = 'hud';
     const g = new THREE.BufferGeometry();
@@ -483,6 +500,7 @@ export class HudLayer {
     }
     for (let i = this.used; i < this.pool.length; i++) this.pool[i].visible = false;
     for (let i = this.usedT; i < this.texts.length; i++) this.texts[i].sprite.visible = false;
+    this.applyFade();
   }
 
   /**

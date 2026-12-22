@@ -6,25 +6,50 @@ import { Simulation, WARP_LEVELS } from '../src/sim/simulation.ts';
 import { WARP } from '../src/ship/config.ts';
 import { formationLeft, FOLD_VISUAL_S } from '../src/ship/warp.ts';
 import { FOLD_U, foldDir } from '../src/render/foldSpace.ts';
+import { WarpFold } from '../src/render/warpFold.ts';
+import type { WarpState } from '../src/ship/warp.ts';
 import { skipHint, skipTarget } from '../src/sim/timeskip.ts';
 import type { Catalog } from '../src/universe/universe.ts';
 
 const catalog = JSON.parse(readFileSync(new URL('../src/data/catalog.json', import.meta.url), 'utf8')) as Catalog;
 
-test('Plegado: en los últimos 15 s de la formación la aceleración temporal queda en ×1 (antes, ×10)', () => {
+test('Plegado: la formación dura a lo sumo 15 s y va entera a ×1', () => {
+  assert.ok(WARP.formationTime <= 15);
+  assert.ok(FOLD_VISUAL_S >= WARP.formationTime);
   const sim = new Simulation(catalog, 5);
   sim.ship.docked = null;
   sim.warp.phase = 'forming';
   sim.warp.plan = { destSystem: 'gj784', exit: { x: 0, y: 0, z: 0 }, vEffC: 400 };
-  const paidFor = (left: number) => (1 - left / WARP.formationTime) * WARP.formationEnergy;
-  sim.warp.formEnergyPaid = paidFor(40);
-  assert.ok(Math.abs(formationLeft(sim.warp) - 40) < 1e-6);
-  assert.equal(WARP_LEVELS[sim.maxWarpIdx()], 10);
-  sim.warp.formEnergyPaid = paidFor(FOLD_VISUAL_S - 1);
-  assert.equal(WARP_LEVELS[sim.maxWarpIdx()], 1);
+  for (const left of [WARP.formationTime, WARP.formationTime / 2, 1]) {
+    sim.warp.formEnergyPaid = (1 - left / WARP.formationTime) * WARP.formationEnergy;
+    assert.ok(Math.abs(formationLeft(sim.warp) - left) < 1e-6);
+    assert.equal(WARP_LEVELS[sim.maxWarpIdx()], 1);
+  }
   assert.match(sim.warpLimit().why, /plegando/);
   sim.warp.phase = 'idle';
   assert.equal(formationLeft(sim.warp), Infinity);
+});
+
+test('Plegado: un solo movimiento, sin escalones, de la formación al tránsito y a la llegada', () => {
+  const fold = new WarpFold(), q = new THREE.Quaternion(), ax = new THREE.Vector3(1, 0, 0), dt = 1 / 60;
+  const w = { phase: 'forming', plan: null, transit: null, formEnergyPaid: 0, log: [] } as unknown as WarpState;
+  let amp = 0, mix = 0, step = 0;
+  const run = (sec: number, up: boolean, each?: (t: number) => void) => {
+    for (let t = 0; t < sec; t += dt) {
+      each?.(t); fold.update(w, dt, q, ax, null, 0.8, 0);
+      step = Math.max(step, Math.abs(fold.lensAmp - amp), Math.abs(fold.lensMix - mix) / 4);
+      if (up) assert.ok(fold.lensAmp >= amp - 1e-9);   // nunca retrocede
+      if (fold.lensAmp > 0.03) assert.ok(fold.lensMix > 0.9);   // no se curva hasta que la óptica reemplazó al cielo normal
+      amp = fold.lensAmp; mix = fold.lensMix;
+    }
+  };
+  run(WARP.formationTime, true, t => { w.formEnergyPaid = WARP.formationEnergy * t / WARP.formationTime; });
+  assert.ok(amp > 0.8 && amp < 1);
+  w.phase = 'transit'; run(6, true);
+  assert.equal(fold.k, 1);
+  w.phase = 'idle'; run(7, false);
+  assert.equal(fold.k, 0); assert.equal(fold.lensMix, 0);
+  assert.ok(step < 0.012, `escalón de ${step.toFixed(4)} por cuadro`);
 });
 
 test('Plegado: la deformación del cielo es la aberración (hacia la proa, más brillante adelante) y nula sin plegado', () => {

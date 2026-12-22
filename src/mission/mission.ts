@@ -41,7 +41,7 @@ export const STEPS: MissionStep[] = [
   },
   {
     id: 'transit', title: '4 · Tránsito',
-    brief: 'Formá el campo (90 s quieto, motor apagado) y cruzá. En el último 15 % el sensor de tensión compara el potencial real con el previsto.',
+    brief: 'Formá el campo (15 s quieto, motor apagado) y cruzá. En el último 15 % el sensor de tensión compara el potencial real con el previsto.',
     hint: 'PLIEGUE → FORMAR CAMPO. Acelerá el tiempo durante el tránsito. Si la discrepancia es enorme, podés abortar (si reservaste energía).',
   },
   {
